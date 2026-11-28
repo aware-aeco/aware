@@ -535,9 +535,12 @@ export function checkSnapshots({ base, revised, profile: rawProfile, checkProfil
   const earlierTwice = revisedSide.droppedIdentities.size;
   const laterTwice = revisedSide.duplicate.length - earlierTwice;
   const excludedCount = revisedSide.blank.length + revisedSide.duplicate.length;
+  const allScopeText = clash
+    ? 'Single-object checks ran on every object of the later state that a rule applies to, changed or not; clash checks ran on added and changed objects, and on objects named for a re-check, only.'
+    : 'Single-object checks ran on every object of the later state that a rule applies to, changed or not.';
   const unchecked = [
     v2 && checks.scopeMode === 'all'
-      ? 'Single-object checks ran on every object of the later state that a rule applies to, changed or not; clash checks ran on added and changed objects, and on objects named for a re-check, only.'
+      ? allScopeText
       : 'Checks ran on added and changed objects, and on objects named for a re-check, only; unchanged objects were not checked.',
     `Only the ${checks.rules.length} rule(s) of check profile '${checks.profile.id}' were run; anything they do not test was not checked.`,
   ];
