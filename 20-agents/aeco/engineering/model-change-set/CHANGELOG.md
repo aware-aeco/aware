@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 — 2026-11-30
+
+- In `check-snapshots` pair mode with a v2 `scope: 'all'` profile, the first `unchecked` line now ends
+  after "changed or not." when the profile has no clash rule (aware #896, contributed in #897).
+  Profiles with a clash rule still get the clash wording. The rest of the output matches 0.7.0 apart
+  from `evaluator.version`.
+- Needs connection-reader bridge 0.8.1 (`minimum-cli-version: 0.189.0`). CLI 0.188.0 carries bridge 0.8.0.
+
 ## 0.7.0 — 2026-11-26
 
 - `check-snapshots`: a check profile may say that a provider's own relation kind means `hosts` or `contains`

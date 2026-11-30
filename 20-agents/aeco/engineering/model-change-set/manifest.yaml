@@ -1,5 +1,5 @@
 agent: model-change-set
-version: 0.7.0
+version: 0.7.1
 display-name: Model Change Set
 description: |
   Pair the objects of two saved states of one model by a native identity the caller pins, report
@@ -11,13 +11,13 @@ description: |
   This is its own agent, separate from `model-reference-reader`, so that a workflow pinning an exact
   `model-reference-reader` version and a workflow comparing saved states can share one AWARE home.
 stateful: false
-# The connection-reader bridge ships with the AWARE CLI. The bridge that reads `providerRelationKinds` in a
-# check profile (bridge 0.8.0, #882) first ships in CLI 0.188.0 (0.187.0 carries bridge 0.7.0); an older
-# bridge refuses the key as unknown, so the agent is gated to the CLI that carries it (as #879 did for
-# single-mode clash, bridge 0.7.0, CLI 0.184.0): an older CLI passes this release over for the newest one it
-# can run, or refuses the install.
+# The connection-reader bridge ships with the AWARE CLI. This release's evaluator (0.7.1, the pair-mode scope
+# wording fix #896) is in bridge 0.8.1, first shipped in CLI 0.189.0; CLI 0.188.0 carries bridge 0.8.0 (which
+# added `providerRelationKinds`, #882) and would answer as evaluator 0.7.0. So the agent is gated to the CLI that
+# carries it (as #879 did for single-mode clash): an older CLI passes this release over for the newest one it can
+# run, or refuses the install.
 status: requires-runtime
-minimum-cli-version: 0.188.0
+minimum-cli-version: 0.189.0
 vendor: aware-aeco
 license: Apache-2.0
 homepage: https://github.com/aware-aeco/aware/tree/main/20-agents/aeco/engineering/model-change-set
