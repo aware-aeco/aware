@@ -179,3 +179,69 @@ In Tekla:
   every part reads it back whole. A value Tekla shortens (string UDAs are capped by the
   environment's UDA definitions) is removed again and reported, for example `read back as 20
   of its 52 bytes`.
+
+## User attributes
+
+The `tekla.bake-scene.typed-udas/1` command capability describes this
+optional scene shape. The scene-level `udasVersion` defaults to `1` and accepts
+numeric values equal to 1, such as `1.0`. Add
+`udas` to any record that the sink materializes, including a bolt operation
+whose children share its native object. For example, on an element:
+
+```json
+{
+  "udas": [
+    {"name": "REVIEW_MARK", "type": "string", "value": "A-17"},
+    {"name": "REVIEW_COUNT", "type": "int", "value": 0},
+    {"name": "REVIEW_WEIGHT", "type": "double", "value": 1.25},
+    {"name": "REVIEW_NOTES", "type": "string", "longText": true, "value": "Full text"},
+    {"name": "REVIEW_DATA", "type": "dynamic-string", "value": "{\"state\":\"reviewed\"}"}
+  ]
+}
+```
+
+Names must be nonempty, trimmed strings without control characters. Integers
+must fit a signed 32-bit value. Doubles must be finite JSON numbers. Send long
+text and serialized JSON as `dynamic-string`, or mark a string with
+`longText: true`. The bridge sends the entire string and verifies an exact
+read-back. A plain string goes to `SetUserProperty` whole. If Tekla returns a
+shorter value, the receipt reports a mismatch.
+
+Ownership stamps, Comment, the requested-profile stamp and authored member
+label keys take precedence. Names are compared case-insensitively across types.
+When two user entries target the same name on the same GUID, both are reserved,
+even when they came from different records. A double angle receives each
+attribute on both legs. If any target write or read-back fails, the bridge
+attempts to clear that attribute on every target using the empty string.
+The value and each target report `cleared` based on the clear setter's return
+value. A failed clear includes a target-level `clearError`.
+
+A record with attributes has a `udas` array in its receipt. Each entry gives
+the input `index`, `name`, `type` and `status` of `written`, `reserved` or
+`failed`. Reserved and failed values include a `code` and `error`. An attempted
+write has `targets` with each native GUID and its outcome. A successful bake may
+contain failed user values. Setters returning false, exceptions and read-back
+mismatches are reported separately. Each mismatch includes the target's
+`storedValue`. Read-back occurs on a fresh select by GUID. If a setter accepts an
+empty string or integer zero and the getter returns false, the target and the
+successful value receipt carry `written-unverified-empty`. A written receipt is
+published after the bake commits.
+
+For import, the bridge's read-mode `exec` can select the model object by GUID
+and call `GetDynamicStringProperty` directly. Check the boolean before consuming
+the value, including when the value is empty. For example, with `guid` and
+`name` supplied in the script arguments:
+
+```csharp
+var target = ((Model)model).SelectModelObject(new Identifier(Guid.Parse((string)args["guid"])));
+string value = "";
+bool found = target != null && target.GetDynamicStringProperty((string)args["name"], ref value);
+return new { found, value = found ? value : null };
+```
+
+The bridge enforces the input ranges above. Tekla-specific name and string
+limits, Unicode behavior, zero and empty getter behavior, double read-back
+tolerance, and handling of undefined or read-only UDAs still need live
+measurement on supported versions. The bridge compares doubles exactly. The
+live checks also need
+10 kB and 100 kB dynamic round trips and persistence after save/reopen and copy.

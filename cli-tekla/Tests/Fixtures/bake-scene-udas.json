@@ -1,0 +1,211 @@
+{
+  "scene": {
+    "udasVersion": 1,
+    "meta": {
+      "sourceId": "uda-tests",
+      "sceneHash": "uda-tests-v1"
+    },
+    "elements": [
+      {
+        "id": "member",
+        "meta": {
+          "properties": {
+            "name": "Review",
+            "properties": {
+              "LABEL_MARK": "A"
+            }
+          }
+        },
+        "udas": [
+          {
+            "name": "MARK",
+            "type": "string",
+            "value": "α"
+          },
+          {
+            "name": "COUNT",
+            "type": "int",
+            "value": 0
+          },
+          {
+            "name": "WEIGHT",
+            "type": "double",
+            "value": 1.25
+          },
+          {
+            "name": "NOTES",
+            "type": "string",
+            "longText": true,
+            "value": "line 1\nline 2 — 全文"
+          },
+          {
+            "name": "PAYLOAD",
+            "type": "dynamic-string",
+            "value": "{ \"state\": \"reviewed\", \"count\": 0 }"
+          },
+          {
+            "name": "user_field_1",
+            "type": "dynamic-string",
+            "value": "reserved"
+          },
+          {
+            "name": "label_mark",
+            "type": "string",
+            "value": "reserved"
+          },
+          {
+            "name": "GROUP",
+            "type": "string",
+            "value": "duplicate"
+          },
+          {
+            "name": "SHORT",
+            "type": "string",
+            "value": "expected whole"
+          },
+          {
+            "name": "INVALID_INT",
+            "type": "int",
+            "value": 2147483648
+          }
+        ]
+      },
+      {
+        "id": "legacy"
+      }
+    ],
+    "operations": [
+      {
+        "id": "operation",
+        "udas": [
+          {
+            "name": "group",
+            "type": "int",
+            "value": 1
+          },
+          {
+            "name": "GROUP_ONLY",
+            "type": "string",
+            "value": ""
+          }
+        ],
+        "instances": [
+          {
+            "id": "instance",
+            "udas": [
+              {
+                "name": "COUNT",
+                "type": "int",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "receipt": {
+    "ok": true,
+    "emitted": [
+      {
+        "id": "member",
+        "udas": [
+          {
+            "index": 0,
+            "name": "MARK",
+            "type": "string",
+            "status": "written"
+          },
+          {
+            "index": 1,
+            "name": "COUNT",
+            "type": "int",
+            "status": "written"
+          },
+          {
+            "index": 2,
+            "name": "WEIGHT",
+            "type": "double",
+            "status": "written"
+          },
+          {
+            "index": 3,
+            "name": "NOTES",
+            "type": "string",
+            "status": "written"
+          },
+          {
+            "index": 4,
+            "name": "PAYLOAD",
+            "type": "dynamic-string",
+            "status": "written"
+          },
+          {
+            "index": 5,
+            "name": "user_field_1",
+            "type": "dynamic-string",
+            "status": "reserved",
+            "code": "reserved-target"
+          },
+          {
+            "index": 6,
+            "name": "label_mark",
+            "type": "string",
+            "status": "reserved",
+            "code": "reserved-target"
+          },
+          {
+            "index": 7,
+            "name": "GROUP",
+            "type": "string",
+            "status": "reserved",
+            "code": "reserved-target"
+          },
+          {
+            "index": 8,
+            "name": "SHORT",
+            "type": "string",
+            "status": "failed",
+            "code": "read-back-mismatch"
+          },
+          {
+            "index": 9,
+            "name": "INVALID_INT",
+            "type": "int",
+            "status": "failed",
+            "code": "invalid-uda"
+          }
+        ]
+      },
+      {
+        "id": "operation",
+        "udas": [
+          {
+            "index": 0,
+            "name": "group",
+            "type": "int",
+            "status": "reserved",
+            "code": "reserved-target"
+          },
+          {
+            "index": 1,
+            "name": "GROUP_ONLY",
+            "type": "string",
+            "status": "written"
+          }
+        ]
+      },
+      {
+        "id": "instance",
+        "udas": [
+          {
+            "index": 0,
+            "name": "COUNT",
+            "type": "int",
+            "status": "written"
+          }
+        ]
+      }
+    ]
+  }
+}

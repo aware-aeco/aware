@@ -47,13 +47,13 @@ public sealed class CommitPolicyTests
         Assert.DoesNotContain("if(!acceptId(id,kind))continue;", code);
 
         // The parent's own classification is now gated on acceptance...
-        Assert.Contains("var accepted = acceptId(id,kind);", code);
-        Assert.Contains("if(acceptId(id,kind)) {", code);
-        Assert.Contains("if(acceptId(id,kind)){", code);
+        Assert.Contains("var accepted = acceptId(id,kind,el);", code);
+        Assert.Contains("if(acceptId(id,kind,op)) {", code);
+        Assert.Contains("if(acceptId(id,kind,rf)){", code);
 
         // ...while every nested walk still runs. Each must sit AFTER its parent's gate,
         // outside it — reachable whatever the parent id did.
-        var elementAccept = code.IndexOf("var accepted = acceptId(id,kind);", StringComparison.Ordinal);
+        var elementAccept = code.IndexOf("var accepted = acceptId(id,kind,el);", StringComparison.Ordinal);
         var holes = code.IndexOf("var holes=list(el,\"holes\");", elementAccept, StringComparison.Ordinal);
         var instances = code.IndexOf("var ins=list(op,\"instances\");", holes, StringComparison.Ordinal);
         var axes = code.IndexOf("var axes=list(rf,\"axes\");", instances, StringComparison.Ordinal);
@@ -66,9 +66,9 @@ public sealed class CommitPolicyTests
 
         // The nested ids still enter the scene-wide set, which is what makes a duplicate
         // among them detectable at all.
-        Assert.Contains("if(acceptId(hid,\"opening\"))", code);
-        Assert.Contains("if(acceptId(aid,\"grid-axis\"))", code);
-        Assert.Contains("if(acceptId(lid,\"grid-level\"))", code);
+        Assert.Contains("if(acceptId(hid,\"opening\",h))", code);
+        Assert.Contains("if(acceptId(aid,\"grid-axis\",axis))", code);
+        Assert.Contains("if(acceptId(lid,\"grid-level\",level))", code);
     }
 
     [Fact]
@@ -481,8 +481,8 @@ public sealed class CommitPolicyTests
     {
         Assert.Contains("AWARE_SRC_V1:", BakeSceneScript.Code);
         Assert.Contains("AWARE_SCN_V1:", BakeSceneScript.Code);
-        Assert.Contains("SetUserProperty(\"USER_FIELD_1\",sourceKey)", BakeSceneScript.Code);
-        Assert.Contains("SetUserProperty(\"USER_FIELD_3\",sceneKey)", BakeSceneScript.Code);
+        Assert.Contains("SetUserProperty(AwareTekla.TeklaUdaReservation.Source,sourceKey)", BakeSceneScript.Code);
+        Assert.Contains("SetUserProperty(AwareTekla.TeklaUdaReservation.Scene,sceneKey)", BakeSceneScript.Code);
         Assert.Contains("(src==sourceKey||src==sourceId)", BakeSceneScript.Code);
         Assert.Contains("AWARE_BAKE_V1:", BakeSceneScript.Code);
         Assert.Contains("owner.Length==78", BakeSceneScript.Code);
@@ -615,7 +615,7 @@ public sealed class CommitPolicyTests
         Assert.Contains("Grid origin/coordinate/label/envelope/magnetism read-back", code);
         Assert.Contains("Math.Abs(dot(normal,expectedAxis))>=1-1e-9", code);
         Assert.Contains("native Grid automatic plane label/coordinate/orientation association", code);
-        Assert.Contains("realizedReferences.TryGetValue(id,out realizedBy)", code);
+        Assert.Contains("realizedReferences.TryGetValue(id, out realizedBy)", code);
         Assert.DoesNotContain("nativeById[x.Item3]=g", code);
         Assert.DoesNotContain("tekla-grid-axis-extents-unsupported", code);
 
@@ -628,7 +628,7 @@ public sealed class CommitPolicyTests
         Assert.DoesNotContain("new GridPlane", gridBlock);
 
         var commit = code.IndexOf("if(!m.CommitChanges(\"AWARE bake-scene", StringComparison.Ordinal);
-        var classifyRecords = code.IndexOf("foreach(var item in supportedOrder){string id=item.Item1;string kind=item.Item2;ModelObject o=null", StringComparison.Ordinal);
+        var classifyRecords = code.IndexOf("var o=resolveNative(id,out var realizedBy)", StringComparison.Ordinal);
         var publishWarnings = code.IndexOf("warnings.AddRange(gridWarningJournal.PublishAfterCommit())", StringComparison.Ordinal);
         Assert.True(commit >= 0);
         Assert.True(classifyRecords > commit);

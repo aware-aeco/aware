@@ -103,18 +103,27 @@ var warnings = new List<Dictionary<string,object>>();
 var gridWarningJournal = new AwareTekla.TeklaGridWarningJournal();
 var supportedOrder = new List<Tuple<string,string>>();
 var seen = new HashSet<string>(StringComparer.Ordinal);
+var userAttributes = new AwareTekla.TeklaUserAttributeContract(scene);
 IList elements, operations, references;
 object collectionValue;
 if(!scene.TryGetValue("elements",out collectionValue))elements=new object[0];else{elements=collectionValue as IList;if(elements==null){failed.Add(row("scene","scene","failed","invalid-collection","scene.elements must be an array"));elements=new object[0];}}
 if(!scene.TryGetValue("operations",out collectionValue))operations=new object[0];else{operations=collectionValue as IList;if(operations==null){failed.Add(row("scene","scene","failed","invalid-collection","scene.operations must be an array"));operations=new object[0];}}
 if(!scene.TryGetValue("referenceSystems",out collectionValue))references=new object[0];else{references=collectionValue as IList;if(references==null){failed.Add(row("scene","scene","failed","invalid-collection","scene.referenceSystems must be an array"));references=new object[0];}}
 
-Func<string,string,bool> acceptId = (id,kind) => {
+Func<string,string,IDictionary<string,object>,bool> acceptId = (id,kind,record) => {
     if (String.IsNullOrWhiteSpace(id) || id != id.Trim() || System.Text.Encoding.UTF8.GetByteCount(id) > 256 || id.Any(c => c < 32 || c == 127)) {
-        failed.Add(row(String.IsNullOrEmpty(id) ? "scene" : id,kind,"failed","invalid-id","id must be unique, trimmed, 1-256 UTF-8 bytes, and contain no control characters"));
+        var rejected = row(String.IsNullOrEmpty(id) ? "scene" : id,kind,"failed","invalid-id","id must be unique, trimmed, 1-256 UTF-8 bytes, and contain no control characters");
+        userAttributes.ReportRejectedRecord(rejected, record);
+        failed.Add(rejected);
         return false;
     }
-    if (!seen.Add(id)) { failed.Add(row(id,kind,"failed","duplicate-id","id is duplicated in the scene")); return false; }
+    if (!seen.Add(id)) {
+        var rejected = row(id,kind,"failed","duplicate-id","id is duplicated in the scene");
+        userAttributes.ReportRejectedRecord(rejected, record);
+        failed.Add(rejected);
+        return false;
+    }
+    userAttributes.AddRecord(id, record);
     return true;
 };
 
@@ -134,14 +143,14 @@ foreach (var raw in elements) {
     // records with ids of their own, and skipping them drops them from the receipt
     // and from the scene-wide id set, so a duplicate among them stays hidden until
     // the parent is fixed (#327).
-    var accepted = acceptId(id,kind);
+    var accepted = acceptId(id,kind,el);
     if (accepted) {
     if (kind=="member" || kind=="line" || kind=="box" || kind=="plate" || kind=="rod" || kind=="bolt-shank" || kind=="washer" || kind=="nut" || kind=="bolt-head") { elementById[id]=el; supportedOrder.Add(Tuple.Create(id,kind)); }
     else if (kind=="extrusion") unsupported.Add(row(id,kind,"unsupported","unsupported-kind","element kind extrusion (a wall, slab, footing or extruded shape) is not supported by the Tekla bake yet; it is reported here and nothing is placed instead"));
     else unsupported.Add(row(id,kind,"unsupported","unsupported-kind","element kind is not supported by the Tekla sink"));
     }
     if (kind=="plate") {
-        var holes=list(el,"holes"); if(el.ContainsKey("holes")&&holes==null)failed.Add(row(id,"opening","failed","invalid-collection","plate holes must be an array"));else if (holes!=null) foreach(var hr in holes) { var h=hr as IDictionary<string,object>; if(h==null){failed.Add(row(id,"opening","failed","invalid-record","plate hole must be an object"));continue;} string hid=str(h,"id"); if(acceptId(hid,"opening")) supportedOrder.Add(Tuple.Create(hid,"opening")); }
+        var holes=list(el,"holes"); if(el.ContainsKey("holes")&&holes==null)failed.Add(row(id,"opening","failed","invalid-collection","plate holes must be an array"));else if (holes!=null) foreach(var hr in holes) { var h=hr as IDictionary<string,object>; if(h==null){failed.Add(row(id,"opening","failed","invalid-record","plate hole must be an object"));continue;} string hid=str(h,"id"); if(acceptId(hid,"opening",h)) supportedOrder.Add(Tuple.Create(hid,"opening")); }
     }
 }
 var operationById = new Dictionary<string,IDictionary<string,object>>(StringComparer.Ordinal);
@@ -149,17 +158,24 @@ foreach (var raw in operations) {
     var op=raw as IDictionary<string,object>; if(op==null){failed.Add(row("scene","operation","failed","invalid-record","operation must be an object"));continue;}
     string id=str(op,"id"), kind=str(op,"kind").ToLowerInvariant();
     // Withhold only this operation's own row; still walk its instances (#327).
-    if(acceptId(id,kind)) {
+    if(acceptId(id,kind,op)) {
     if(kind=="bolt-array" || kind=="weld" || kind=="boolean-cut") { operationById[id]=op; supportedOrder.Add(Tuple.Create(id,kind)); } else unsupported.Add(row(id,kind,"unsupported","unsupported-operation","operation kind is not supported by the Tekla sink"));
     }
-    if(kind=="bolt-array") { var ins=list(op,"instances"); if(op.ContainsKey("instances")&&ins==null)failed.Add(row(id,"bolt-instance","failed","invalid-collection","bolt instances must be an array"));else if(ins!=null) foreach(var ir in ins) { var inst=ir as IDictionary<string,object>; if(inst==null){failed.Add(row(id,"bolt-instance","failed","invalid-record","bolt instance must be an object"));continue;} var iid=str(inst,"id"); if(acceptId(iid,"bolt-instance")) supportedOrder.Add(Tuple.Create(iid,"bolt-instance")); var effects=list(inst,"holeEffects"); if(inst.ContainsKey("holeEffects")&&effects==null)failed.Add(row(iid,"opening","failed","invalid-collection","hole effects must be an array"));else if(effects!=null) foreach(var er in effects){var effect=er as IDictionary<string,object>; if(effect==null){failed.Add(row(iid,"opening","failed","invalid-record","hole effect must be an object"));continue;} var eid=str(effect,"id"); if(acceptId(eid,"opening")) supportedOrder.Add(Tuple.Create(eid,"opening"));} } }
+    if(kind=="bolt-array") { var ins=list(op,"instances"); if(op.ContainsKey("instances")&&ins==null)failed.Add(row(id,"bolt-instance","failed","invalid-collection","bolt instances must be an array"));else if(ins!=null) foreach(var ir in ins) { var inst=ir as IDictionary<string,object>; if(inst==null){failed.Add(row(id,"bolt-instance","failed","invalid-record","bolt instance must be an object"));continue;} var iid=str(inst,"id"); if(acceptId(iid,"bolt-instance",inst)) supportedOrder.Add(Tuple.Create(iid,"bolt-instance")); var effects=list(inst,"holeEffects"); if(inst.ContainsKey("holeEffects")&&effects==null)failed.Add(row(iid,"opening","failed","invalid-collection","hole effects must be an array"));else if(effects!=null) foreach(var er in effects){var effect=er as IDictionary<string,object>; if(effect==null){failed.Add(row(iid,"opening","failed","invalid-record","hole effect must be an object"));continue;} var eid=str(effect,"id"); if(acceptId(eid,"opening",effect)) supportedOrder.Add(Tuple.Create(eid,"opening"));} } }
 }
 var referenceById = new Dictionary<string,IDictionary<string,object>>(StringComparer.Ordinal);
 foreach(var raw in references){var rf=raw as IDictionary<string,object>;if(rf==null){failed.Add(row("scene","reference-system","failed","invalid-record","reference system must be an object"));continue;}string id=str(rf,"id"),kind=str(rf,"kind").ToLowerInvariant();bool supported=kind=="structural-grid";
 // Withhold only this system's own row; still walk its axes and levels (#327).
-if(acceptId(id,kind)){if(supported){referenceById[id]=rf;supportedOrder.Add(Tuple.Create(id,kind));}else unsupported.Add(row(id,kind,"unsupported","unsupported-reference-system","reference system kind is not supported by the Tekla sink"));}var axes=list(rf,"axes");if(rf.ContainsKey("axes")&&axes==null)failed.Add(row(id,"grid-axis","failed","invalid-collection","grid axes must be an array"));else if(axes!=null)foreach(var ar in axes){var axis=ar as IDictionary<string,object>;if(axis==null){failed.Add(row(id,"grid-axis","failed","invalid-record","grid axis must be an object"));continue;}var aid=str(axis,"id");if(acceptId(aid,"grid-axis")){if(supported)supportedOrder.Add(Tuple.Create(aid,"grid-axis"));else unsupported.Add(row(aid,"grid-axis","unsupported","unsupported-parent","parent reference system is unsupported"));}}var levels=list(rf,"levels");if(rf.ContainsKey("levels")&&levels==null)failed.Add(row(id,"grid-level","failed","invalid-collection","grid levels must be an array"));else if(levels!=null)foreach(var lr in levels){var level=lr as IDictionary<string,object>;if(level==null){failed.Add(row(id,"grid-level","failed","invalid-record","grid level must be an object"));continue;}var lid=str(level,"id");if(acceptId(lid,"grid-level")){if(supported)supportedOrder.Add(Tuple.Create(lid,"grid-level"));else unsupported.Add(row(lid,"grid-level","unsupported","unsupported-parent","parent reference system is unsupported"));}}}
+if(acceptId(id,kind,rf)){if(supported){referenceById[id]=rf;supportedOrder.Add(Tuple.Create(id,kind));}else unsupported.Add(row(id,kind,"unsupported","unsupported-reference-system","reference system kind is not supported by the Tekla sink"));}var axes=list(rf,"axes");if(rf.ContainsKey("axes")&&axes==null)failed.Add(row(id,"grid-axis","failed","invalid-collection","grid axes must be an array"));else if(axes!=null)foreach(var ar in axes){var axis=ar as IDictionary<string,object>;if(axis==null){failed.Add(row(id,"grid-axis","failed","invalid-record","grid axis must be an object"));continue;}var aid=str(axis,"id");if(acceptId(aid,"grid-axis",axis)){if(supported)supportedOrder.Add(Tuple.Create(aid,"grid-axis"));else unsupported.Add(row(aid,"grid-axis","unsupported","unsupported-parent","parent reference system is unsupported"));}}var levels=list(rf,"levels");if(rf.ContainsKey("levels")&&levels==null)failed.Add(row(id,"grid-level","failed","invalid-collection","grid levels must be an array"));else if(levels!=null)foreach(var lr in levels){var level=lr as IDictionary<string,object>;if(level==null){failed.Add(row(id,"grid-level","failed","invalid-record","grid level must be an object"));continue;}var lid=str(level,"id");if(acceptId(lid,"grid-level",level)){if(supported)supportedOrder.Add(Tuple.Create(lid,"grid-level"));else unsupported.Add(row(lid,"grid-level","unsupported","unsupported-parent","parent reference system is unsupported"));}}}
 
-Action<string> appendBatchAborted = message => {var failedIds=new HashSet<string>(failed.Select(r=>text(r["id"])),StringComparer.Ordinal);foreach(var item in supportedOrder)if(failedIds.Add(item.Item1))failed.Add(row(item.Item1,item.Item2,"failed","batch-aborted",message));};
+Action<string> appendBatchAborted = message => {
+    // An id rejection belongs to that input record. A duplicate cannot stand in for the accepted record.
+    var failedIds = new HashSet<string>(failed.Where(r => str(r,"code") != "duplicate-id" && str(r,"code") != "invalid-id")
+        .Select(r => text(r["id"])), StringComparer.Ordinal);
+    foreach(var item in supportedOrder)
+        if(failedIds.Add(item.Item1)) failed.Add(row(item.Item1,item.Item2,"failed","batch-aborted",message));
+    userAttributes.ReportUnavailable(unsupported.Concat(failed));
+};
 if(failed.Count>0) {appendBatchAborted("Batch was aborted because scene identity or envelope validation failed.");return new { ok=false, sourceId, sceneHash, materializationHash, attemptId, emitted=new object[0], failed, unsupported, warnings };}
 
 var realizedChildren = new Dictionary<string,string>(StringComparer.Ordinal);
@@ -299,14 +315,14 @@ string activeId = supportedOrder.Count>0 ? supportedOrder[0].Item1 : "scene";
 Action<ModelObject,string> tagAfterInsert = (o,id) => {
     staged.Add(o);
     if(o.Identifier == null || o.Identifier.GUID == Guid.Empty || m.SelectModelObject(new Identifier(o.Identifier.GUID)) == null) throw new Exception(id+": Insert did not yield an exact GUID read-back");
-    if(!o.SetUserProperty("USER_FIELD_1",sourceKey) || !o.SetUserProperty("USER_FIELD_2",recordKey(id)) || !o.SetUserProperty("USER_FIELD_3",sceneKey) || !o.SetUserProperty("USER_FIELD_4",ownershipMarker)) throw new Exception(id+": post-Insert ownership UDA write failed");
+    if(!o.SetUserProperty(AwareTekla.TeklaUdaReservation.Source,sourceKey) || !o.SetUserProperty(AwareTekla.TeklaUdaReservation.Record,recordKey(id)) || !o.SetUserProperty(AwareTekla.TeklaUdaReservation.Scene,sceneKey) || !o.SetUserProperty(AwareTekla.TeklaUdaReservation.Owner,ownershipMarker)) throw new Exception(id+": post-Insert ownership UDA write failed");
     nativeById[id]=o;
     nativeRecordIdByGuid[o.Identifier.GUID]=id;
 };
 Action<ModelObject,string> tagTransientAfterInsert = (o,id) => {
     staged.Add(o);
     if(o.Identifier == null || o.Identifier.GUID == Guid.Empty || m.SelectModelObject(new Identifier(o.Identifier.GUID)) == null) throw new Exception(id+": transient Insert did not yield a GUID read-back");
-    if(!o.SetUserProperty("USER_FIELD_1",sourceKey) || !o.SetUserProperty("USER_FIELD_2",recordKey(id)) || !o.SetUserProperty("USER_FIELD_3",sceneKey) || !o.SetUserProperty("USER_FIELD_4",ownershipMarker)) throw new Exception(id+": transient ownership UDA write failed");
+    if(!o.SetUserProperty(AwareTekla.TeklaUdaReservation.Source,sourceKey) || !o.SetUserProperty(AwareTekla.TeklaUdaReservation.Record,recordKey(id)) || !o.SetUserProperty(AwareTekla.TeklaUdaReservation.Scene,sceneKey) || !o.SetUserProperty(AwareTekla.TeklaUdaReservation.Owner,ownershipMarker)) throw new Exception(id+": transient ownership UDA write failed");
 };
 Action<ModelObject> labelBeforeInsert = o => { if(!o.SetLabel(attemptId)) throw new Exception("failed to set pre-Insert attempt label"); };
 Action<Part,IDictionary<string,object>,string> decorate = (p,el,defaultName) => { p.Name=String.IsNullOrWhiteSpace(str(el,"name"))?defaultName:str(el,"name"); p.Class=String.IsNullOrWhiteSpace(str(el,"teklaClass"))?"1":str(el,"teklaClass"); var material=str(el,"material"); if(!String.IsNullOrWhiteSpace(material))p.Material.MaterialString=material; };
@@ -339,7 +355,7 @@ Func<string,string,string,string,Point,Point,IDictionary<string,object>,bool,Bea
     if(Distance.PointToPoint(selected.StartPoint,p1)>0.1||Distance.PointToPoint(selected.EndPoint,p2)>0.1)throw new Exception(planKey+": placeholder line axis read-back differs from the authored axis");
     // The designation must be provably stored BEFORE any prior set is retired: the dedicated property first, then a designation-bearing Name if the property cannot be written or read back.
     string storedDesignation="";bool designationStored=false;
-    try{designationStored=selected.SetUserProperty("AWARE_REQUESTED_PROFILE",requested)&&selected.GetUserProperty("AWARE_REQUESTED_PROFILE",ref storedDesignation)&&String.Equals(storedDesignation,requested,StringComparison.Ordinal);}catch{designationStored=false;}
+    try{designationStored=selected.SetUserProperty(AwareTekla.TeklaUdaReservation.RequestedProfile,requested)&&selected.GetUserProperty(AwareTekla.TeklaUdaReservation.RequestedProfile,ref storedDesignation)&&String.Equals(storedDesignation,requested,StringComparison.Ordinal);}catch{designationStored=false;}
     if(!designationStored){selected.Name=String.IsNullOrWhiteSpace(str(el,"name"))?requested:requested+" ("+str(el,"name")+")";if(!selected.Modify())throw new Exception(planKey+": the requested profile `"+requested+"` could not be recorded on the placeholder line");var named=m.SelectModelObject(new Identifier(b.Identifier.GUID)) as Beam;if(named==null||named.Name.IndexOf(requested,StringComparison.Ordinal)<0)throw new Exception(planKey+": the requested profile `"+requested+"` could not be read back from the placeholder line");selected=named;}
     parts[id]=selected;profileById[id]=lineProfilePlaceholder;lineProfileById[id]=requested;if(byPolicy)lineByPolicyIds.Add(id);return selected;
 };
@@ -375,7 +391,7 @@ try {
     scenePlaneChanged=true;
     // Ownership tags select only the retirement set. They are never proof that
     // geometry still matches: every retry rebuilds and verifies a fresh staged set.
-    var oldOwned=new List<ModelObject>();var all=m.GetModelObjectSelector().GetAllObjects();while(all.MoveNext()){var o=all.Current as ModelObject;if(o==null)continue;string src="",recordId="",priorSceneHash="",owner="";if(o.GetUserProperty("USER_FIELD_1",ref src)&&(src==sourceKey||src==sourceId)&&o.GetUserProperty("USER_FIELD_2",ref recordId)&&!String.IsNullOrWhiteSpace(recordId)&&o.GetUserProperty("USER_FIELD_3",ref priorSceneHash)&&!String.IsNullOrWhiteSpace(priorSceneHash)&&o.GetUserProperty("USER_FIELD_4",ref owner)&&owner.Length==78&&owner.StartsWith("AWARE_BAKE_V1:",StringComparison.Ordinal)&&owner.Skip(14).All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')))oldOwned.Add(o);}
+    var oldOwned=new List<ModelObject>();var all=m.GetModelObjectSelector().GetAllObjects();while(all.MoveNext()){var o=all.Current as ModelObject;if(o==null)continue;string src="",recordId="",priorSceneHash="",owner="";if(o.GetUserProperty(AwareTekla.TeklaUdaReservation.Source,ref src)&&(src==sourceKey||src==sourceId)&&o.GetUserProperty(AwareTekla.TeklaUdaReservation.Record,ref recordId)&&!String.IsNullOrWhiteSpace(recordId)&&o.GetUserProperty(AwareTekla.TeklaUdaReservation.Scene,ref priorSceneHash)&&!String.IsNullOrWhiteSpace(priorSceneHash)&&o.GetUserProperty(AwareTekla.TeklaUdaReservation.Owner,ref owner)&&owner.Length==78&&owner.StartsWith("AWARE_BAKE_V1:",StringComparison.Ordinal)&&owner.Skip(14).All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')))oldOwned.Add(o);}
 
     // Physical parts. Children realized by a BoltArray are intentionally not duplicated.
     foreach(var pair in elementById){string id=pair.Key;activeId=id;var el=pair.Value;string kind=str(el,"kind").ToLowerInvariant();if(String.IsNullOrEmpty(kind))kind="member";if(realizedChildren.ContainsKey(id))continue;
@@ -390,7 +406,9 @@ try {
     // the description into the part's Comment, each property into its own UDA. Each value is read
     // back from a fresh select, and the receipt reports only what landed intact.
     var labelReports=new Dictionary<string,AwareTekla.TeklaMemberLabelReport>(StringComparer.Ordinal);
+    var labelsByGuid=new Dictionary<Guid,AwareTekla.TeklaMemberLabels>();
     foreach(var pair in memberLabels){string id=pair.Key;activeId=id;var labelled=new List<Guid>();List<string> labelLegGuids;if(doubleAngleLegGuids.TryGetValue(id,out labelLegGuids))labelled.AddRange(labelLegGuids.Select(g=>new Guid(g)));else labelled.Add(parts[id].Identifier.GUID);
+        foreach (var guid in labelled) labelsByGuid.Add(guid, pair.Value);
         labelReports[id]=AwareTekla.TeklaMemberLabelContract.Write(pair.Value,(uda,value)=>labelled.All(g=>{var o=m.SelectModelObject(new Identifier(g));return o!=null&&o.SetUserProperty(uda,value);}),uda=>{string agreed=null;foreach(var g in labelled){var o=m.SelectModelObject(new Identifier(g));string stored="";if(o==null||!o.GetUserProperty(uda,ref stored))return null;if(agreed==null)agreed=stored;else if(!String.Equals(agreed,stored,StringComparison.Ordinal))return null;}return agreed;});}
 
     // Independent plate holes become source-owned native BooleanPart openings.
@@ -451,8 +469,55 @@ try {
     // Structural grids are inserted without modifying similarly named user grids.
     foreach(var pair in referenceById){string id=pair.Key;activeId=id;var rf=pair.Value;var origin=list(rf,"origin");var originPoint=point(origin);var plan=gridPlans[id];var envelope=plan.Envelope;bool isMagnetic=rf.TryGetValue("isMagnetic",out var im)&&Convert.ToBoolean(im);var g=new Grid{Name=String.IsNullOrWhiteSpace(str(rf,"name"))?id:str(rf,"name"),Origin=originPoint,CoordinateX=plan.CoordinateX,CoordinateY=plan.CoordinateY,CoordinateZ=plan.CoordinateZ,LabelX=plan.LabelX,LabelY=plan.LabelY,LabelZ=plan.LabelZ,ExtensionLeftX=plan.ExtensionLeftX,ExtensionRightX=plan.ExtensionRightX,ExtensionLeftY=plan.ExtensionLeftY,ExtensionRightY=plan.ExtensionRightY,ExtensionLeftZ=0,ExtensionRightZ=0,IsMagnetic=isMagnetic};labelBeforeInsert(g);if(!g.Insert())throw new Exception(id+": native Grid insert failed");tagAfterInsert(g,id);var rb=m.SelectModelObject(new Identifier(g.Identifier.GUID)) as Grid;if(rb==null)throw new Exception(id+": authoritative Grid GUID read-back failed");double rbXStart=plan.MinYOffsetMm-rb.ExtensionLeftX,rbXEnd=plan.MaxYOffsetMm+rb.ExtensionRightX,rbYStart=plan.MinXOffsetMm-rb.ExtensionLeftY,rbYEnd=plan.MaxXOffsetMm+rb.ExtensionRightY;if(Distance.PointToPoint(rb.Origin,originPoint)>0.1||rb.CoordinateX!=plan.CoordinateX||rb.CoordinateY!=plan.CoordinateY||rb.CoordinateZ!=plan.CoordinateZ||rb.LabelX!=plan.LabelX||rb.LabelY!=plan.LabelY||rb.LabelZ!=plan.LabelZ||Math.Abs(rbXStart-envelope.XFamilyStartMm)>0.1||Math.Abs(rbXEnd-envelope.XFamilyEndMm)>0.1||Math.Abs(rbYStart-envelope.YFamilyStartMm)>0.1||Math.Abs(rbYEnd-envelope.YFamilyEndMm)>0.1||Math.Abs(rb.ExtensionLeftZ)>0.1||Math.Abs(rb.ExtensionRightZ)>0.1||rb.IsMagnetic!=isMagnetic)throw new Exception(id+": Grid origin/coordinate/label/envelope/magnetism read-back differs from the authored grid");var nativePlanes=new List<GridPlane>();var childEnumerator=rb.GetChildren();while(childEnumerator.MoveNext()){var nativePlane=childEnumerator.Current as GridPlane;if(nativePlane!=null)nativePlanes.Add(nativePlane);}if(nativePlanes.Count!=plan.Children.Count)throw new Exception(id+": native Grid automatic plane count differs from the authored grid");foreach(var expectedChild in plan.Children){var matches=nativePlanes.Where(nativePlane=>{if(nativePlane.Label!=expectedChild.NativeLabel||nativePlane.Plane==null)return false;var normal=unit(cross(nativePlane.Plane.AxisX,nativePlane.Plane.AxisY));var expectedAxis=expectedChild.Family=="x"?new Vector(1,0,0):expectedChild.Family=="y"?new Vector(0,1,0):new Vector(0,0,1);double actualCoordinate=expectedChild.Family=="x"?nativePlane.Plane.Origin.X:expectedChild.Family=="y"?nativePlane.Plane.Origin.Y:nativePlane.Plane.Origin.Z;double expectedCoordinate=expectedChild.Family=="x"?originPoint.X+expectedChild.OffsetMm:expectedChild.Family=="y"?originPoint.Y+expectedChild.OffsetMm:originPoint.Z+expectedChild.OffsetMm;return Math.Abs(actualCoordinate-expectedCoordinate)<=0.1&&Math.Abs(dot(normal,expectedAxis))>=1-1e-9;}).ToList();if(matches.Count!=1)throw new Exception(expectedChild.Id+": native Grid automatic plane label/coordinate/orientation association differs from the parent Grid plan");nativePlanes.Remove(matches[0]);}if(nativePlanes.Count!=0)throw new Exception(id+": unmatched native Grid automatic plane remains after verification");}
 
+    // A child may share its parent's GUID, while a double angle owns both legs.
+    // Resolve the same targets the emitted rows report before checking any name.
+    ModelObject resolveNative(string id, out string realizedBy)
+    {
+        realizedBy = "";
+        if (nativeById.TryGetValue(id, out var native)) return native;
+        if (realizedChildren.TryGetValue(id, out realizedBy)
+            || realizedEffects.TryGetValue(id, out realizedBy)
+            || realizedReferences.TryGetValue(id, out realizedBy))
+            nativeById.TryGetValue(realizedBy, out native);
+        return native;
+    }
+    Func<string,IEnumerable<Guid>> udaTargets = id => {
+        if (doubleAngleLegGuids.TryGetValue(id, out var legs)) return legs.Select(g => new Guid(g));
+        var native = resolveNative(id, out _);
+        return native == null ? Array.Empty<Guid>() : new[] { native.Identifier.GUID };
+    };
+    Func<Guid,ModelObject> selectUdaTarget = guid => m.SelectModelObject(new Identifier(guid))
+        ?? throw new InvalidOperationException("native GUID could not be selected: " + guid);
+    var udaReports = userAttributes.Write(udaTargets, labelsByGuid, (guid, name, type, value) => {
+        var target = selectUdaTarget(guid);
+        switch (type) {
+            case "string": return target.SetUserProperty(name, (string)value);
+            case "int": return target.SetUserProperty(name, (int)value);
+            case "double": return target.SetUserProperty(name, (double)value);
+            case "dynamic-string": return target.SetDynamicStringProperty(name, (string)value);
+            default: throw new InvalidOperationException("unexpected UDA type " + type);
+        }
+    }, (guid, name, type) => {
+        var target = selectUdaTarget(guid);
+        switch (type) {
+            case "string":
+                string textValue = "";
+                return target.GetUserProperty(name, ref textValue) ? textValue : null;
+            case "int":
+                int intValue = 0;
+                return target.GetUserProperty(name, ref intValue) ? (object)intValue : null;
+            case "double":
+                double doubleValue = 0;
+                return target.GetUserProperty(name, ref doubleValue) ? (object)doubleValue : null;
+            case "dynamic-string":
+                string dynamicValue = "";
+                return target.GetDynamicStringProperty(name, ref dynamicValue) ? dynamicValue : null;
+            default: throw new InvalidOperationException("unexpected UDA type " + type);
+        }
+    });
+
     // GUID/tag read-back proves the staged set before replacing any old set.
-    foreach(var item in nativeRecordIdByGuid){var rb=m.SelectModelObject(new Identifier(item.Key));if(rb==null)throw new Exception(item.Value+": authoritative GUID read-back failed");string src="";string sid="";string scn="";string owner="";rb.GetUserProperty("USER_FIELD_1",ref src);rb.GetUserProperty("USER_FIELD_2",ref sid);rb.GetUserProperty("USER_FIELD_3",ref scn);rb.GetUserProperty("USER_FIELD_4",ref owner);if(src!=sourceKey||sid!=recordKey(item.Value)||scn!=sceneKey||owner!=ownershipMarker)throw new Exception(item.Value+": ownership read-back failed");}
+    foreach(var item in nativeRecordIdByGuid){var rb=m.SelectModelObject(new Identifier(item.Key));if(rb==null)throw new Exception(item.Value+": authoritative GUID read-back failed");string src="";string sid="";string scn="";string owner="";rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Source,ref src);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Record,ref sid);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Scene,ref scn);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Owner,ref owner);if(src!=sourceKey||sid!=recordKey(item.Value)||scn!=sceneKey||owner!=ownershipMarker)throw new Exception(item.Value+": ownership read-back failed");}
     // Retire relationships before their participant parts. Tekla cascades a part
     // deletion to its welds/bolt groups/cuts; treating that cascade as a later
     // relationship-delete failure would leave the replacement state uncertain.
@@ -461,7 +526,7 @@ try {
     foreach(var old in retirementOrder)if(m.SelectModelObject(new Identifier(old.Identifier.GUID))!=null)throw new Exception("prior source-owned object remains after retirement "+old.Identifier.GUID);
     if(!m.CommitChanges("AWARE bake-scene "+sceneName+" "+attemptId))throw new Exception("Tekla CommitChanges returned false");
     if(scenePlaneChanged){if(!scenePlaneHandler.SetCurrentTransformationPlane(previousScenePlane))throw new Exception("failed to restore the user's prior work plane after the committed bake");scenePlaneChanged=false;}
-    foreach(var item in supportedOrder){string id=item.Item1;string kind=item.Item2;ModelObject o=null;string realizedBy="";if(nativeById.TryGetValue(id,out o)){}else if(realizedChildren.TryGetValue(id,out realizedBy)||realizedEffects.TryGetValue(id,out realizedBy)||realizedReferences.TryGetValue(id,out realizedBy))nativeById.TryGetValue(realizedBy,out o);if(o==null)throw new Exception(id+": supported record was not classified by the materializer");var r=row(id,kind,"emitted","","");r["nativeGuid"]=o.Identifier.GUID.ToString();if(!String.IsNullOrEmpty(realizedBy))r["realizedBy"]=realizedBy;if(profileById.ContainsKey(id))r["profile"]=profileById[id];string lineRequested;if(lineProfileById.TryGetValue(id,out lineRequested)){r["profileResolution"]="placeholder-line";r["requestedProfile"]=lineRequested;r["nativeProfile"]=lineProfilePlaceholder;bool byPolicy=lineByPolicyIds.Contains(id);string lineCode=byPolicy?"profile-sent-as-line":"profile-not-in-catalogue";r["warning"]=lineCode;var lineWarning=row(id,kind,"warning",lineCode,byPolicy?"Profile \u201C"+lineRequested+"\u201D was sent as a profile-less line, as reviewed. Select it in Tekla and give it a profile.":"Profile \u201C"+lineRequested+"\u201D is not in the open Tekla model's catalogue, so this member was created as a profile-less line. Select it in Tekla and give it a profile.");lineWarning["requestedProfile"]=lineRequested;lineWarning["nativeProfile"]=lineProfilePlaceholder;warnings.Add(lineWarning);}if(memberRollById.ContainsKey(id)){r["rot"]=memberRollById[id];r["nativeRotation"]=nativeRotationById[id];r["nativeRotationOffset"]=nativeRotationOffsetById[id];}AwareTekla.TeklaDoubleAnglePlan emittedAnglePlan;List<string> legGuids;AwareTekla.TeklaMemberRollPlan emittedRollPlan;IDictionary<string,object> emittedElement;if(doubleAnglePlans.TryGetValue(id,out emittedAnglePlan)){if(!doubleAngleLegGuids.TryGetValue(id,out legGuids)||!memberRollPlans.TryGetValue(id,out emittedRollPlan)||!elementById.TryGetValue(id,out emittedElement)||legGuids.Count!=emittedAnglePlan.Legs.Length)throw new Exception(id+": double-angle bookkeeping is inconsistent after commit; the pair is in the model but cannot be reported");var emittedMeta=obj(emittedElement,"meta");string requestedProfile=str(emittedElement,"profile");if(String.IsNullOrWhiteSpace(requestedProfile)&&emittedMeta!=null)requestedProfile=str(emittedMeta,"profile");r["profile"]=requestedProfile;r["legProfile"]=emittedAnglePlan.LegProfile;r["rot"]=emittedRollPlan.NormalizedDegrees;r["nativeGuids"]=legGuids;r["legs"]=emittedAnglePlan.Legs.Select((leg,index)=>{var legRow=new Dictionary<string,object>(StringComparer.Ordinal){{"suffix",leg.Suffix},{"nativeGuid",legGuids[index]},{"reversedAxis",leg.ReversedAxis},{"offsetMm",leg.OffsetMm}};string legRotation;double legRotationOffset;if(nativeRotationById.TryGetValue(id+"#"+leg.Suffix,out legRotation))legRow["nativeRotation"]=legRotation;if(nativeRotationOffsetById.TryGetValue(id+"#"+leg.Suffix,out legRotationOffset))legRow["nativeRotationOffset"]=legRotationOffset;return (object)legRow;}).ToList();gridWarningJournal.Queue(row(id,kind,"warning","tekla-double-angle-materialized-as-pair","Tekla has no native double-angle profile, so requested `"+requestedProfile+"` was materialized as two `"+emittedAnglePlan.LegProfile+"` parts "+String.Join(" and ",legGuids.ToArray())+" separated by the authored gap."));}AwareTekla.TeklaSingleAnglePlan emittedSinglePlan;if(singleAnglePlans.TryGetValue(id,out emittedSinglePlan))r["reversedAxis"]=emittedSinglePlan.ReversedAxis;AwareTekla.TeklaMemberLabelReport labelReport;if(labelReports.TryGetValue(id,out labelReport)){labelReport.ApplyTo(r);warnings.AddRange(labelReport.Warnings(id,kind));}emitted.Add(r);}
+    foreach(var item in supportedOrder){string id=item.Item1;string kind=item.Item2;var o=resolveNative(id,out var realizedBy);if(o==null)throw new Exception(id+": supported record was not classified by the materializer");var r=row(id,kind,"emitted","","");r["nativeGuid"]=o.Identifier.GUID.ToString();if(!String.IsNullOrEmpty(realizedBy))r["realizedBy"]=realizedBy;if(profileById.ContainsKey(id))r["profile"]=profileById[id];string lineRequested;if(lineProfileById.TryGetValue(id,out lineRequested)){r["profileResolution"]="placeholder-line";r["requestedProfile"]=lineRequested;r["nativeProfile"]=lineProfilePlaceholder;bool byPolicy=lineByPolicyIds.Contains(id);string lineCode=byPolicy?"profile-sent-as-line":"profile-not-in-catalogue";r["warning"]=lineCode;var lineWarning=row(id,kind,"warning",lineCode,byPolicy?"Profile \u201C"+lineRequested+"\u201D was sent as a profile-less line, as reviewed. Select it in Tekla and give it a profile.":"Profile \u201C"+lineRequested+"\u201D is not in the open Tekla model's catalogue, so this member was created as a profile-less line. Select it in Tekla and give it a profile.");lineWarning["requestedProfile"]=lineRequested;lineWarning["nativeProfile"]=lineProfilePlaceholder;warnings.Add(lineWarning);}if(memberRollById.ContainsKey(id)){r["rot"]=memberRollById[id];r["nativeRotation"]=nativeRotationById[id];r["nativeRotationOffset"]=nativeRotationOffsetById[id];}AwareTekla.TeklaDoubleAnglePlan emittedAnglePlan;List<string> legGuids;AwareTekla.TeklaMemberRollPlan emittedRollPlan;IDictionary<string,object> emittedElement;if(doubleAnglePlans.TryGetValue(id,out emittedAnglePlan)){if(!doubleAngleLegGuids.TryGetValue(id,out legGuids)||!memberRollPlans.TryGetValue(id,out emittedRollPlan)||!elementById.TryGetValue(id,out emittedElement)||legGuids.Count!=emittedAnglePlan.Legs.Length)throw new Exception(id+": double-angle bookkeeping is inconsistent after commit; the pair is in the model but cannot be reported");var emittedMeta=obj(emittedElement,"meta");string requestedProfile=str(emittedElement,"profile");if(String.IsNullOrWhiteSpace(requestedProfile)&&emittedMeta!=null)requestedProfile=str(emittedMeta,"profile");r["profile"]=requestedProfile;r["legProfile"]=emittedAnglePlan.LegProfile;r["rot"]=emittedRollPlan.NormalizedDegrees;r["nativeGuids"]=legGuids;r["legs"]=emittedAnglePlan.Legs.Select((leg,index)=>{var legRow=new Dictionary<string,object>(StringComparer.Ordinal){{"suffix",leg.Suffix},{"nativeGuid",legGuids[index]},{"reversedAxis",leg.ReversedAxis},{"offsetMm",leg.OffsetMm}};string legRotation;double legRotationOffset;if(nativeRotationById.TryGetValue(id+"#"+leg.Suffix,out legRotation))legRow["nativeRotation"]=legRotation;if(nativeRotationOffsetById.TryGetValue(id+"#"+leg.Suffix,out legRotationOffset))legRow["nativeRotationOffset"]=legRotationOffset;return (object)legRow;}).ToList();gridWarningJournal.Queue(row(id,kind,"warning","tekla-double-angle-materialized-as-pair","Tekla has no native double-angle profile, so requested `"+requestedProfile+"` was materialized as two `"+emittedAnglePlan.LegProfile+"` parts "+String.Join(" and ",legGuids.ToArray())+" separated by the authored gap."));}AwareTekla.TeklaSingleAnglePlan emittedSinglePlan;if(singleAnglePlans.TryGetValue(id,out emittedSinglePlan))r["reversedAxis"]=emittedSinglePlan.ReversedAxis;AwareTekla.TeklaMemberLabelReport labelReport;if(labelReports.TryGetValue(id,out labelReport)){labelReport.ApplyTo(r);warnings.AddRange(labelReport.Warnings(id,kind));}if(udaReports.TryGetValue(id,out var udaReport))r["udas"]=udaReport;emitted.Add(r);}
     Func<IDictionary<string,object>,string> legacyMemberRole=e=>{string role=str(e,"role").ToLowerInvariant();if(String.IsNullOrEmpty(role))role=str(e,"group").ToLowerInvariant();return role;};var legacyMembers=elementById.Values.Where(e=>{string kind=str(e,"kind").ToLowerInvariant();return String.IsNullOrEmpty(kind)||kind=="member"||kind=="line"||kind=="box";}).ToList();int columns=legacyMembers.Count(e=>legacyMemberRole(e)=="column"),beams=legacyMembers.Count(e=>legacyMemberRole(e)!="column"&&legacyMemberRole(e)!="brace");string modelName;try{modelName=m.GetInfo().ModelName;}catch{modelName="Tekla model";}
     int nativeCount=nativeRecordIdByGuid.Count;
     // Replace the "adding..." message only once the bake has actually reached its successful end.
@@ -470,6 +535,7 @@ try {
     // report a failure Tekla had already called a success — inviting a retry that duplicates parts.
     try{string doneLabel=str(args,"label");int doneMembers=emitted.Count(r=>str(r as IDictionary<string,object>,"kind")=="member");Tekla.Structures.Model.Operations.Operation.DisplayPrompt((String.IsNullOrWhiteSpace(doneLabel)?"":doneLabel+": ")+doneMembers.ToString(inv)+" member"+(doneMembers==1?"":"s")+" added.");}catch{}
     warnings.AddRange(gridWarningJournal.PublishAfterCommit());
+    userAttributes.ReportUnavailable(unsupported);
     return new { ok=true,recovered=false,sourceId,sceneHash,materializationHash,attemptId,scene_name=sceneName,model=modelName,created=nativeCount,columns,beams,native=nativeCount,placeholder=0,failed_count=0,skipped=unsupported.Count,profileLines=lineProfileById.Count,profiles=profileById,emitted,failed=new object[0],unsupported,warnings };
 }
 catch(Exception ex){
@@ -491,6 +557,7 @@ catch(Exception ex){
     // a failure is the worst version of a stale status: it claims work is still under way in a model
     // where nothing landed, or where ownership is uncertain and the user most needs the truth.
     try{string failLabel=str(args,"label");Tekla.Structures.Model.Operations.Operation.DisplayPrompt((String.IsNullOrWhiteSpace(failLabel)?"":failLabel+": ")+(uncertain?"could not finish adding objects — re-run to reconcile the model.":"nothing was added."));}catch{}
+    userAttributes.ReportUnavailable(unsupported.Concat(failed));
     return new { ok=false,sourceId,sceneHash,materializationHash,attemptId,emitted=new object[0],failed,unsupported,warnings };
 }
 finally {

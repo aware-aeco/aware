@@ -92,11 +92,15 @@ public sealed class ProfileLineFallbackTests
         Assert.Contains("axis read-back differs", line);
         Assert.DoesNotContain("solidVertices", line);
         // Designation: dedicated property read back, else a Name — and a throw if neither can be proved.
-        Assert.Contains("AWARE_REQUESTED_PROFILE", line);
-        Assert.Contains("GetUserProperty(\"AWARE_REQUESTED_PROFILE\"", line);
+        Assert.Equal("AWARE_REQUESTED_PROFILE", TeklaUdaReservation.RequestedProfile);
+        Assert.Contains("GetUserProperty(AwareTekla.TeklaUdaReservation.RequestedProfile", line);
         Assert.Contains("could not be recorded on the placeholder line", line);
         // The ownership fields 1-4 are written by tagAfterInsert only; the line never reuses them.
         Assert.DoesNotContain("USER_FIELD_", line);
+        Assert.DoesNotContain("TeklaUdaReservation.Source", line);
+        Assert.DoesNotContain("TeklaUdaReservation.Record", line);
+        Assert.DoesNotContain("TeklaUdaReservation.Scene", line);
+        Assert.DoesNotContain("TeklaUdaReservation.Owner", line);
     }
 
     [Fact]
