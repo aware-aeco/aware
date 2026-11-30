@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\cli-tekla.csproj" />
+    <EmbeddedResource Include="Fixtures\bake-scene-udas.json" LogicalName="bake-scene-udas.json" />
   </ItemGroup>
 
   <ItemGroup>

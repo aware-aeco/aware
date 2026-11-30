@@ -2298,6 +2298,15 @@ impl BuiltinInvoker {
             (Some(TransportKind::Builtin), IFC_WRITE_HANDLER) => {
                 Some(&["ifc.write.typed-property-sets/1"])
             }
+            (Some(TransportKind::Cli), ("tekla", "bake-scene"))
+                if transport
+                    .cli
+                    .as_ref()
+                    .is_some_and(|cli| cli.binary == "aware-tekla") =>
+            {
+                // Dispatch requires the managed bridge shipped by this CLI for bake-scene.
+                Some(&["tekla.bake-scene.typed-udas/1"])
+            }
             _ => None,
         }
     }
@@ -4141,6 +4150,27 @@ mod cli_invoker_tests {
         assert!(offenders[0].starts_with("ghost (") && offenders[0].contains("`aware-ghost`"));
         assert!(
             offenders[1].starts_with("ghost-exe (") && offenders[1].contains("aware-tekla.exe")
+        );
+    }
+
+    #[test]
+    fn tekla_bake_udas_capability_belongs_to_the_managed_command() {
+        let manifest = crate::manifest::loader::load_agent(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../20-agents/aeco/engineering/tekla/manifest.yaml"
+        )))
+        .unwrap();
+        assert_eq!(
+            BuiltinInvoker::command_capabilities(&manifest.transport, "tekla", "bake-scene"),
+            Some(&["tekla.bake-scene.typed-udas/1"][..])
+        );
+        assert_eq!(
+            BuiltinInvoker::command_capabilities(&manifest.transport, "tekla", "exec"),
+            None
+        );
+        assert_eq!(
+            BuiltinInvoker::command_capabilities(&manifest.transport, "other", "bake-scene"),
+            None
         );
     }
 

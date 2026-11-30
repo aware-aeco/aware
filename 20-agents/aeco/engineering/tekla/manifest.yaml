@@ -1,5 +1,5 @@
 agent:        tekla
-version:      0.1.12
+version:      0.1.13
 sdk-target:   2025+         # version-agnostic shorthand; structured form lands in hardening pass
 display-name: Tekla Structures
 
@@ -20,6 +20,9 @@ description: |
   Tekla Open API. Auto-generated from Tekla Structures 2025.0 DLLs and
   refined by hand to capture Tekla-specific gotchas the API surface alone
   doesn't expose (Mark vs Name, event threading, coordinate systems).
+
+status: requires-runtime
+minimum-cli-version: 0.189.0
 
 stateful: true
 
@@ -836,6 +839,10 @@ commands:
       `propertySet: "<name>"` only for what was written and read back; anything sent and not
       written is in `labelsNotWritten` and a `member-label-not-written` warning. See
       commands/bake-scene.md.
+
+      With capability tekla.bake-scene.typed-udas/1, a scene record may carry
+      udas entries with a name, type, value and optional longText marker. Each
+      value has its own verified receipt. See commands/bake-scene.md.
     inputs:
       scene:
         type: object
