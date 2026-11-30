@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { canonicalJson, SnapshotCompareError } from './snapshot-compare.mjs';
 import { PROFILE } from './snapshot-compare-fixtures.mjs';
-import { checkSnapshots } from './snapshot-check.mjs';
+import { checkSnapshots, CHECK_PROFILE_SCHEMA_V2 } from './snapshot-check.mjs';
 import { loadClashEngine, readGeometryDir } from './snapshot-clash.mjs';
 import { checkMesh, readTileMeshes, weld } from './snapshot-clash-geometry.mjs';
 import {
@@ -58,6 +58,21 @@ test('a profile with no clash rule gives the bytes it gave before clash existed,
   assert.equal(out.focusSets, undefined);
   assert.equal(out.inputs.geometry, undefined);
   assert.equal(out.truncated, null);
+});
+
+test('#896: pair mode with v2 scope all mentions clash checks only when a clash rule runs', () => {
+  const scopeAll = { schema: CHECK_PROFILE_SCHEMA_V2, scope: 'all' };
+  const withClash = run(
+    [plate('A', 0, 10), plate('B', 20, 30)],
+    [plate('A', 0, 10), plate('B', 5, 15)],
+    { checks: { ...clashChecks({ rules: ['overlap'] }), ...scopeAll } },
+  );
+  assert.equal(withClash.unchecked[0], 'Single-object checks ran on every object of the later state that a rule applies to, changed or not; clash checks ran on added and changed objects, and on objects named for a re-check, only.');
+
+  const { base, revised, checkProfile, focus } = legacyScenario();
+  const withoutClash = checkSnapshots({ base, revised, profile: PROFILE, checkProfile: { ...checkProfile, ...scopeAll }, focus });
+  assert.equal(withoutClash.unchecked[0], 'Single-object checks ran on every object of the later state that a rule applies to, changed or not.');
+  assert.doesNotMatch(withoutClash.unchecked[0], /clash/i);
 });
 
 // ─── interpenetration: the measured number ──────────────────────────────────────────────────────────
