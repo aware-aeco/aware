@@ -10038,6 +10038,32 @@
               "category": "curated"
             }
           ]
+        },
+        "0.7.1": {
+          "description": "Pair the objects of two saved states of one model by a native identity the caller pins, report",
+          "status": "requires-runtime",
+          "minimum-cli-version": "0.189.0",
+          "manifest-version": "0.7.1",
+          "stateful": false,
+          "transport": "cli",
+          "command_count": 2,
+          "skills": [
+            "what-this-agent-does"
+          ],
+          "commands": [
+            {
+              "name": "check-snapshots",
+              "description": "Run a pinned set of checks over the objects a change touched between TWO saved states of one model, and",
+              "lifecycle": "single",
+              "category": "curated"
+            },
+            {
+              "name": "compare-snapshots",
+              "description": "Pair the objects of TWO saved states of one model by a native identity the caller pins, and say what",
+              "lifecycle": "single",
+              "category": "curated"
+            }
+          ]
         }
       }
     },
