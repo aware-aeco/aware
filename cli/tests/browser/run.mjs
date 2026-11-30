@@ -600,6 +600,113 @@ async function loadPlaywright() {
       await page.waitForFunction('window.__viewer3d && window.__viewer3d.count() > 0', null, { timeout: 20000 });
     }
 
+    console.log('\nclip-box arc angle entry (z-up):');
+    {
+      const id = await V('window.__viewer3d.addClipBox(0)');
+      const clip = async () => (await V('window.__viewer3d.getClips()'))[0];
+      const field = page.locator('#clip-angle-entry input');
+      const alert = page.locator('#clip-angle-entry [role="alert"]');
+      const closed = async () => !(await field.isVisible()) && await V('window.__viewer3d.clipAngleEntry() === null');
+      const arcPoint = async (axis) => page.evaluate((axis) => {
+        const arcs = window.__viewer3d.clipArcsScreen();
+        const handles = window.__viewer3d.clipHandlesScreen();
+        return arcs.find((a) => a.axis === axis && a.i >= 4 && a.i <= 20 && a.i % 2 === 0 &&
+          !a.behind && a.y > 110 && a.y < 800 && a.x > 40 && a.x < 1000 &&
+          document.elementFromPoint(a.x, a.y)?.matches('#app canvas') &&
+          ![...handles, ...arcs.filter((other) => other.axis !== axis)].some((h) =>
+            !h.behind && Math.hypot(h.x - a.x, h.y - a.y) < 3));
+      }, axis);
+      const open = async (axis) => {
+        const p = await arcPoint(axis);
+        if (!p) throw new Error(`No usable ${axis.toUpperCase()} arc sample`);
+        await page.mouse.dblclick(p.x, p.y);
+        const state = await V('window.__viewer3d.clipAngleEntry()');
+        if (!(state?.open && state.clipId === id && state.axis === axis)) {
+          throw new Error(`Double-click did not open the ${axis.toUpperCase()} arc entry: ${JSON.stringify(state)}`);
+        }
+        ok(`double-click opens the ${axis.toUpperCase()} arc entry`, true);
+      };
+      const away = await page.evaluate(() => {
+        const viewer = window.__viewer3d;
+        const points = [...viewer.clipArcsScreen(), ...viewer.clipHandlesScreen()];
+        return [200, 400, 600, 800].flatMap((y) => [400, 550, 700, 850].map((x) => ({ x, y })))
+          .find(({ x, y }) => document.elementFromPoint(x, y)?.matches('#app canvas') &&
+            points.every((p) => p.behind || Math.hypot(p.x - x, p.y - y) > 16));
+      });
+      if (!away) throw new Error('No clear canvas point away from the gizmo');
+      const exercise = async (axis, initial) => {
+        const label = axis.toUpperCase();
+        const axisIndex = 'xyz'.indexOf(axis);
+        const check = (name, passed) => ok(`${label} arc: ${name}`, passed);
+        const angleIs = async (angle) => (await clip()).rotationDeg.every((a, i) => a === (i === axisIndex ? angle : initial[i]));
+        await open(axis);
+        check('entry is visible, focused and empty', await field.isVisible() &&
+          await field.evaluate((input) => input === document.activeElement && input.value === ''));
+        check('entry names the axis and shows its current angle', await field.getAttribute('placeholder') === '0°' &&
+          await field.getAttribute('aria-label') === `Clip box angle about ${label}, in degrees`);
+        check('double-click leaves rotation and clip selection intact', await angleIs(0) && (await clip()).selected);
+        check('double-click leaves no gesture active', await V('window.__viewer3d.gestureState().gesture === null'));
+        if (axis === 'z') {
+          await page.mouse.move(away.x, away.y);
+          await page.waitForFunction(() => getComputedStyle(document.querySelector('#app canvas')).cursor === 'default');
+          check('arc stays hot away from the pointer', (await V('window.__viewer3d.clipArcHot()')).includes(id + ':z'));
+        }
+        check('input uses dark control colors', await field.evaluate((input) => getComputedStyle(input).colorScheme === 'dark'));
+        await page.keyboard.type(axis === 'z' ? '30' : '390');
+        check('typing echoes the folded angle and axis',
+          await page.locator('#clip-angle-entry .clip-angle-echo').textContent() === `= 30° · ${label}`);
+        if (axis === 'z') {
+          const shot = join(tmpdir(), 'aware-viewer-clip-arc-angle.png');
+          await page.screenshot({ path: shot });
+          ok('arc angle entry screenshot captured', readFileSync(shot).length > 1000, shot);
+        }
+        await page.keyboard.press('Enter');
+        check('Enter commits 30° and closes', await angleIs(30) && await closed());
+
+        await open(axis);
+        check('reopening shows 30° in the placeholder', await field.getAttribute('placeholder') === '30°');
+        await page.keyboard.type('45');
+        await page.keyboard.press('Escape');
+        check('Esc discards the draft', await angleIs(30) && await closed());
+        await open(axis);
+        await page.keyboard.press('Enter');
+        check('empty Enter closes without changing the angle', await angleIs(30) && await closed());
+        await open(axis);
+        await page.keyboard.press('Delete');
+        check('Delete in the entry preserves the clip', (await clip())?.id === id && await field.isVisible());
+        await page.keyboard.type('abc');
+        await page.keyboard.press('Enter');
+        check('invalid Enter keeps the draft and alerts', await field.isVisible() && await field.inputValue() === 'abc' &&
+          await field.getAttribute('aria-invalid') === 'true' &&
+          await alert.textContent() === 'Type the angle in degrees, for example 15 or -30.' && await angleIs(30));
+        await page.keyboard.press('Backspace');
+        check('editing clears the error', await field.getAttribute('aria-invalid') === null && await alert.count() === 0);
+        await page.keyboard.press('Tab');
+        check('blur discards the draft and explains', await closed() && await angleIs(30) &&
+          await page.getByRole('status').filter({ hasText: 'Discarded — nothing was committed. Double-click a clip box arc to type again.' }).isVisible());
+
+        await open(axis);
+        await page.keyboard.type('17.3');
+        await page.keyboard.press('Enter');
+        check('Enter commits 17.3° exactly', await angleIs(17.3) && await closed());
+        await open(axis);
+        check('double-click preserves the fractional angle and the selection', await angleIs(17.3) && (await clip()).selected);
+        await page.keyboard.press('Escape');
+      };
+      await exercise('z', [0, 0, 0]);
+      const other = await arcPoint('x') ? 'x' : (await arcPoint('y') ? 'y' : null);
+      if (other) await exercise(other, [0, 0, 17.3]);
+      await open('z');
+      await page.keyboard.type('80');
+      await V('window.__viewer3d.setSelectedClips([])');
+      ok('deselecting the clip cancels entry', await closed() && !(await clip()).selected && (await clip()).rotationDeg[2] === 17.3);
+      await page.evaluate((id) => window.__viewer3d.setSelectedClips([id]), id);
+      await open('z');
+      await V('window.__viewer3d.clearClips()');
+      ok('clearing clips cancels entry', await closed() && (await V('window.__viewer3d.clipCount()')) === 0);
+      ok('console clean through clip arc entry', errors.length === 0, errors.join(' | '));
+    }
+
     // ---- the plane-patch basis guard -----------------------------------------------------------
     // Its failure mode is a VERTICAL cut and nothing else, so both orientations must be exercised.
     console.log('\nplane-patch basis (the y-up guard):');

@@ -52,7 +52,7 @@ const TEMPLATE: &str = r##"<!doctype html>
   :root{--bg:#0a0f1a;--panel:rgba(15,23,42,.82);--border:#1e293b;--border-2:#334155;--text:#e2e8f0;--muted:#94a3b8;--accent:#60a5fa;--accent-2:#38bdf8;
     /* section-editing tokens: a clip plane, a clip box, the armed-pick ghost. Named here so they are
        part of the documented palette rather than hexes buried in the module. */
-    --clip-plane:#3b82f6;--clip-box:#93c5fd;--clip-ghost:#bfdbfe;--danger:rgba(127,29,29,.55)}
+    --clip-plane:#3b82f6;--clip-box:#93c5fd;--clip-ghost:#bfdbfe;--danger:rgba(127,29,29,.55);--danger-text:#fca5a5}
   *{box-sizing:border-box} html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
   #app{position:fixed;inset:0} canvas{display:block}
   .panel{position:absolute;background:var(--panel);border:1px solid var(--border-2);border-radius:12px;backdrop-filter:blur(10px);box-shadow:0 10px 30px rgba(0,0,0,.45)}
@@ -136,6 +136,16 @@ const TEMPLATE: &str = r##"<!doctype html>
   #clips .crotin:focus{border-color:var(--accent)}
   #clips .crotin[aria-invalid=true]{border-color:rgba(127,29,29,.9)}
   #clips .crotdeg{flex:none;color:var(--muted)}
+
+  #clip-angle-entry{position:fixed;z-index:51;display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--accent);border-radius:8px;background:var(--panel);box-shadow:0 6px 20px rgba(0,0,0,.55);color:var(--muted);color-scheme:dark;font-size:12px}
+  #clip-angle-entry input{width:110px;height:24px;padding:0 7px;border:1px solid var(--border-2);border-radius:5px;background:var(--bg);color:var(--text);font:inherit}
+  #clip-angle-entry input::placeholder{color:var(--muted);opacity:1}
+  #clip-angle-entry input:focus{outline:none;border-color:var(--accent)}
+  #clip-angle-entry input[aria-invalid=true]{border-color:var(--danger-text)}
+  .clip-angle-error,.clip-angle-notice{background:var(--panel);color:var(--text);border:1px solid var(--border-2);border-radius:8px;padding:8px 12px;box-shadow:0 6px 20px rgba(0,0,0,.55);font-size:12px;pointer-events:none}
+  .clip-angle-error{position:absolute;top:calc(100% + 4px);left:0;width:224px;max-width:calc(100vw - 12px);border-color:var(--danger-text)}
+  #clip-angle-entry.error-above .clip-angle-error{top:auto;bottom:calc(100% + 4px)}
+  .clip-angle-notice{position:fixed;z-index:51;bottom:64px;left:50%;transform:translateX(-50%);max-width:calc(100% - 24px)}
 
   /* Theme the scroll container — a native light scrollbar on a dark panel is exactly the leak the
      house rule calls out. Firefox gets the standard properties, WebKit the pseudo-elements. */
@@ -1691,7 +1701,8 @@ function revertClipDrag(){ if(!clipDrag||!clipDrag.moved) return;
   if(clipDrag.plane) c.point=clipDrag.prePoint;
   else { c.box.copy(clipDrag.preBox); if(clipDrag.preRot) c.rotationDeg=[...clipDrag.preRot]; else delete c.rotationDeg; }
   rebuildClipPlanes(c); applyClips(); renderClipGizmo(); refreshClipList(); }
-// ---- turning a clip box: the gimbal arcs (same look, snap and feel as floless's clip box) ----
+// ---- turning a clip box: drag the gimbal arcs, or double-click one to type an exact angle ----
+// Same feel as floless.app's clip box (pawellisowski/floless.app#4368).
 // The pointer's angle about the frozen ring, degrees; null when the view is edge-on to the ring.
 function clipRingAngle(cx,cy){ const d=clipDrag, r=rayAt(cx,cy), den=d.ringAxis.dot(r.direction);
   if(Math.abs(den)<1e-6) return null;
@@ -1734,6 +1745,7 @@ renderer.domElement.addEventListener('pointerdown', e=>{ if(e.button!==0) return
   // prePoint/preBox from ALREADY-MUTATED geometry, so a later Escape would "revert" to the
   // half-applied state — the exact failure the single owner exists to prevent.
   if(gesture) return;
+  discardClipAngleEntry();
   gestureToken++; gesturePointerId=e.pointerId;
   // Snapshot the armed mode. Reading the live `clipMode` on release let an Escape pressed while the
   // button was still down disarm the tool and then fall through to placing a plane anyway.
@@ -1814,6 +1826,9 @@ const CLIP_ROTATE_COLORS={x:0xef4444,y:0x22c55e,z:0x3b82f6,hot:0xfbbf24};   // t
 const CLIP_EDGE_ON_TEXT='View is edge-on — orbit, or type the angle in the Clips list';
 const CLIP_ROTATION_INVALID_TEXT='Type the angle in degrees, for example 15 or -30.';
 let clipShiftHeld=false;
+function parseClipAngleText(raw){ const text=String(raw).trim().replace(/°$/,'').trim();
+  const angle=text===''?NaN:Number(text); return Number.isFinite(angle)?angle:NaN; }
+function formatClipAngleText(angle){ return Number(angle.toFixed(2))+'°'; }
 function canonicalClipAngle(deg){ let v=Number(deg); if(!isFinite(v)) return 0; v=v%360;
   if(v<=-180) v+=360; else if(v>180) v-=360; return Object.is(v,-0)?0:v; }
 function snapClipAngle(deg,free){ const v=Number(deg); if(!isFinite(v)) return 0;
@@ -1993,6 +2008,7 @@ function disposeSubtree(o){ o.traverse(c=>{ if(c.geometry)c.geometry.dispose();
 // (later) the draw preview are session-lived and merely hidden, so they are exempt.
 function clearClipGizmo(){ if(!clipGizmo) return; overlayScene.remove(clipGizmo); disposeSubtree(clipGizmo); clipGizmo=null; }
 function renderClipGizmo(){ clearClipGizmo();
+  if(clipAngleEdit&&!singleSelectedClipBox(clipAngleEdit.clipId)) removeClipAngleEntry();
   if(!selectedClipIds.size) return;
   clipGizmo=new THREE.Group(); overlayScene.add(clipGizmo);
   // One manipulator shape for a plane AND each box face: a translucent disc lying in the plane plus a
@@ -2022,7 +2038,8 @@ function renderClipGizmo(){ clearClipGizmo();
       if(selectedClipIds.size===1){ const ctr=c.box.getCenter(new THREE.Vector3());
         for(const axis of ['z','y','x']){ const ring=clipGimbalRingR(c,axis), unit=[];
           for(let i=0;i<=24;i++){ const t=(i/24)*Math.PI/2; unit.push(ring.e1.clone().multiplyScalar(Math.cos(t)).addScaledVector(ring.e2,Math.sin(t))); }
-          const hot=clipDrag&&clipDrag.rotate&&clipDrag.axis===axis||clipHoverArc===c.id+':'+axis;
+          const hot=clipDrag&&clipDrag.rotate&&clipDrag.axis===axis||clipHoverArc===c.id+':'+axis||
+            (clipAngleEdit?.clipId===c.id&&clipAngleEdit.axis===axis);
           const arc=new THREE.Line(new THREE.BufferGeometry().setFromPoints(unit),new THREE.LineBasicMaterial({color:hot?CLIP_ROTATE_COLORS.hot:CLIP_ROTATE_COLORS[axis],transparent:true,opacity:hot?1:0.95}));
           arc.material.depthTest=false; arc.renderOrder=999; arc.position.copy(ctr);
           arc.userData={clipRotate:true,clipId:c.id,axis,unit,baseHp:ctr.clone()}; clipGizmo.add(arc); } }
@@ -2095,6 +2112,75 @@ function clipArcsScreen(){ const out=[]; if(!clipGizmo) return out;
     ud.unit.forEach((u,i)=>{ const v=h.position.clone().addScaledVector(u,h.scale.x||1).project(camera);
       out.push({ clipId:ud.clipId, axis:ud.axis, i, x:(v.x*0.5+0.5)*innerWidth, y:(-v.y*0.5+0.5)*innerHeight, behind:v.z>1 }); }); }
   return out; }
+// Exact-angle entry shares parsing and committing with the Clips list.
+let clipAngleEdit=null, clipAngleNotice=null, clipAngleNoticeTimer=0;
+function singleSelectedClipBox(id){ const c=selectedClipIds.size===1&&selectedClipIds.has(id)?findClip(id):null;
+  return c?.kind==='box'?c:null; }
+function removeClipAngleEntry(){ const edit=clipAngleEdit; clipAngleEdit=null; edit.field.remove(); }
+function closeClipAngleEntry(){ if(!clipAngleEdit) return; removeClipAngleEntry(); renderClipGizmo(); }
+function discardClipAngleEntry(){
+  if(!clipAngleEdit) return;
+  const typed=clipAngleEdit.input.value.trim();
+  closeClipAngleEntry();
+  if(!typed) return;
+  if(!clipAngleNotice){
+    clipAngleNotice=el('div','clip-angle-notice'); clipAngleNotice.setAttribute('role','status');
+    document.body.append(clipAngleNotice);
+  }
+  clipAngleNotice.textContent='Discarded — nothing was committed. Double-click a clip box arc to type again.';
+  clearTimeout(clipAngleNoticeTimer);
+  clipAngleNoticeTimer=setTimeout(()=>{ clipAngleNotice.remove(); clipAngleNotice=null; },4000);
+}
+function openClipAngleEntry(e){
+  if(e.button!==0||gesture||clipMode||selectedClipIds.size!==1) return;
+  const hit=pickClipHandle(e.clientX,e.clientY);
+  if(!hit?.userData.clipRotate) return;
+  const {clipId,axis}=hit.userData, c=singleSelectedClipBox(clipId);
+  if(!c) return;
+  e.preventDefault();
+  if(clipAngleEdit) removeClipAngleEntry();
+  const i=CLIP_AXIS_I[axis], field=el('div'), input=el('input'), echo=el('span','clip-angle-echo');
+  field.id='clip-angle-entry';
+  const top=Math.max(6,Math.min(e.clientY+16,innerHeight-46));
+  field.style.left=Math.max(6,Math.min(e.clientX+16,innerWidth-240))+'px';
+  field.style.top=top+'px';
+  field.classList.toggle('error-above',top>innerHeight-100);
+  input.type='text'; input.inputMode='decimal'; input.autocomplete='off'; input.spellcheck=false;
+  input.placeholder=formatClipAngleText(clipRotationOf(c)[i]);
+  input.setAttribute('aria-label','Clip box angle about '+axis.toUpperCase()+', in degrees');
+  let error=null;
+  input.addEventListener('input',()=>{
+    input.removeAttribute('aria-invalid'); error?.remove(); error=null;
+    const angle=parseClipAngleText(input.value);
+    echo.textContent=Number.isFinite(angle)?'= '+formatClipAngleText(canonicalClipAngle(angle))+' · '+axis.toUpperCase():'';
+  });
+  input.addEventListener('keydown',ev=>{
+    ev.stopPropagation();
+    if(ev.isComposing) return;
+    if(ev.key==='Escape'){ ev.preventDefault(); closeClipAngleEntry(); return; }
+    if(ev.key!=='Enter') return;
+    ev.preventDefault();
+    if(!input.value.trim()){ closeClipAngleEntry(); return; }
+    const angle=parseClipAngleText(input.value);
+    if(!Number.isFinite(angle)){
+      input.setAttribute('aria-invalid','true');
+      error?.remove(); error=el('div','clip-angle-error',CLIP_ROTATION_INVALID_TEXT);
+      error.setAttribute('role','alert'); field.append(error); return;
+    }
+    const box=singleSelectedClipBox(clipId);
+    if(!box){ closeClipAngleEntry(); return; }
+    const next=clipRotationOf(box); next[i]=canonicalClipAngle(angle);
+    setClipRotation(box.id,next);
+    closeClipAngleEntry();
+  });
+  input.addEventListener('blur',()=>{ if(clipAngleEdit?.input===input) discardClipAngleEntry(); });
+  clipAngleEdit={clipId,axis,field,input};
+  field.append(input,echo); document.body.append(field);
+  input.focus();
+  renderClipGizmo();
+}
+renderer.domElement.addEventListener('dblclick', openClipAngleEntry);
+controls.addEventListener('start', discardClipAngleEntry);
 // ---- snapping (for the clip-box draw) ----------------------------------------------------------
 // The rendered world is Y-UP, so the vertical index is 1 and the PLAN axes are X and Z. The floless
 // original this is ported from is native Z-up and hardcodes index 2 as "the elevation to preserve";
@@ -2413,7 +2499,7 @@ function clipRotationStrip(){
     const draft=clipRotDraft&&clipRotDraft.id===c.id&&clipRotDraft.axis===axis?clipRotDraft.value:null;
     inp.value=draft!==null?draft:String(Math.round(rot[i]*100)/100);
     if(draft!==null){ inp.setAttribute('aria-invalid','true'); bad=true; }
-    const commit=(step)=>{ const raw=String(inp.value).trim().replace(/°$/,'').trim(), v=raw===''?NaN:Number(raw);
+    const commit=(step)=>{ const v=parseClipAngleText(inp.value);
       if(!Number.isFinite(v)){ clipRotDraft={id:c.id,axis,value:inp.value}; clipRotFocusAxis=document.activeElement===inp?axis:null; refreshClipList(); return; }
       clipRotDraft=null; const next=clipRotationOf(c); const val=canonicalClipAngle(v+(step||0));
       clipRotFocusAxis=document.activeElement===inp?axis:null;
@@ -2510,6 +2596,7 @@ function refreshClipList(){
 function setClipPrompt(){ if(clipMode==='box'){ setClipDrawPrompt(!clipBoxDraft?'a':(clipBoxDraft.b?'h':'b')); return; }
   readout.replaceChildren(el('b',null,'Click a face'), document.createTextNode(' to cut the view there · Esc to cancel')); }
 function setClipMode(m){ clipMode=(m==='plane'||m==='box')?m:null;
+  if(clipMode) closeClipAngleEntry();
   // Drop the per-draw state on every arm/disarm: a stale reticle or draft must never survive into
   // the next command.
   clipBoxDraft=null; clipSnapCands=null; clipLevels=null; clipProj=null;
@@ -2680,6 +2767,7 @@ cubeMesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(cubeMesh.geometry), 
 cubeScene.add(cubeMesh);
 const cubeRay=new THREE.Raycaster(), cubeMouse=new THREE.Vector2();
 cubeRenderer.domElement.addEventListener('pointerdown', e=>{ e.preventDefault();
+  discardClipAngleEntry();
   const r=cubeRenderer.domElement.getBoundingClientRect();
   cubeMouse.x=((e.clientX-r.left)/r.width)*2-1; cubeMouse.y=-((e.clientY-r.top)/r.height)*2+1;
   cubeRay.setFromCamera(cubeMouse,cubeCam);
@@ -2763,6 +2851,13 @@ window.__viewer3d={ count:()=>pickable.length, name:()=>(SCENE.meta&&SCENE.meta.
   clipHandlesScreen, addClipBoxFromBox, setClipMode,
   // The turned box, for the browser gate: each rotation arc sampled on screen, and the six face centres.
   clipArcsScreen:()=>clipArcsScreen(),
+  clipAngleEntry:()=>{
+    if(!clipAngleEdit) return null;
+    const {clipId,axis,input}=clipAngleEdit;
+    return {clipId,axis,open:true,value:input.value,placeholder:input.placeholder,invalid:input.getAttribute('aria-invalid')==='true'};
+  },
+  clipArcHot:()=>clipGizmo?clipGizmo.children.filter(h=>h.userData.clipRotate&&h.material.color.getHex()===CLIP_ROTATE_COLORS.hot)
+    .map(h=>h.userData.clipId+':'+h.userData.axis):[],
   clipFaceAnchors:(id)=>{ const c=findClip(id); if(!c||c.kind!=='box') return null; const out={};
     for(const f of FACE_AXES) out[(f.sign>0?'+':'-')+f.axis]=clipFaceAnchorR(c,f.axis,f.sign).toArray(); return out; },
   worldToScreen:(p)=>toScreenPt(p),
@@ -5433,6 +5528,71 @@ mod tests {
         ] {
             assert!(html.contains(f), "clip rotation: {f}");
         }
+    }
+
+    #[test]
+    fn clip_arc_angle_entry_parses_and_formats_angles() {
+        let out = viewer_3d_render(
+            &json!({ "scene": { "meta": {"name":"x"}, "elements": [] } }),
+            true,
+        )
+        .unwrap();
+        let html = out["html"].as_str().unwrap();
+        let (_, maths) = html
+            .split_once("function parseClipAngleText(")
+            .expect("rendered angle parser");
+        let (maths, _) = maths
+            .split_once("function canonicalClipAngle(")
+            .expect("end of angle text helpers");
+        let script = format!(
+            r#"import assert from 'node:assert/strict';
+function parseClipAngleText({maths}
+for (const [raw, expected] of [['30',30],[' -12.5° ',-12.5],['450',450],['1e2',100],
+  ['',NaN],['  ',NaN],['°',NaN],['abc',NaN],['Infinity',NaN],['1e999',NaN]]) {{
+  assert.equal(parseClipAngleText(raw), expected, raw);
+}}
+for (const [angle, expected] of [[0,'0°'],[17.5,'17.5°'],[12.3456,'12.35°']]) {{
+  assert.equal(formatClipAngleText(angle), expected);
+}}"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip-angle-text.mjs");
+        std::fs::write(&file, script).unwrap();
+        let run = std::process::Command::new("node")
+            .arg(&file)
+            .output()
+            .expect("node runs the emitted angle text helpers");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    #[test]
+    fn clip_arc_angle_entry_wires_canvas_and_theme() {
+        let out = viewer_3d_render(
+            &json!({ "scene": { "meta": {"name":"x"}, "elements": [] } }),
+            true,
+        )
+        .unwrap();
+        let html = out["html"].as_str().unwrap();
+        for wiring in [
+            "renderer.domElement.addEventListener('dblclick', openClipAngleEntry)",
+            "'Clip box angle about '+axis.toUpperCase()+', in degrees'",
+            "parseClipAngleText(inp.value)",
+            "el('div','clip-angle-error',CLIP_ROTATION_INVALID_TEXT)",
+            "#clip-angle-entry input::placeholder",
+            "#clip-angle-entry input:focus",
+            "color-scheme:dark",
+        ] {
+            assert!(html.contains(wiring), "typed arc entry: {wiring}");
+        }
+        assert_eq!(
+            html.matches("Type the angle in degrees, for example 15 or -30.")
+                .count(),
+            1
+        );
     }
 
     /// Z-up's screen conversion swaps Y/Z, which is a reflection. A turned clip box must cut the
