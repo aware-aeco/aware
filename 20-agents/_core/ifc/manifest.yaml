@@ -83,7 +83,11 @@ commands:
           {shape:outline,outer:[[x,y],...],holes?:[[[x,y],...],...]} (mm about the member axis; at most 16 holes).
           `role`/`material`/`xsection` are export hints this writer consumes for exact geometry and
           typing. Physical `member`/`line`/`box` records may carry finite numeric `rot`, interpreted
-          by the shared directed right-handed section frame. A member may carry its own labels in
+          by the shared directed right-handed section frame. A member's IFC occurrence Name uses
+          the first string from `meta.label`, `name`, or `id`. An authored Name may be at most
+          255 UTF-8 bytes. The `id` still determines the GlobalId, references, and receipt key.
+          Check for `ifc.write.member-label-name/1` in the `write` command's capabilities in
+          `aware agent describe ifc --json`. A member may carry its own labels in
           `meta`: `description` (a string of 1..256 UTF-8 bytes, no C0/DEL controls) -> the element's
           IFC `Description` (ObjectType stays `meta.profile`), and `properties` `{ name, properties }`
           (the name and every key match `^[A-Za-z][A-Za-z0-9_]{0,63}$`, the name not starting with
@@ -134,8 +138,8 @@ commands:
                             # seeded inside the vertical band also carries
                             # `zeroFrame:"vertical-seed"`, meaning its facing is convention
                             # rather than geometry (absent = derived from projected scene up);
-                            # a member whose labels were written carries `description:true`
-                            # and/or `propertySet:"<set name>"` (absent = not written)
+                            # an authored Name is marked with `name:true`. Written descriptions
+                            # and property sets carry `description:true` and `propertySet:"<set name>"`.
         failed: array       # empty on success; malformed supported input fails before file output
         unsupported: array  # every intentionally unsupported identity
         warnings: array     # geometry-preserving legacy profile qualifications

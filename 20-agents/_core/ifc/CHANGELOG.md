@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ifc.write` takes a member's IFC occurrence Name from the first string in `meta.label`, `name`, or `id`. The scene `id` still determines the GlobalId, relationships, and receipt key. A member with an authored Name carries `name: true` in its receipt. The builtin advertises `ifc.write.member-label-name/1`. (#900)
+
 ## 0.1.7 — 2026-11-28
 
 - Requires AWARE CLI 0.189.0 or newer (an older CLI keeps 0.1.6). `ifc.write` accepts per-object `propertySets: [{ name, properties: [{ name, type, value, unit?, choices? }] }]` with stable set and relation GUIDs and per-value receipts. Typed export supports long text, measures in project units, dates, enumerations, booleans, integers, reals, and labels. Enumerations share one definition per name and ordered choices within the file. Nested products such as bolt hole openings can carry sets, and nested records without products receive not-written receipts. The `write` command advertises `ifc.write.typed-property-sets/1` in `aware agent describe ifc --json`. (#889)

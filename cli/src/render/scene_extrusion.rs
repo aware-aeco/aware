@@ -376,24 +376,29 @@ fn vec3_at(frame: &Map<String, Value>, key: &str) -> Result<Vec3, String> {
     Ok(out)
 }
 
-/// The element's IFC `Name` is the first string of `meta.label`, `name` and `id` (as `ifc.write`
-/// resolves every element's name), and it must fit an `IfcLabel`.
-fn check_name(element: &Map<String, Value>) -> Result<(), String> {
-    let meta_label = element
+/// The first string used for the IFC occurrence Name, with its source field.
+pub(crate) fn element_name(element: &Map<String, Value>) -> Option<(&'static str, &str)> {
+    element
         .get("meta")
         .and_then(Value::as_object)
         .and_then(|meta| meta.get("label"))
-        .and_then(Value::as_str);
-    let (field, name) = match (
-        meta_label,
-        element.get("name").and_then(Value::as_str),
-        element.get("id").and_then(Value::as_str),
-    ) {
-        (Some(name), _, _) => ("meta.label", name),
-        (None, Some(name), _) => ("name", name),
-        (None, None, Some(name)) => ("id", name),
-        (None, None, None) => return Ok(()),
-    };
+        .and_then(Value::as_str)
+        .map(|name| ("meta.label", name))
+        .or_else(|| {
+            element
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|name| ("name", name))
+        })
+        .or_else(|| {
+            element
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|id| ("id", id))
+        })
+}
+
+pub(crate) fn check_name(field: &str, name: &str) -> Result<(), String> {
     if name.len() > LABEL_MAX_BYTES {
         return Err(format!(
             "{field} names the element in IFC and is {} UTF-8 bytes; an IFC label is at most {LABEL_MAX_BYTES}",
@@ -549,7 +554,9 @@ pub fn parse_extrusion(element: &Map<String, Value>) -> Result<Extrusion, String
             "rot does not apply to an extrusion: its frame states the orientation".to_string(),
         );
     }
-    check_name(element)?;
+    if let Some((field, name)) = element_name(element) {
+        check_name(field, name)?;
+    }
     let frame = parse_frame(element)?;
     let items = parse_items(element)?;
     let class = parse_class(element)?;
