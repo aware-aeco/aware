@@ -21,9 +21,6 @@ description: |
   refined by hand to capture Tekla-specific gotchas the API surface alone
   doesn't expose (Mark vs Name, event threading, coordinate systems).
 
-status: requires-runtime
-minimum-cli-version: 0.189.0
-
 stateful: true
 
 vendor:   trimble

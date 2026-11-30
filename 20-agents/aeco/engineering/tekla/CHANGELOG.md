@@ -4,9 +4,9 @@
 
 - Docs (aware#863): `profile-catalog` says `parameters[]` is Tekla's listing order (alphabetical for some shapes), not the order a size is written in (that is `parameter_string`), and that an entry carries no `LIBRARY.SECTION` (the `alias_of` target is in the `profitab.inp` row). `item-create` shows `tekla_version` as the display string Tekla reports (`2026 Service Pack 2.1`), matched as a prefix in a request, not a version number; its example no longer sends `2026.0`, which that Tekla would refuse as `target-changed`.
 - `item-create`: the ledger and `undo.request` record the Item's name as Tekla stored it (read back after the insert), not the requested label. Tekla cuts an Item's Name to 61 characters, so replaying the undo of a long label answered `not-created-by-this-run` for the run's own Item (aware#864). `delete` also accepts an older undo whose name is the Tekla-cut form of its recorded name.
-- `bake-scene` accepts typed user attributes and whole dynamic strings (#890). Its per-value receipts report write verification, reserved targets, observed failures and clear outcomes. Requires AWARE CLI 0.189.0 and its matching managed Tekla bridge.
+- `bake-scene` accepts typed user attributes and whole dynamic strings (#890). Its per-value receipts report write verification, reserved targets, observed failures and clear outcomes. The writer is in the managed Tekla bridge that ships with the AWARE CLI; a caller checks for capability `tekla.bake-scene.typed-udas/1` before sending `udas`, since an older bridge does not write them.
 
-**Registry publication pending (#874).** After merge, add the `tekla@0.1.13` index and catalogue records pinned to the merge commit and use that tree's computed bundle digest. Record the CLI minimum of 0.189.0.
+**Registry publication pending (#874).** After merge, add the `tekla@0.1.13` index and catalogue records pinned to the merge commit and use that tree's computed bundle digest.
 
 ## 0.1.12 — 2026-11-19
 
