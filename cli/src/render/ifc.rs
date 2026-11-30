@@ -25,8 +25,8 @@ use crate::render::geom::{
     point_segment_distance, polygon_edges, polygon_is_simple_nonzero, scale3,
 };
 use crate::render::scene_extrusion::{
-    Extrusion, ExtrusionClass, QuantityMeasure, common_property_set_name, parse_extrusion,
-    quantity_set_name,
+    Extrusion, ExtrusionClass, QuantityMeasure, check_name, common_property_set_name, element_name,
+    parse_extrusion, quantity_set_name,
 };
 use crate::render::scene_roll::{SceneUp, ZeroFrameSource, member_frame, member_roll, scene_up};
 use crate::render::section_outline::{OutlineSection, declared_envelope, parse_outline};
@@ -647,13 +647,9 @@ fn vec3(v: Option<&Value>) -> Option<Vec3> {
 }
 
 fn label(el: &Value) -> &str {
-    el.get("meta")
-        .and_then(Value::as_object)
-        .and_then(|m| m.get("label"))
-        .and_then(Value::as_str)
-        .or_else(|| el.get("name").and_then(Value::as_str))
-        .or_else(|| el.get("id").and_then(Value::as_str))
-        .unwrap_or("Element")
+    el.as_object()
+        .and_then(element_name)
+        .map_or("Element", |(_, name)| name)
 }
 
 fn emit_axis_placement(spf: &mut Spf, origin: Vec3, axis: Vec3, ref_dir: Vec3, parent: i64) -> i64 {
@@ -1793,12 +1789,6 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_lowercase();
-        let name = el
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or(&profile)
-            .to_string();
-
         let p1 = spf.emit(&format!(
             "IFCCARTESIANPOINT(({},{},{}))",
             r(x1),
@@ -1879,7 +1869,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         let elem = spf.emit(&format!(
             "{ifc_type}({},$,{},{},{},#{place},#{pds},$,{pdt})",
             s_lit(&g),
-            s_lit(&name),
+            s_lit(label(el)),
             description.map_or_else(|| "$".to_string(), s_lit),
             s_lit(&profile)
         ));
@@ -1907,6 +1897,12 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         );
         // Present only when this member's own labels were written, so an existing reader is
         // unaffected and a caller can tell, per run, which members the file actually labelled.
+        if matches!(
+            el.as_object().and_then(element_name),
+            Some(("meta.label" | "name", _))
+        ) {
+            row.insert("name".into(), Value::Bool(true));
+        }
         if description.is_some() {
             row.insert("description".into(), Value::Bool(true));
         }
@@ -2982,12 +2978,15 @@ fn validate_meta_provenance(meta: &serde_json::Map<String, Value>) -> Result<(),
     Ok(())
 }
 
-/// A member's (`member`/`line`/`box`) own labels are optional too: `meta.description` becomes the
-/// element's IFC `Description` and `meta.properties` one property set on that element, under exactly
-/// the rules of their scene-level counterparts. A malformed one names the member and is refused
-/// before anything is written.
+/// Validate the member's authored Name, Description and property set before writing.
 fn validate_member_labels(el: &Value, id: &str) -> Result<(), AwareError> {
-    validate_element_labels(el, &format!("member `{id}`"))
+    let subject = format!("member `{id}`");
+    // Keep accepting the full legacy range of IDs when the Name falls back to the ID.
+    if let Some((field @ ("meta.label" | "name"), name)) = el.as_object().and_then(element_name) {
+        check_name(field, name)
+            .map_err(|reason| AwareError::Validation(format!("ifc write: {subject}: {reason}")))?;
+    }
+    validate_element_labels(el, &subject)
 }
 
 /// The label rules of alidate_member_labels, for any element that carries them (a member, an
@@ -7074,6 +7073,53 @@ mod tests {
         let labelled = build_ifc(&labelled_member_scene()).doc;
         let cut = built.doc.find(beam).unwrap();
         assert_eq!(&labelled[..cut], &built.doc[..cut]);
+    }
+
+    #[test]
+    fn a_member_label_changes_only_the_ifc_occurrence_name() {
+        let mut scene = member_scene();
+        let plain = build_ifc(&scene);
+        scene["elements"][1]["meta"]["label"] = json!("Grid A girder");
+        let labelled = build_ifc(&scene);
+
+        let beam = line_with(&labelled.doc, &["=IFCBEAM(", "'W16X26'"]);
+        assert!(beam.contains(",$,'Grid A girder',$,'W16X26',#"), "{beam}");
+        let plain_beam = line_with(&plain.doc, &["=IFCBEAM(", "'B1'"]);
+        let expected_beam = plain_beam.replacen(",$,'B1',$,", ",$,'Grid A girder',$,", 1);
+        // Comparing the whole file also checks the GlobalId and all relationships.
+        assert_eq!(
+            labelled.doc,
+            plain.doc.replacen(plain_beam, &expected_beam, 1)
+        );
+        assert_eq!(
+            receipt_for(&labelled, "B1").get("id"),
+            receipt_for(&plain, "B1").get("id")
+        );
+        assert_eq!(receipt_for(&labelled, "B1").get("name"), Some(&json!(true)));
+        assert!(receipt_for(&plain, "B1").get("name").is_none());
+    }
+
+    #[test]
+    fn a_member_name_fallback_is_escaped_and_length_checked() {
+        let mut scene = member_scene();
+        let b1 = &mut scene["elements"][1];
+        b1["name"] = json!("Girder's café");
+        validate_scene(&scene).unwrap();
+        let built = build_ifc(&scene);
+        let beam = line_with(&built.doc, &["=IFCBEAM(", "'W16X26'"]);
+        assert!(beam.contains(r",'Girder''s caf\X2\00E9\X0\',"), "{beam}");
+
+        for (field, pointer) in [("name", "/name"), ("meta.label", "/meta/label")] {
+            let b1 = &mut scene["elements"][1];
+            b1["meta"]["label"] = Value::Null;
+            *b1.pointer_mut(pointer).unwrap() = json!("é".repeat(128));
+            let error = validate_scene(&scene).unwrap_err().to_string();
+            assert!(error.contains("member `B1`"), "{error}");
+            assert!(
+                error.contains(&format!("{field} names the element")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

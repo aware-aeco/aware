@@ -2295,9 +2295,10 @@ impl BuiltinInvoker {
         command: &str,
     ) -> Option<&'static [&'static str]> {
         match (dispatch_transport(transport), (agent, command)) {
-            (Some(TransportKind::Builtin), IFC_WRITE_HANDLER) => {
-                Some(&["ifc.write.typed-property-sets/1"])
-            }
+            (Some(TransportKind::Builtin), IFC_WRITE_HANDLER) => Some(&[
+                "ifc.write.typed-property-sets/1",
+                "ifc.write.member-label-name/1",
+            ]),
             (Some(TransportKind::Cli), ("tekla", "bake-scene"))
                 if transport
                     .cli

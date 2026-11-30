@@ -41,6 +41,11 @@ Legacy primitives remain supported:
 { "id":"X1", "kind":"mesh", "positions":[0,0,0, 100,0,0, 0,100,0], "indices":[0,1,2] }
 ```
 
+For a `member`, `line`, or `box`, `ifc.write` uses the first string from `meta.label`,
+then `name`, then `id` as the IFC occurrence Name. The selected `meta.label` or
+`name` can be at most 255 UTF-8 bytes. The scene `id` remains the stable identity
+for IFC GlobalIds, references, and export receipts.
+
 `section.{w,d}` is the required member envelope. An optional canonical
 `xsection` gives nominal sharp-corner profile geometry in millimetres:
 

@@ -2399,6 +2399,15 @@ mod describe_tests {
 
     #[test]
     fn typed_property_sets_capability_follows_the_ifc_write_builtin() {
+        assert_ifc_write_builtin_capability("ifc.write.typed-property-sets/1");
+    }
+
+    #[test]
+    fn member_label_name_capability_follows_the_ifc_write_builtin() {
+        assert_ifc_write_builtin_capability("ifc.write.member-label-name/1");
+    }
+
+    fn assert_ifc_write_builtin_capability(expected: &str) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../20-agents/_core/ifc");
         let mut manifest =
             crate::manifest::loader::load_agent(&root.join("manifest.yaml")).unwrap();
@@ -2433,7 +2442,7 @@ mod describe_tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|capability| capability == "ifc.write.typed-property-sets/1")
+                .any(|capability| capability == expected)
         );
 
         manifest.transport.cli = Some(serde_yaml::from_str("binary: alternate-ifc").unwrap());
