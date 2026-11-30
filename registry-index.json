@@ -52,6 +52,13 @@
           "manifest-agent": "tekla",
           "manifest-version": "0.1.12",
           "bundle-digest": "sha256:25aabe26d55be9a4924661fc80d29f6aad2a47f50ac033211369c8feaf02047b"
+        },
+        "2025.0.8": {
+          "tarball": "https://github.com/aware-aeco/aware/archive/b4db88ead961d140cc3e43bce422e836da4a2e22.tar.gz",
+          "subdir": "aware-b4db88ead961d140cc3e43bce422e836da4a2e22/20-agents/aeco/engineering/tekla",
+          "manifest-agent": "tekla",
+          "manifest-version": "0.1.13",
+          "bundle-digest": "sha256:3a7d7e50b674a04bc9b8fdf8843439cc79b9a582237bbf4da0f4561897c78bd6"
         }
       }
     },
