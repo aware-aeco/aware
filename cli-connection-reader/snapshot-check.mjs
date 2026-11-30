@@ -42,7 +42,7 @@ export const FINDINGS_SCHEMA_V2 = 'aware.model-change-findings/v2';
 export const CHECK_PROFILE_SCHEMA_V2 = 'aware.model-check-profile/v2';
 export const VALIDATION_SCHEMA = 'aware.model-check-validation/v1';
 export const EVALUATOR_AGENT = 'model-change-set';
-export const EVALUATOR_VERSION = '0.7.0';   // keep equal to 20-agents/aeco/engineering/model-change-set/manifest.yaml (a test pins it)
+export const EVALUATOR_VERSION = '0.7.1';   // keep equal to 20-agents/aeco/engineering/model-change-set/manifest.yaml (a test pins it)
 export { COVERAGE_SCHEMA };
 const SEVERITIES = ['warning', 'error', 'info'];
 const PREDICATES = ['blank', ...CLASH_PREDICATES];
@@ -535,9 +535,12 @@ export function checkSnapshots({ base, revised, profile: rawProfile, checkProfil
   const earlierTwice = revisedSide.droppedIdentities.size;
   const laterTwice = revisedSide.duplicate.length - earlierTwice;
   const excludedCount = revisedSide.blank.length + revisedSide.duplicate.length;
+  const allScopeText = clash
+    ? 'Single-object checks ran on every object of the later state that a rule applies to, changed or not; clash checks ran on added and changed objects, and on objects named for a re-check, only.'
+    : 'Single-object checks ran on every object of the later state that a rule applies to, changed or not.';
   const unchecked = [
     v2 && checks.scopeMode === 'all'
-      ? 'Single-object checks ran on every object of the later state that a rule applies to, changed or not; clash checks ran on added and changed objects, and on objects named for a re-check, only.'
+      ? allScopeText
       : 'Checks ran on added and changed objects, and on objects named for a re-check, only; unchanged objects were not checked.',
     `Only the ${checks.rules.length} rule(s) of check profile '${checks.profile.id}' were run; anything they do not test was not checked.`,
   ];

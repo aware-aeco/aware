@@ -528,17 +528,17 @@ test('EVALUATOR_VERSION is the version the agent manifest declares', () => {
   assert.equal(/^version: (\S+)/m.exec(manifest)[1], EVALUATOR_VERSION);
 });
 
-test('the agent manifest needs the CLI whose bridge reads providerRelationKinds (aware #882, #879)', () => {
-  // Single-mode clash (`revised-geometry-dir` in mode single) first shipped in bridge 0.7.0, which AWARE CLI
-  // 0.184.0 was the first to carry (#873); a 0.183.0 CLI installed model-change-set 0.6.0 and its 0.6.0 bridge
-  // refused the request at run time (#879). `providerRelationKinds` (#882) first ships in bridge 0.8.0, carried
-  // from CLI 0.188.0 (the v0.187.0 tag carries bridge 0.7.0); an older bridge refuses the key as unknown. So the
-  // agent declares that CLI as its floor, and an older CLI holds it back instead of installing it. The floor must
-  // be newer than every released CLI tag whose bridge is older than 0.8.0: v0.187.0 is the newest such tag.
+test('the agent manifest needs the CLI whose bridge carries its newest evaluator (aware #896, #882, #879)', () => {
+  // Single-mode clash first shipped in bridge 0.7.0, carried from CLI 0.184.0 (#873); a 0.183.0 CLI installed
+  // model-change-set 0.6.0 and its 0.6.0 bridge refused the request at run time (#879). `providerRelationKinds`
+  // (#882) first shipped in bridge 0.8.0, carried from CLI 0.188.0. The pair-mode scope wording fix (#896, 0.7.1)
+  // is in bridge 0.8.1, first carried by CLI 0.189.0: the v0.188.0 tag carries bridge 0.8.0, so the floor must be
+  // newer than that tag, and an older CLI holds this release back instead of installing it.
   const manifest = readFileSync(join(here, '..', '20-agents', 'aeco', 'engineering', 'model-change-set', 'manifest.yaml'), 'utf8');
   const bridge = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
-  assert.match(bridge.version, /^0\.([89]|\d{2,})\./, 'the bridge that reads providerRelationKinds is 0.8.0 or newer');
-  assert.equal(/^minimum-cli-version: (\S+)/m.exec(manifest)?.[1], '0.188.0');
+  const [major, minor, patch] = bridge.version.split('.').map(Number);
+  assert.ok(major > 0 || minor > 8 || (minor === 8 && patch >= 1), `the bridge with the #896 fix is 0.8.1 or newer, got ${bridge.version}`);
+  assert.equal(/^minimum-cli-version: (\S+)/m.exec(manifest)?.[1], '0.189.0');
   assert.equal(/^status: (\S+)/m.exec(manifest)?.[1], 'requires-runtime');
 });
 
