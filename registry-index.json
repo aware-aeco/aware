@@ -58,7 +58,7 @@
           "subdir": "aware-b4db88ead961d140cc3e43bce422e836da4a2e22/20-agents/aeco/engineering/tekla",
           "manifest-agent": "tekla",
           "manifest-version": "0.1.13",
-          "bundle-digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          "bundle-digest": "sha256:3a7d7e50b674a04bc9b8fdf8843439cc79b9a582237bbf4da0f4561897c78bd6"
         }
       }
     },
