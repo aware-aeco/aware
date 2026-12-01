@@ -112,6 +112,16 @@ Receipt:
 
 `host_pid` and `host_version` populated when a live Tekla is detected (v0.32.2 receipt convergence).
 
+The bridge walks nested results recursively. If a node cannot be serialized
+(for example, a property getter throws or a reference forms a cycle), the
+receipt preserves the sibling values and marks the node with
+`{"$unserializable":"<type>","error":"<exception type>: <message>"}`. The
+optional `unserializable_result_paths` array lists the marked paths relative
+to `result`, for example `$["rows"][0]["Broken"]`. The bridge emits one stderr
+line per path. `ok` still reports the script outcome. See
+[the Tekla exec command](../20-agents/aeco/engineering/tekla/commands/exec.md)
+for the result type rules.
+
 ## Structural-grid materialization
 
 Canonical grid axes may carry independent `startMm` and `endMm` values. Tekla's

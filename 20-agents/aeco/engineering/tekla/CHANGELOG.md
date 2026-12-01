@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14
+
+- `exec` preserves deeply nested return values and marks cycles, throwing getters, and unsupported values in place. The receipt lists affected nodes in `unserializable_result_paths`, with one stderr line per path (#905, AWARE 0.190.0).
+
 ## 0.1.13
 
 - Docs (aware#863): `profile-catalog` says `parameters[]` is Tekla's listing order (alphabetical for some shapes), not the order a size is written in (that is `parameter_string`), and that an entry carries no `LIBRARY.SECTION` (the `alias_of` target is in the `profitab.inp` row). `item-create` shows `tekla_version` as the display string Tekla reports (`2026 Service Pack 2.1`), matched as a prefix in a request, not a version number; its example no longer sends `2026.0`, which that Tekla would refuse as `target-changed`.
