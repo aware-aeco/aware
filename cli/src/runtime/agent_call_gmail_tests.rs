@@ -1692,9 +1692,9 @@ fn the_2_4_0_manifest_needs_cli_0_179_0() {
             .is_none()
     );
     // A release bump stops here to decide whether google-workspace's minimum moves with it.
-    // 0.188.0 changes model-change-set's check profiles and the connection reader (#882),
+    // 0.189.0 adds IFC typed property sets, OCCT B-rep exec, model-change-set 0.7.1,
     // nothing google-workspace runs, so it keeps its 0.179.0 minimum.
-    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.188.0");
+    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.189.0");
 }
 
 #[path = "agent_call_gmail_reads_tests.rs"]
