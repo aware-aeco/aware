@@ -70,12 +70,22 @@ On success:
 
 The `result` field is serialized defensively:
 
-- Primitives (`bool`, `int`, `long`, `double`, `decimal`, `string`, `DateTime`) → direct JSON.
-- `System.Guid` → `"00000000-0000-0000-0000-000000000000"` string form.
+- Primitives → JSON values. `System.Guid` and `DateTime` keep their string forms.
 - `IDictionary` → JSON object (keys stringified).
 - `IEnumerable` → JSON array.
 - Types with a `GUID` property (e.g. `Tekla.Structures.Identifier`) → that GUID's string form.
-- Anything else → bounded-depth `System.Text.Json.JsonSerializer` (depth 6, cycle-ignored), with a final `ToString()` fallback.
+- Enums → names as strings.
+- Plain objects → public instance properties with readable, non-indexed getters, then public instance fields. The bridge walks nested objects and collections without a preset depth limit and detects cycles by reference identity on the current path.
+- COM runtime callable wrappers (including `System.__ComObject`) and .NET Remoting transparent proxies → a usable `ToString()` value with its type name prefix. The bridge detects these with `Marshal.IsComObject` and `RemotingServices.IsTransparentProxy`, respectively.
+
+Cycles, throwing getters, and other values that cannot be serialized produce a
+marker at the affected node, for example
+`{"$unserializable":"System.Int32","error":"InvalidOperationException: getter failed"}`.
+The receipt includes `unserializable_result_paths` when this occurs, using
+`$` for the root of `result`, quoted bracket notation for object keys, and
+zero-based brackets for array indices (for example `$["rows"][0]["Broken"]`).
+The bridge emits one stderr line per failed path. `ok` reports the script
+outcome, so a successful script can return a partial result with these paths.
 
 On compile-error:
 

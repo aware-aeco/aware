@@ -1,5 +1,5 @@
 agent:        tekla
-version:      0.1.13
+version:      0.1.14
 sdk-target:   2025+         # version-agnostic shorthand; structured form lands in hardening pass
 display-name: Tekla Structures
 
@@ -788,7 +788,8 @@ commands:
       type: single
       schema:
         ok:           boolean
-        result:       any                # JSON; defensively serialized
+        result:       any                # JSON; failed nodes carry $unserializable and error
+        unserializable_result_paths: array  # optional JSON paths relative to result; one stderr line per path
         error:        string             # only when ok=false
         stack:        string             # only when ok=false
         delivered_at: string

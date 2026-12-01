@@ -7,6 +7,7 @@
 // via cli/src/runtime/invoker.rs CliInvoker.
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -14,6 +15,8 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Remoting;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
@@ -2030,6 +2033,7 @@ internal static class Program
         ArmLastResortReceipt(verb, hostVersion, hostPid);
         try
         {
+            var serializationErrors = new Dictionary<string, string>();
             var resultNode = RunScriptOnStaThread(
                 code!,
                 probedReferences,
@@ -2039,17 +2043,9 @@ internal static class Program
                 commitPolicy ?? CommitPolicyForVerb(verb),
                 announce,
                 connectModel: !modelFree,
-                preparedScript: modelFreeScript);
-            // Losing the disarm race means a last-resort hook already emitted
-            // a fail receipt (a background-thread fault) — ours is suppressed.
-            if (!TryClaimReceipt()) return 2;
-            if (ScriptResultReportsFailure(verb, resultNode))
-            {
-                EmitExecResultFail(resultNode, verb, hostVersion, hostPid);
-                return 2;
-            }
-            EmitExecOk(resultNode, verb, hostVersion, hostPid);
-            return 0;
+                preparedScript: modelFreeScript,
+                serializationErrors: serializationErrors);
+            return EmitExecResult(resultNode, verb, hostVersion, hostPid, serializationErrors);
         }
         catch (CompilationErrorException ce)
         {
@@ -2101,7 +2097,8 @@ internal static class Program
         ScriptCommitPolicy commitPolicy,
         string? announce = null,
         bool connectModel = true,
-        Script<object>? preparedScript = null)
+        Script<object>? preparedScript = null,
+        Dictionary<string, string>? serializationErrors = null)
     {
         JsonNode? result = null;
         Exception? fault = null;
@@ -2111,7 +2108,8 @@ internal static class Program
             {
                 result = SerializeResult(
                     RunScript(code, teklaReferences, argsNode, teklaBinDir, expectedPid,
-                              commitPolicy, announce, connectModel, preparedScript));
+                              commitPolicy, announce, connectModel, preparedScript),
+                    serializationErrors);
             }
             catch (Exception e) { fault = e; }
         })
@@ -2557,11 +2555,14 @@ internal static class Program
             && !ok;
     }
 
-    static void EmitExecOk(JsonNode? result, string verb, string? hostVersion = null, int? hostPid = null)
+    static int EmitExecResult(
+        JsonNode? result, string verb, string? hostVersion, int? hostPid,
+        Dictionary<string, string> serializationErrors)
     {
+        var ok = !ScriptResultReportsFailure(verb, result);
         var receipt = new JsonObject
         {
-            ["ok"] = true,
+            ["ok"] = ok,
             ["result"] = result,
             ["host"] = "tekla",
             ["host_version"] = hostVersion,
@@ -2569,23 +2570,27 @@ internal static class Program
             ["verb"] = verb,
             ["delivered_at"] = DateTime.UtcNow.ToString("o"),
         };
-        WriteProtocolLine(receipt.ToJsonString());
-    }
+        if (!ok) receipt["error"] = $"{verb} returned ok:false; inspect the structured result receipt";
+        if (serializationErrors.Count != 0)
+            receipt["unserializable_result_paths"] = new JsonArray(
+                serializationErrors.Keys.Select(path => (JsonNode?)JsonValue.Create(path)).ToArray());
 
-    static void EmitExecResultFail(JsonNode? result, string verb, string? hostVersion = null, int? hostPid = null)
-    {
-        var receipt = new JsonObject
+        // The default writer enforces its own depth limit even on a JsonNode
+        // tree. Render before claiming the receipt so a write error can still
+        // be reported by the normal exception handler.
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { MaxDepth = int.MaxValue }))
         {
-            ["ok"] = false,
-            ["error"] = $"{verb} returned ok:false; inspect the structured result receipt",
-            ["result"] = result,
-            ["host"] = "tekla",
-            ["host_version"] = hostVersion,
-            ["host_pid"] = hostPid,
-            ["verb"] = verb,
-            ["delivered_at"] = DateTime.UtcNow.ToString("o"),
-        };
-        WriteProtocolLine(receipt.ToJsonString());
+            receipt.WriteTo(writer);
+        }
+        var json = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        // A last-resort hook may already have emitted a failed receipt.
+        if (!TryClaimReceipt()) return 2;
+        foreach (var error in serializationErrors)
+            Console.Error.WriteLine($"aware-tekla {verb}: could not serialize result at {error.Key}: " +
+                error.Value.Replace("\r", "\\r").Replace("\n", "\\n"));
+        WriteProtocolLine(json);
+        return ok ? 0 : 2;
     }
 
     static void EmitExecFail(string message, string stack, string verb, string? hostVersion = null, int? hostPid = null)
@@ -2617,71 +2622,151 @@ internal static class Program
         Console.Error.WriteLine("  IDictionary<string,object> args // input args block");
     }
 
-    internal static JsonNode? SerializeResult(object? result)
+    internal static JsonNode? SerializeResult(
+        object? result, Dictionary<string, string>? serializationErrors = null) =>
+        new ExecResultSerializer(serializationErrors).Serialize(result, "$");
+
+    sealed class ExecResultSerializer(Dictionary<string, string>? serializationErrors)
     {
-        // Defensive serializer — Tekla types are complex (often containing
-        // COM proxies or self-referencing children), so we can't trust
-        // System.Text.Json's reflection-based default to handle every input.
-        if (result is null) return null;
+        readonly HashSet<object> ancestors = new HashSet<object>(new ReferenceIdentityComparer());
 
-        // Common primitives — emit directly.
-        switch (result)
+        public JsonNode? Serialize(object? result, string path)
         {
-            case bool b:   return JsonValue.Create(b);
-            case int i:    return JsonValue.Create(i);
-            case long l:   return JsonValue.Create(l);
-            case double d: return JsonValue.Create(d);
-            case float f:  return JsonValue.Create((double)f);
-            case decimal m:return JsonValue.Create(m);
-            case string s: return JsonValue.Create(s);
-            case Guid g:   return JsonValue.Create(g.ToString());
-            case DateTime dt: return JsonValue.Create(dt.ToString("o"));
-        }
-
-        // IDictionary<string,*> — preserved as JSON object.
-        if (result is System.Collections.IDictionary id)
-        {
-            var jo = new JsonObject();
-            foreach (System.Collections.DictionaryEntry kvp in id)
+            if (result is null) return null;
+            var type = result.GetType();
+            try
             {
-                jo[kvp.Key?.ToString() ?? ""] = SerializeResult(kvp.Value);
+                // RCWs (including System.__ComObject) and .NET Remoting
+                // transparent proxies can invoke vendor code when walked.
+                if (Marshal.IsComObject(result) || RemotingServices.IsTransparentProxy(result))
+                {
+                    var text = result.ToString();
+                    if (string.IsNullOrWhiteSpace(text) || text == TypeName(type))
+                        throw new NotSupportedException("Proxy has no usable ToString() value.");
+                    return JsonValue.Create($"{TypeName(type)}: {text}");
+                }
+
+                switch (result)
+                {
+                    case bool b:   return JsonValue.Create(b);
+                    case int i:    return JsonValue.Create(i);
+                    case long l:   return JsonValue.Create(l);
+                    case double d when !double.IsNaN(d) && !double.IsInfinity(d): return JsonValue.Create(d);
+                    case float f when !float.IsNaN(f) && !float.IsInfinity(f): return JsonValue.Create((double)f);
+                    case double or float: throw new ArgumentException("Non-finite numbers are not JSON numbers.");
+                    case decimal m:return JsonValue.Create(m);
+                    case string s: return JsonValue.Create(s);
+                    case Guid g:   return JsonValue.Create(g.ToString());
+                    case DateTime dt: return JsonValue.Create(dt.ToString("o"));
+                    case Enum value: return JsonValue.Create(value.ToString());
+                    case MemberInfo or Delegate:
+                        throw new NotSupportedException("Reflection metadata and delegates have no JSON representation.");
+                    case JsonValue value:
+                        return JsonNode.Parse(value.ToJsonString());
+                    case JsonElement element:
+                        return JsonNode.Parse(element.GetRawText(),
+                            documentOptions: new JsonDocumentOptions { MaxDepth = int.MaxValue });
+                }
+                // Keep System.Text.Json's existing representations for the
+                // other CLR primitives and common scalar framework types.
+                if (type.IsPrimitive || result is DateTimeOffset or TimeSpan or Uri or Version)
+                    return JsonSerializer.SerializeToNode(result);
+
+                var trackReference = !type.IsValueType;
+                if (trackReference && !ancestors.Add(result))
+                    return Mark(path, type, new InvalidOperationException("Reference cycle in result."));
+                try
+                {
+                    switch (result)
+                    {
+                        case IDictionary dictionary:
+                            var obj = new JsonObject();
+                            foreach (DictionaryEntry entry in dictionary)
+                            {
+                                var key = entry.Key?.ToString() ?? "";
+                                obj[key] = Serialize(entry.Value, PropertyPath(path, key));
+                            }
+                            return obj;
+                        case JsonObject jsonObject:
+                            var json = new JsonObject();
+                            foreach (var entry in jsonObject)
+                                json[entry.Key] = Serialize(entry.Value, PropertyPath(path, entry.Key));
+                            return json;
+                        case IEnumerable items:
+                            var array = new JsonArray();
+                            foreach (var item in items)
+                                array.Add(Serialize(item, $"{path}[{array.Count}]"));
+                            return array;
+                        default:
+                            return SerializeObject(result, type, path);
+                    }
+                }
+                finally
+                {
+                    if (trackReference) ancestors.Remove(result);
+                }
             }
-            return jo;
-        }
-
-        // IEnumerable (but not string — caught above) — JSON array.
-        if (result is System.Collections.IEnumerable e and not string)
-        {
-            var ja = new JsonArray();
-            foreach (var item in e) ja.Add(SerializeResult(item));
-            return ja;
-        }
-
-        // Tekla.Structures.Identifier has a GUID field — common return shape.
-        var t = result.GetType();
-        var guidProp = t.GetProperty("GUID");
-        if (guidProp is not null)
-        {
-            var g = guidProp.GetValue(result);
-            if (g is not null) return JsonValue.Create(g.ToString());
-        }
-
-        // Last resort: ToString() with the type name as a hint. Better than
-        // a serialization explosion on COM proxies.
-        try
-        {
-            // Try System.Text.Json first for plain POCOs / records — bounded
-            // depth so we don't blow up on cyclic graphs.
-            var json = JsonSerializer.Serialize(result, new JsonSerializerOptions
+            catch (Exception exception)
             {
-                MaxDepth = 6,
-                ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles,
-            });
-            return JsonNode.Parse(json);
+                return Mark(path, type, exception);
+            }
         }
-        catch
+
+        JsonNode SerializeObject(object result, Type type, string path)
         {
-            return JsonValue.Create($"{t.FullName}: {result}");
+            const BindingFlags members = BindingFlags.Public | BindingFlags.Instance;
+            var properties = type.GetProperties(members)
+                .Where(property => property.GetGetMethod() is not null && property.GetIndexParameters().Length == 0)
+                .ToArray();
+            var obj = new JsonObject();
+            var guid = properties.FirstOrDefault(property => property.Name == "GUID");
+            if (guid is not null)
+            {
+                // Preserve the Tekla Identifier shortcut, reading the getter once.
+                var value = ReadMember(() => guid.GetValue(result)?.ToString(),
+                    guid.PropertyType, PropertyPath(path, guid.Name));
+                if (value is JsonValue) return value;
+                obj[guid.Name] = value;
+            }
+
+            foreach (var property in properties)
+                if (!obj.ContainsKey(property.Name))
+                    obj[property.Name] = ReadMember(() => property.GetValue(result),
+                        property.PropertyType, PropertyPath(path, property.Name));
+            foreach (var field in type.GetFields(members))
+                if (!obj.ContainsKey(field.Name))
+                    obj[field.Name] = ReadMember(() => field.GetValue(result),
+                        field.FieldType, PropertyPath(path, field.Name));
+            return obj;
+        }
+
+        JsonNode? ReadMember(Func<object?> read, Type type, string path)
+        {
+            try { return Serialize(read(), path); }
+            catch (Exception exception) { return Mark(path, type, exception); }
+        }
+
+        JsonObject Mark(string path, Type type, Exception exception)
+        {
+            while (exception is TargetInvocationException && exception.InnerException is not null)
+                exception = exception.InnerException;
+            var error = $"{exception.GetType().Name}: {exception.Message}";
+            if (serializationErrors is not null) serializationErrors[path] = error;
+            return new JsonObject
+            {
+                ["$unserializable"] = TypeName(type),
+                ["error"] = error,
+            };
+        }
+
+        static string PropertyPath(string path, string name) => $"{path}[{JsonSerializer.Serialize(name)}]";
+
+        static string TypeName(Type type) => type.FullName ?? type.Name;
+
+        sealed class ReferenceIdentityComparer : IEqualityComparer<object>
+        {
+            public new bool Equals(object? left, object? right) => ReferenceEquals(left, right);
+            public int GetHashCode(object value) => RuntimeHelpers.GetHashCode(value);
         }
     }
 
