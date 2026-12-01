@@ -150,6 +150,40 @@ public sealed class TeklaUserAttributeContractTests
         Assert.Equal(1, writes);
     }
 
+    [Theory]
+    [InlineData("string", 1252, "Zazólc gesla jazn", "text-folded-by-code-page")]
+    [InlineData("dynamic-string", 1252, "Zazólc gesla jazn", "text-folded-by-code-page")]
+    [InlineData("string", 1252, "Zazólc gesla", "read-back-mismatch")]
+    [InlineData("string", 1250, "Zazólc gesla jazn", "read-back-mismatch")]
+    [InlineData("dynamic-string", 1250, "Zażółć gęślą jaźń", null)]
+    [InlineData("string", 65001, "Zazólc gesla jazn", "read-back-mismatch")]
+    [InlineData("string", 65535, "Zazólc gesla jazn", "read-back-mismatch")]
+    public void TextMismatchIsClassifiedByExactHostCodePageRoundTrip(
+        string type, int codePage, string observed, string? code)
+    {
+        const string input = "Zażółć gęślą jaźń";
+        var contract = new TeklaUserAttributeContract(new Dictionary<string, object>());
+        AddValue(contract, "TEXT", type, input);
+        var writes = new List<object>();
+        var result = contract.Write(_ => new[] { Guid.NewGuid() }, new Dictionary<Guid, TeklaMemberLabels>(),
+            (_, _, _, value) => { writes.Add(value); return true; }, (_, _, _) => observed, codePage);
+        var receipt = Assert.Single(result["object"]);
+        var target = Assert.Single(Assert.IsType<List<Dictionary<string, object>>>(receipt["targets"]));
+        if (code == null)
+        {
+            Assert.Equal("written", receipt["status"]);
+            Assert.False(target.ContainsKey("code"));
+            Assert.Equal(input, Assert.Single(writes));
+            return;
+        }
+        Assert.Equal("failed", receipt["status"]);
+        Assert.Equal(code, receipt["code"]);
+        Assert.Equal(code, target["code"]);
+        Assert.Equal(observed, target["storedValue"]);
+        Assert.Equal(true, target["cleared"]);
+        Assert.Equal(new object[] { input, "" }, writes);
+    }
+
     [Fact]
     public void DoubleMismatchReportsExactStoredValueAndFailedClear()
     {

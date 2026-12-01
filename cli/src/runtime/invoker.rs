@@ -291,9 +291,9 @@ pub(crate) fn bridges_dir() -> std::path::PathBuf {
 }
 
 /// A bake receipt is only trustworthy when the CLI and its managed Tekla bridge
-/// ship the same scene/materialization contract. Other CLI transports retain the
-/// historical warn-and-try posture because their protocols are backwards
-/// compatible in practice; `tekla.bake-scene` is deliberately stricter.
+/// ship the same scene/materialization contract. Other CLI transports, including
+/// Tekla `model-info` (a connection probe callers run before every send), retain the
+/// historical warn-and-try posture; `tekla.bake-scene` is deliberately stricter.
 fn current_bridge_is_required(agent: &str, binary: &str, command: &str, current: bool) -> bool {
     let binary = binary.strip_suffix(".exe").unwrap_or(binary);
     !current
@@ -2305,8 +2305,7 @@ impl BuiltinInvoker {
                     .as_ref()
                     .is_some_and(|cli| cli.binary == "aware-tekla") =>
             {
-                // Dispatch requires the managed bridge shipped by this CLI for bake-scene.
-                Some(&["tekla.bake-scene.typed-udas/1"])
+                Some(&["tekla.bake-scene.typed-udas/1", "tekla.host-code-page/1"])
             }
             _ => None,
         }
@@ -4155,7 +4154,7 @@ mod cli_invoker_tests {
     }
 
     #[test]
-    fn tekla_bake_udas_capability_belongs_to_the_managed_command() {
+    fn tekla_command_capabilities_belong_to_the_managed_bridge() {
         let manifest = crate::manifest::loader::load_agent(std::path::Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../20-agents/aeco/engineering/tekla/manifest.yaml"
@@ -4163,7 +4162,13 @@ mod cli_invoker_tests {
         .unwrap();
         assert_eq!(
             BuiltinInvoker::command_capabilities(&manifest.transport, "tekla", "bake-scene"),
-            Some(&["tekla.bake-scene.typed-udas/1"][..])
+            Some(&["tekla.bake-scene.typed-udas/1", "tekla.host-code-page/1"][..])
+        );
+        // model-info reports the code page best-effort; only bake-scene, which already
+        // requires the managed bridge, advertises it as a capability.
+        assert_eq!(
+            BuiltinInvoker::command_capabilities(&manifest.transport, "tekla", "model-info"),
+            None
         );
         assert_eq!(
             BuiltinInvoker::command_capabilities(&manifest.transport, "tekla", "exec"),
@@ -4177,6 +4182,12 @@ mod cli_invoker_tests {
 
     #[test]
     fn current_managed_bridge_is_required_for_tekla_bake_and_every_model_reader_command() {
+        assert!(!current_bridge_is_required(
+            "tekla",
+            "aware-tekla",
+            "model-info",
+            false
+        ));
         assert!(current_bridge_is_required(
             "tekla",
             "aware-tekla",

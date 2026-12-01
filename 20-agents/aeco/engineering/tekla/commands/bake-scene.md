@@ -182,6 +182,14 @@ In Tekla:
 
 ## User attributes
 
+With the `tekla.host-code-page/1` command capability, the bridge receipt
+includes `ansi_code_page`, `ansi_code_page_name` and
+`ansi_code_page_is_utf8` alongside `result`. These fields describe the
+machine running the bridge and Tekla. The bridge measures them with Win32
+`GetACP`, the same way as [model-info](model-info.md). The name is the .NET
+`WebName` when available. With code page 65001 (UTF-8), ANSI conversion
+preserves all Unicode characters.
+
 The `tekla.bake-scene.typed-udas/1` command capability describes this
 optional scene shape. The scene-level `udasVersion` defaults to `1` and accepts
 numeric values equal to 1, such as `1.0`. Add
@@ -222,7 +230,12 @@ the input `index`, `name`, `type` and `status` of `written`, `reserved` or
 write has `targets` with each native GUID and its outcome. A successful bake may
 contain failed user values. Setters returning false, exceptions and read-back
 mismatches are reported separately. Each mismatch includes the target's
-`storedValue`. Read-back occurs on a fresh select by GUID. If a setter accepts an
+`storedValue` as observed before clearing. A text mismatch carries
+`text-folded-by-code-page` only if Windows' best-fit round trip through the
+reported ANSI code page exactly reproduces the observed string. The target
+still has status `failed`, and the value receipt carries the code of its
+first failed target. Other mismatches carry `read-back-mismatch`. Read-back
+occurs on a fresh select by GUID. If a setter accepts an
 empty string or integer zero and the getter returns false, the target and the
 successful value receipt carry `written-unverified-empty`. A written receipt is
 published after the bake commits.

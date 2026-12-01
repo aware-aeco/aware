@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15
+
+- `model-info` and `bake-scene` report the Tekla host's Windows ANSI code page (`ansi_code_page`, `ansi_code_page_name`, `ansi_code_page_is_utf8`). `bake-scene` advertises it as capability `tekla.host-code-page/1`; `model-info` adds the fields best-effort and keeps answering with an older bridge. Typed text UDA receipts identify exact best-fit folds (`text-folded-by-code-page`) and include the value read back (AWARE 0.190.0).
+
 ## 0.1.14
 
 - `exec` preserves deeply nested return values and marks cycles, throwing getters, and unsupported values in place. The receipt lists affected nodes in `unserializable_result_paths`, with one stderr line per path (#905, AWARE 0.190.0).
