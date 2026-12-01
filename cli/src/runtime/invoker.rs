@@ -2299,18 +2299,13 @@ impl BuiltinInvoker {
                 "ifc.write.typed-property-sets/1",
                 "ifc.write.member-label-name/1",
             ]),
-            (Some(TransportKind::Cli), ("tekla", command))
+            (Some(TransportKind::Cli), ("tekla", "bake-scene"))
                 if transport
                     .cli
                     .as_ref()
                     .is_some_and(|cli| cli.binary == "aware-tekla") =>
             {
-                match command {
-                    "bake-scene" => {
-                        Some(&["tekla.bake-scene.typed-udas/1", "tekla.host-code-page/1"])
-                    }
-                    _ => None,
-                }
+                Some(&["tekla.bake-scene.typed-udas/1", "tekla.host-code-page/1"])
             }
             _ => None,
         }
