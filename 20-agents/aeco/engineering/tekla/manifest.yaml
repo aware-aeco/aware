@@ -1,5 +1,5 @@
 agent:        tekla
-version:      0.1.14
+version:      0.1.15
 sdk-target:   2025+         # version-agnostic shorthand; structured form lands in hardening pass
 display-name: Tekla Structures
 
@@ -169,6 +169,9 @@ commands:
       only GetConnectionStatus() and GetInfo(); nothing is committed, saved or changed.
       Takes no input.
 
+      With capability tekla.host-code-page/1, the receipt reports the Windows ANSI
+      code page of the machine running the bridge and Tekla, measured with GetACP.
+
       The host is chosen by the same rule `exec` uses: exactly one reachable Tekla
       instance (or one instance of a single version). Several same-version instances,
       or one this sidecar cannot inspect, are refused with code `host-ambiguous`
@@ -184,6 +187,9 @@ commands:
         host_pid:     integer
         model_name:   string
         model_path:   string
+        ansi_code_page: integer
+        ansi_code_page_name: string  # null if unavailable
+        ansi_code_page_is_utf8: boolean
 
   # Strictly read-only. Added for CAD profile mapping (#3312).
   profile-catalog:
@@ -841,6 +847,10 @@ commands:
       With capability tekla.bake-scene.typed-udas/1, a scene record may carry
       udas entries with a name, type, value and optional longText marker. Each
       value has its own verified receipt. See commands/bake-scene.md.
+
+      With capability tekla.host-code-page/1, the receipt reports the same Windows
+      ANSI code page as model-info. A typed text UDA read-back that exactly matches
+      the Windows best-fit fold gets the code text-folded-by-code-page.
     inputs:
       scene:
         type: object
@@ -900,6 +910,9 @@ commands:
       schema:
         ok:           boolean
         result:       object  # identity hashes + attemptId + legacy counts + nested emitted/failed/unsupported/warnings arrays
+        ansi_code_page: integer
+        ansi_code_page_name: string  # null if unavailable
+        ansi_code_page_is_utf8: boolean
         error:        string  # only when ok=false
         stack:        string  # only when ok=false
         delivered_at: string

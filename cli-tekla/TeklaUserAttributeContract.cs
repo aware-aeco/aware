@@ -86,7 +86,8 @@ public sealed class TeklaUserAttributeContract
         Func<string, IEnumerable<Guid>> resolve,
         IReadOnlyDictionary<Guid, TeklaMemberLabels> labels,
         Func<Guid, string, string, object, bool> set,
-        Func<Guid, string, string, object?> read)
+        Func<Guid, string, string, object?> read,
+        int? ansiCodePage = null)
     {
         var targets = valuesById.Keys.ToDictionary(id => id, id => resolve(id).Distinct().ToArray(), StringComparer.Ordinal);
         var claims = new Dictionary<(Guid, string), int>(new TeklaUdaReservation.TargetComparer());
@@ -115,7 +116,7 @@ public sealed class TeklaUserAttributeContract
                 if (value.Error != null) return Receipt(value, index, "failed", "invalid-uda", value.Error);
 
                 var outcomes = guids.Select(guid =>
-                    WriteTarget(guid, value.Name!, value.StorageType!, value.Data!, set, read)).ToList();
+                    WriteTarget(guid, value.Name!, value.StorageType!, value.Data!, set, read, ansiCodePage)).ToList();
                 var failure = outcomes.FirstOrDefault(target => (string)target["status"] == "failed");
                 Dictionary<string, object> receipt;
                 if (failure != null)
@@ -175,7 +176,7 @@ public sealed class TeklaUserAttributeContract
     }
 
     static Dictionary<string, object> WriteTarget(Guid guid, string name, string type, object value,
-        Func<Guid, string, string, object, bool> set, Func<Guid, string, string, object?> read)
+        Func<Guid, string, string, object, bool> set, Func<Guid, string, string, object?> read, int? ansiCodePage)
     {
         var target = new Dictionary<string, object> { ["nativeGuid"] = guid.ToString(), ["status"] = "written" };
         string setMethod = type == "dynamic-string" ? "SetDynamicStringProperty" : "SetUserProperty";
@@ -210,6 +211,9 @@ public sealed class TeklaUserAttributeContract
             target["storedValue"] = stored is double d && (double.IsNaN(d) || double.IsInfinity(d))
                 ? d.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : stored;
+            if (value is string input && stored is string observed && ansiCodePage is int codePage
+                && TeklaHostCodePage.MatchesBestFitFold(codePage, input, observed))
+                return Fail("text-folded-by-code-page", getMethod + " returned the Windows ANSI best-fit value");
             return Fail("read-back-mismatch", getMethod + " returned a different value");
         }
         return target;

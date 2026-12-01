@@ -514,7 +514,7 @@ try {
                 return target.GetDynamicStringProperty(name, ref dynamicValue) ? dynamicValue : null;
             default: throw new InvalidOperationException("unexpected UDA type " + type);
         }
-    });
+    }, AwareTekla.TeklaHostCodePage.Read());
 
     // GUID/tag read-back proves the staged set before replacing any old set.
     foreach(var item in nativeRecordIdByGuid){var rb=m.SelectModelObject(new Identifier(item.Key));if(rb==null)throw new Exception(item.Value+": authoritative GUID read-back failed");string src="";string sid="";string scn="";string owner="";rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Source,ref src);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Record,ref sid);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Scene,ref scn);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Owner,ref owner);if(src!=sourceKey||sid!=recordKey(item.Value)||scn!=sceneKey||owner!=ownershipMarker)throw new Exception(item.Value+": ownership read-back failed");}

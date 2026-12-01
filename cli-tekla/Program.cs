@@ -2555,9 +2555,9 @@ internal static class Program
             && !ok;
     }
 
-    static int EmitExecResult(
+    internal static JsonObject BuildScriptReceipt(
         JsonNode? result, string verb, string? hostVersion, int? hostPid,
-        Dictionary<string, string> serializationErrors)
+        Dictionary<string, string> serializationErrors, int? ansiCodePage = null)
     {
         var ok = !ScriptResultReportsFailure(verb, result);
         var receipt = new JsonObject
@@ -2574,6 +2574,16 @@ internal static class Program
         if (serializationErrors.Count != 0)
             receipt["unserializable_result_paths"] = new JsonArray(
                 serializationErrors.Keys.Select(path => (JsonNode?)JsonValue.Create(path)).ToArray());
+        if (verb == "bake-scene")
+            TeklaHostCodePage.AddToReceipt(receipt, ansiCodePage ?? TeklaHostCodePage.Read());
+        return receipt;
+    }
+
+    static int EmitExecResult(
+        JsonNode? result, string verb, string? hostVersion, int? hostPid,
+        Dictionary<string, string> serializationErrors)
+    {
+        var receipt = BuildScriptReceipt(result, verb, hostVersion, hostPid, serializationErrors);
 
         // The default writer enforces its own depth limit even on a JsonNode
         // tree. Render before claiming the receipt so a write error can still
@@ -2590,7 +2600,7 @@ internal static class Program
             Console.Error.WriteLine($"aware-tekla {verb}: could not serialize result at {error.Key}: " +
                 error.Value.Replace("\r", "\\r").Replace("\n", "\\n"));
         WriteProtocolLine(json);
-        return ok ? 0 : 2;
+        return receipt["ok"]!.GetValue<bool>() ? 0 : 2;
     }
 
     static void EmitExecFail(string message, string stack, string verb, string? hostVersion = null, int? hostPid = null)
@@ -2606,6 +2616,8 @@ internal static class Program
             ["verb"] = verb,
             ["delivered_at"] = DateTime.UtcNow.ToString("o"),
         };
+        if (verb == "bake-scene")
+            TeklaHostCodePage.AddToReceipt(receipt, TeklaHostCodePage.Read());
         WriteProtocolLine(receipt.ToJsonString());
     }
 
@@ -3521,12 +3533,14 @@ internal static class Program
             return 2;
         }
 
-        WriteProtocolLine(BuildModelInfoReceipt(host, modelName!, modelPath).ToJsonString());
+        WriteProtocolLine(BuildModelInfoReceipt(host, modelName!, modelPath, TeklaHostCodePage.Read()).ToJsonString());
         return 0;
     }
 
-    internal static JsonObject BuildModelInfoReceipt(TeklaInstance host, string modelName, string? modelPath)
-        => new JsonObject
+    internal static JsonObject BuildModelInfoReceipt(
+        TeklaInstance host, string modelName, string? modelPath, int ansiCodePage)
+    {
+        var receipt = new JsonObject
         {
             ["status"] = "ok",
             ["host"] = "tekla",
@@ -3538,6 +3552,9 @@ internal static class Program
             ["model_path"] = modelPath,
             ["delivered_at"] = DateTime.UtcNow.ToString("o"),
         };
+        TeklaHostCodePage.AddToReceipt(receipt, ansiCodePage);
+        return receipt;
+    }
 
     internal static JsonObject BuildModelInfoFailure(string code, int? instanceCount, string? hostVersion, int? hostPid)
         => new JsonObject
