@@ -22,6 +22,6 @@
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\aware\spikes\m0\gate-guest.ps1</Command>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive C:\installers\pwsh.zip C:\pwsh -Force; C:\pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -File C:\aware\spikes\m0\gate-guest.ps1"</Command>
   </LogonCommand>
 </Configuration>
