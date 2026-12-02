@@ -60,6 +60,11 @@ cargo build --release --manifest-path cli/Cargo.toml
 dotnet publish cli-sidecar -c Release -r <rid> -p:PublishAot=true
 ```
 
+The repository's Cargo config sets `crt-static` for Windows x64 MSVC builds
+so the Rust executables can start on clean Windows systems such as Windows
+Sandbox without installing the Visual C++ Redistributable. CI checks the
+normal and delay-load PE imports for dynamic CRT dependencies.
+
 ### Pinned version
 
 - npm / pnpm / yarn / bun: append `@0.28.1` to the package name (e.g. `pnpm add -g @aware-aeco/cli@0.28.1`)

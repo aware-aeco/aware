@@ -81,6 +81,11 @@ jobs:
         with:
           node-version: '24.14.0'
 
+      - uses: actions/setup-python@v6
+        if: matrix.os == 'windows-latest'
+        with:
+          python-version: '3.12'
+
       - name: Install .NET SDKs (8 / 9 / 10)
         uses: actions/setup-dotnet@v5
         with:
@@ -132,6 +137,14 @@ jobs:
         # what invoker.rs falls back to for non-bridge binaries.
         working-directory: 20-agents/aeco/engineering/steel-detailer-lookup
         run: cargo build --release
+
+      - name: Check Windows Rust CRT imports
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $lookup = '20-agents/aeco/engineering/steel-detailer-lookup/target/release'
+          python scripts/check-windows-crt-imports.py cli/target/release/aware.exe `
+            "$lookup/aware-steel-detailer-us.exe" "$lookup/aware-steel-detailer-uk.exe" "$lookup/aware-steel-detailer-eu.exe"
 
       - name: Publish C# sidecar (NativeAOT)
         run: dotnet publish cli-sidecar -c Release -r ${{ matrix.rid }} -p:PublishAot=true

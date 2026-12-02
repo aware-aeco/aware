@@ -408,6 +408,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24.14.0
@@ -435,6 +439,12 @@ jobs:
 
       - name: Build source AWARE host
         run: cargo build --manifest-path cli/Cargo.toml --locked
+
+      - name: Check Windows Rust CRT imports
+        run: python scripts/check-windows-crt-imports.py cli/target/debug/aware.exe
+
+      - name: Test the Windows CRT import checker
+        run: python scripts/test_check_windows_crt_imports.py
 
       - name: npm ci
         working-directory: cli-connection-reader
