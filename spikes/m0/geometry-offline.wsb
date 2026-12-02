@@ -5,8 +5,14 @@
   <ClipboardRedirection>Disable</ClipboardRedirection>
   <MappedFolders>
     <MappedFolder>
-      <HostFolder>C:\Repo\aware\.claude\worktrees\m0-side-holes</HostFolder>
+      <!-- A self-contained clone detached at the candidate SHA 3f4af96bd, with spikes\m0 copied in untracked (see gate-prepare.ps1). -->
+      <HostFolder>C:\g872-repo</HostFolder>
       <SandboxFolder>C:\aware</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\Program Files\Git</HostFolder>
+      <SandboxFolder>C:\git</SandboxFolder>
       <ReadOnly>true</ReadOnly>
     </MappedFolder>
     <MappedFolder>
