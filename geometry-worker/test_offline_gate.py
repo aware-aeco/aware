@@ -31,6 +31,12 @@ class OfflineGateTests(unittest.TestCase):
                 with self.subTest(case=case, names=names), self.assertRaisesRegex(ValueError, 'process'):
                     validate_guest_report({**report, 'child_images': {**images, case: names}}, bound, expected)
 
+    def test_scratch_root_takes_system_drive_as_windows_sets_it(self):
+        root = offline['system_drive_root']
+        self.assertEqual(str(root({'SystemDrive': 'C:'})).rstrip('\\/'), 'C:')
+        self.assertNotIn('::', str(root({'SystemDrive': 'C:'})))
+        self.assertNotIn('::', str(root({'SystemDrive': 'D'})))
+
     @unittest.skipUnless(sys.platform == 'win32', 'requires Windows process events')
     def test_observer_sees_short_lived_python_descendant(self):
         source = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)"
