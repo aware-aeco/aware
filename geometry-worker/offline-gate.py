@@ -71,6 +71,12 @@ def check_cut(cli, home, request, case):
     return child_images
 
 
+def system_drive_root(env=None):
+    """The system drive's root, e.g. C:\\. Windows sets SystemDrive to "C:" (colon included), so it is not appended again."""
+    drive = (os.environ if env is None else env).get('SystemDrive', 'C:').rstrip(':\\/')
+    return Path(drive + ':\\')
+
+
 def guest(args, bound, expected):
     check(sys.platform == 'win32' and os.environ.get('PROCESSOR_ARCHITECTURE') == 'AMD64', 'requires Windows x64')
     adapters, _ = capture(['powershell.exe', '-NoProfile', '-Command',
@@ -86,7 +92,7 @@ def guest(args, bound, expected):
     versions = [capture([python, '-I', '--version'])[0].strip() for python in (original, replacement)]
     check(all(re.fullmatch(r'Python 3\.12\.\d+', version) for version in versions) and versions[0] != versions[1],
           'replacement requires a different CPython 3.12 patch build')
-    with tempfile.TemporaryDirectory(prefix='g872-', dir=Path(os.environ['SystemDrive'] + ':/')) as name:
+    with tempfile.TemporaryDirectory(prefix='g872-', dir=system_drive_root()) as name:
         scratch = Path(name)
         base = scratch / 'py'
         shutil.copytree(original.parent, base)
