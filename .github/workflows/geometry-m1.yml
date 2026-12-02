@@ -35,6 +35,15 @@ jobs:
           $env:GEOMETRY_STAGES = "$env:RUNNER_TEMP/geometry-m1"
           "GEOMETRY_STAGES=$env:GEOMETRY_STAGES" >> $env:GITHUB_ENV
           ./geometry-worker/build-gate-stages.ps1 -Stages $env:GEOMETRY_STAGES -RuntimeHome $env:GEOMETRY_RUNTIME -PythonExecutable (Get-Command python).Source
+      - name: Check staged Windows Rust CRT imports
+        shell: pwsh
+        run: |
+          $stages = $env:GEOMETRY_STAGES
+          $release = Get-Content -Raw -LiteralPath "$stages/release/rust-tests.json" | ConvertFrom-Json
+          $normal = Get-Content -Raw -LiteralPath "$stages/normal/rust-tests.json" | ConvertFrom-Json
+          python scripts/check-windows-crt-imports.py `
+            "$stages/release/aware.exe" "$stages/normal/aware.exe" "$stages/fault/aware.exe" `
+            $release.wire $normal.wire $normal.supervision
       - name: Run the named cases
         id: evidence
         shell: pwsh

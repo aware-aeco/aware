@@ -1,0 +1,4 @@
+# Shared by the CLI and the steel-detailer lookup workspace.
+# Windows builds must start on machines without the VC++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
