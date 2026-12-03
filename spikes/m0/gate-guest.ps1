@@ -34,14 +34,7 @@ try {
     if ($v -ne 'Python 3.12.9') { throw "copied replacement Python reports '$v'." }
     $v = (& 'C:\py312\python.exe' -I --version)
     if ($v -ne 'Python 3.12.10') { throw "upgraded base Python reports '$v'." }
-    # aware.exe links the Visual C++ runtime dynamically (imports VCRUNTIME140.dll), which a clean Windows image lacks:
-    # without it the CLI exits 0xC0000135 before printing anything. That is a separate AWARE finding; when the
-    # Microsoft redistributable is staged, install it so the rest of the gate can run, and say so in the steps log.
-    if (Test-Path "$inst\vc_redist.x64.exe") {
-        $p = Start-Process "$inst\vc_redist.x64.exe" -ArgumentList '/install', '/quiet', '/norestart', '/log', "$ev\out\vcredist.log" -PassThru
-        if (-not $p.WaitForExit(900000) -or $p.ExitCode -notin 0, 3010) { throw "VC++ runtime install failed ($($p.ExitCode))." }
-        Step 'installed VC++ runtime 14.50 (aware.exe needs VCRUNTIME140.dll)'
-    }
+    # aware.exe is linked with the static CRT (aware#915) and needs no Visual C++ runtime in this clean guest.
     $gate = @{ FloLessPython = 'C:\py312\python.exe'; Commit = 'd11fe472d9e93b4bd5b6c79611b6eb5f9e2f0e09'; RunId = 46984789267; RunAttempt = 1; EvidenceRoot = $ev }
     # Python writes its reason to stderr, which the transcript does not keep; copy every stream into out\gate-output.txt.
     $out = "$ev\out\gate-output.txt"
