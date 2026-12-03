@@ -792,6 +792,19 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), AwareError> {
             .create_new(true)
             .open(&to)?;
         std::io::copy(&mut source, &mut destination)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A package can carry an executable addressed relative to its
+            // root. Keep its execute bits without copying read-only modes or
+            // privileged bits into the store.
+            let executable = source.metadata()?.permissions().mode() & 0o111;
+            if executable != 0 {
+                let mut permissions = destination.metadata()?.permissions();
+                permissions.set_mode(permissions.mode() | executable);
+                destination.set_permissions(permissions)?;
+            }
+        }
         destination.sync_all()?;
     }
     Ok(())

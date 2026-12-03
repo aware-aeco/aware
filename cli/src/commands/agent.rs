@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::context::Context;
 use crate::envelope;
 use crate::error::AwareError;
+use crate::install::{local::InstallExpect, ops, swap, uninstall::UninstallOutcome};
 use crate::manifest::agent::Agent;
 use crate::manifest::loader::discover_agents;
 use crate::plugins::claude_code::Refresh;
@@ -54,9 +55,34 @@ pub enum AgentCommand {
         /// resolves the installed version. Registry releases only.
         #[arg(long)]
         store_only: bool,
+        /// Require this agent id in the staged local manifest.
+        #[arg(long)]
+        expect_agent: Option<String>,
+        /// Require this digest of the staged local tree.
+        #[arg(long, value_parser = parse_tree_digest)]
+        expect_digest: Option<String>,
+        /// Record the terminal outcome under this operation id.
+        #[arg(long, allow_hyphen_values = true)]
+        op_id: Option<String>,
     },
     /// Uninstall an agent. (v0.2)
-    Uninstall { agent: String },
+    Uninstall {
+        agent: String,
+        /// Remove only a working copy with this tree digest.
+        #[arg(long, value_parser = parse_tree_digest)]
+        expect_digest: Option<String>,
+        /// Remove only this home install generation.
+        #[arg(long)]
+        expect_generation: Option<u64>,
+        /// Record the terminal outcome under this operation id.
+        #[arg(long, allow_hyphen_values = true)]
+        op_id: Option<String>,
+    },
+    /// Recover and read an agent operation receipt.
+    Op {
+        #[arg(allow_hyphen_values = true)]
+        op_id: String,
+    },
     /// Re-pull an agent — the newest version, or a named one. (v0.2)
     ///
     /// `aware agent update <id>` pulls the newest release;
@@ -235,6 +261,9 @@ pub enum AgentCommand {
             value_parser = crate::runtime::probe::parse_expected_manifest
         )]
         expect_manifest: Option<String>,
+        /// Probe the verified store package for this working-copy digest.
+        #[arg(long, value_parser = parse_tree_digest)]
+        expect_digest: Option<String>,
         /// Deadline for the whole probe, 1000..=60000 ms.
         #[arg(
             long = "timeout-ms",
@@ -318,36 +347,35 @@ pub async fn dispatch(cmd: AgentCommand, ctx: &Context) -> Result<(), AwareError
         AgentCommand::List => list(ctx),
         AgentCommand::Describe { agent, available } => describe(ctx, &agent, available),
         AgentCommand::Skill { agent, skill } => skill_cmd(ctx, &agent, &skill),
-        AgentCommand::Install { spec, store_only } => {
-            if store_only {
-                install_store_only(ctx, &spec)
-            } else {
-                install(ctx, &spec)
-            }
-        }
-        AgentCommand::Uninstall { agent } => {
-            // #627: the store reference lock first, then the swap lock inside.
-            let guard = crate::agent_store::open(&ctx.paths)?;
-            crate::install::uninstall_agent(&agent, &ctx.paths, &guard)?;
-            drop(guard);
-            println!("✓ uninstalled {agent}");
-            // #627: runs in progress are unaffected — they run from the store.
-            if let Ok(leases) = crate::agent_store::lease::list(&ctx.paths) {
-                let using = leases
-                    .leases
-                    .iter()
-                    .filter(|l| l.packages.iter().any(|p| p.agent == agent))
-                    .count();
-                if using > 0 {
-                    println!(
-                        "  {using} run(s) in progress still use {agent}; they keep running on their stored copy, which stays until they finish"
-                    );
-                }
-            }
-            let _ = auto_regenerate_plugins(ctx, Refresh::Missing);
-            let _ = crate::commands::diagram::auto_regenerate(ctx);
-            Ok(())
-        }
+        AgentCommand::Install {
+            spec,
+            store_only,
+            expect_agent,
+            expect_digest,
+            op_id,
+        } => install(
+            ctx,
+            &spec,
+            store_only,
+            InstallExpect {
+                agent: expect_agent.as_deref(),
+                digest: expect_digest.as_deref(),
+            },
+            op_id.as_deref(),
+        ),
+        AgentCommand::Uninstall {
+            agent,
+            expect_digest,
+            expect_generation,
+            op_id,
+        } => uninstall(
+            ctx,
+            &agent,
+            expect_digest.as_deref(),
+            expect_generation,
+            op_id.as_deref(),
+        ),
+        AgentCommand::Op { op_id } => op_cmd(ctx, &op_id),
         AgentCommand::Update { agent, all, force } => update(ctx, agent.as_deref(), all, force),
         AgentCommand::Validate { path } => validate_cmd(ctx, &path),
         AgentCommand::Publish { path } => publish(ctx, &path),
@@ -389,6 +417,7 @@ pub async fn dispatch(cmd: AgentCommand, ctx: &Context) -> Result<(), AwareError
             allow_origin,
             expect_generation,
             expect_manifest,
+            expect_digest,
             timeout_ms,
         } => {
             let options = crate::runtime::probe::ProbeOptions {
@@ -396,6 +425,7 @@ pub async fn dispatch(cmd: AgentCommand, ctx: &Context) -> Result<(), AwareError
                 allow_origin,
                 expect_generation,
                 expect_manifest,
+                expect_digest,
                 timeout: std::time::Duration::from_millis(timeout_ms),
             };
             probe_cmd(ctx, &agent, &options).await
@@ -1254,30 +1284,191 @@ mod invoke_input_tests {
     }
 }
 
-fn install(ctx: &Context, spec: &str) -> Result<(), AwareError> {
-    use std::path::PathBuf;
-    let path = PathBuf::from(spec);
-    if path.is_dir() {
+fn parse_tree_digest(value: &str) -> Result<String, &'static str> {
+    crate::agent_store::digest_hex(value)
+        .map(|_| value.to_owned())
+        .ok_or("expected sha256: followed by 64 lowercase hex digits")
+}
+
+fn mutation_result<T>(
+    ctx: &Context,
+    command: &str,
+    fallback: &str,
+    started: Instant,
+    op_id: Option<&str>,
+    result: Result<T, AwareError>,
+) -> Result<T, AwareError> {
+    if ctx.json
+        && let Err(error) = &result
+    {
+        envelope::print_error(
+            command,
+            envelope::code_in(error).unwrap_or(fallback),
+            &error.to_string(),
+            op_details(&ctx.paths, op_id),
+            started,
+        )?;
+    }
+    result
+}
+
+/// The `--json` data of an op-id install / uninstall and of `agent op` (#919):
+/// the durable receipt itself plus `replayed`, so one parser reads all three.
+fn receipt_data(receipt: &ops::Receipt, replayed: bool) -> Result<serde_json::Value, AwareError> {
+    let mut data = serde_json::to_value(receipt)?;
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert("replayed".into(), replayed.into());
+    }
+    Ok(data)
+}
+
+/// Error details of an op-id command: its terminal receipt when one was
+/// recorded, so a refusal carries the same object `agent op` returns.
+fn op_details(paths: &crate::paths::Paths, op_id: Option<&str>) -> serde_json::Value {
+    op_id
+        .and_then(|id| ops::read(paths, id).ok().flatten())
+        .and_then(|receipt| receipt_data(&receipt, true).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Print the success data of an op-id command: the receipt as written.
+fn print_op_receipt(
+    ctx: &Context,
+    command: &str,
+    id: &str,
+    replayed: bool,
+    started: Instant,
+) -> Result<(), AwareError> {
+    let receipt = ops::read(&ctx.paths, id)?.ok_or_else(|| {
+        AwareError::Internal(format!(
+            "[E_AGENT_OP_STATE_UNREADABLE] operation {id} committed but its receipt is missing"
+        ))
+    })?;
+    envelope::print_ok(command, receipt_data(&receipt, replayed)?, started)?;
+    Ok(())
+}
+
+/// Run or replay while the op lock is held. The swap owns the receipt once an
+/// intent exists. Pre-swap refusals/failures are recorded here, including an
+/// invalid route, so the same id always returns the same terminal outcome.
+fn run_agent_op<T>(
+    paths: &crate::paths::Paths,
+    guard: &crate::agent_store::RefGuard,
+    mut draft: ops::Receipt,
+    fallback: &str,
+    replay: impl FnOnce(&ops::Receipt) -> Result<T, AwareError>,
+    run: impl FnOnce(&mut ops::Receipt) -> Result<T, AwareError>,
+) -> Result<T, AwareError> {
+    let _lock = ops::lock(paths, guard, &draft.op_id)?;
+    swap::recover_op(paths, guard, &draft.op_id)?;
+    if let Some(receipt) = ops::replay(paths, &draft)? {
+        receipt.result()?;
+        return replay(&receipt);
+    }
+    match run(&mut draft) {
+        Err(error) => {
+            if envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED")
+                || swap::has_pending_op(paths, &draft.op_id)?
+            {
+                return Err(error);
+            }
+            if let Some(receipt) = ops::read(paths, &draft.op_id)? {
+                // A live rollback already recorded the same terminal outcome
+                // that a recovery of this swap would have recorded.
+                receipt.result()?;
+                return replay(&receipt);
+            }
+            draft.record_error(&error, fallback);
+            ops::write(paths, &draft)?;
+            Err(error)
+        }
+        result => result,
+    }
+}
+
+fn install(
+    ctx: &Context,
+    spec: &str,
+    store_only: bool,
+    expect: InstallExpect<'_>,
+    op_id: Option<&str>,
+) -> Result<(), AwareError> {
+    const COMMAND: &str = "agent install";
+    const FALLBACK: &str = "E_AGENT_INSTALL_FAILED";
+    let started = Instant::now();
+    let path = std::path::Path::new(spec);
+    let local_options = expect.agent.is_some() || expect.digest.is_some() || op_id.is_some();
+    if !local_options && (store_only || !path.is_dir()) {
+        return if store_only {
+            install_store_only(ctx, spec)
+        } else {
+            install_registry(ctx, spec)
+        };
+    }
+    let result = (|| {
         // #627: an install creates a store reference (its snapshot) and swaps
         // `agents/<id>` — the store reference lock first, swap locks inside.
         let guard = crate::agent_store::open(&ctx.paths)?;
-        let installed = crate::install::install_agent_from_path(
-            &path,
-            &ctx.paths,
-            &crate::install::InstallSource::Local {
-                path: path.display().to_string(),
-            },
-            &guard,
-        )?;
-        drop(guard);
-        println!("✓ installed {installed} from {}", path.display());
-        // Auto-regenerate host plugins (best-effort — failures don't tear down the install)
+        let run = |receipt: Option<&mut ops::Receipt>| {
+            if store_only || !path.is_dir() {
+                return Err(AwareError::Validation(
+                    "[E_AGENT_EXPECT_LOCAL_ONLY] agent expectations and operation ids require a local folder install; --store-only does not support them yet".into(),
+                ));
+            }
+            crate::install::install_agent_from_path(
+                path,
+                &ctx.paths,
+                &crate::install::InstallSource::Local {
+                    path: path.display().to_string(),
+                },
+                &guard,
+                expect,
+                receipt,
+            )
+        };
+        if let Some(id) = op_id {
+            // Do not canonicalize: a successful retry may arrive after the
+            // caller removed the source folder.
+            let absolute = std::path::absolute(path)?;
+            let request = ops::Request {
+                op: swap::Op::Install,
+                target: &absolute.to_string_lossy(),
+                expect_agent: expect.agent,
+                expect_digest: expect.digest,
+                expect_generation: None,
+                expect_previous: None,
+                store_only,
+            };
+            let draft = ops::Receipt::new(id, &request, expect.agent.unwrap_or(spec))?;
+            run_agent_op(
+                &ctx.paths,
+                &guard,
+                draft,
+                FALLBACK,
+                crate::install::local::InstallOutcome::replay,
+                |draft| run(Some(draft)),
+            )
+        } else {
+            run(None)
+        }
+    })();
+    let installed = mutation_result(ctx, COMMAND, FALLBACK, started, op_id, result)?;
+    if ctx.json {
+        match op_id {
+            Some(id) => print_op_receipt(ctx, COMMAND, id, installed.replayed, started)?,
+            None => envelope::print_ok(COMMAND, &installed, started)?,
+        }
+    } else {
+        println!("✓ installed {} from {}", installed.agent, path.display());
+    }
+    if !installed.replayed {
         let _ = auto_regenerate_plugins(ctx, Refresh::Missing);
         let _ = crate::commands::diagram::auto_regenerate(ctx);
-        return Ok(());
     }
+    Ok(())
+}
 
-    // Otherwise: treat as registry id [@version] or bundle name.
+fn install_registry(ctx: &Context, spec: &str) -> Result<(), AwareError> {
     let index = crate::registry::fetch::fetch_index_for_install(&ctx.paths.cache_dir())?;
     let guard = crate::agent_store::open(&ctx.paths)?;
     if index.bundles.contains_key(spec) {
@@ -1318,6 +1509,114 @@ fn install(ctx: &Context, spec: &str) -> Result<(), AwareError> {
     // Auto-regenerate host plugins (best-effort — failures don't tear down the install)
     let _ = auto_regenerate_plugins(ctx, Refresh::Missing);
     let _ = crate::commands::diagram::auto_regenerate(ctx);
+    Ok(())
+}
+
+fn uninstall(
+    ctx: &Context,
+    agent: &str,
+    expect_digest: Option<&str>,
+    expect_generation: Option<u64>,
+    op_id: Option<&str>,
+) -> Result<(), AwareError> {
+    const COMMAND: &str = "agent uninstall";
+    const FALLBACK: &str = "E_AGENT_UNINSTALL_FAILED";
+    let started = Instant::now();
+    let result = (|| {
+        let guard = crate::agent_store::open(&ctx.paths)?;
+        let run = |receipt: Option<&mut ops::Receipt>| {
+            crate::install::uninstall_agent(
+                agent,
+                &ctx.paths,
+                &guard,
+                expect_digest,
+                expect_generation,
+                receipt,
+            )
+        };
+        if let Some(id) = op_id {
+            let request = ops::Request {
+                op: swap::Op::Uninstall,
+                target: agent,
+                expect_agent: None,
+                expect_digest,
+                expect_generation,
+                expect_previous: None,
+                store_only: false,
+            };
+            let draft = ops::Receipt::new(id, &request, agent)?;
+            run_agent_op(
+                &ctx.paths,
+                &guard,
+                draft,
+                FALLBACK,
+                |r| Ok(UninstallOutcome::replay(r)),
+                |draft| run(Some(draft)),
+            )
+        } else {
+            run(None)
+        }
+    })();
+    let removed = mutation_result(ctx, COMMAND, FALLBACK, started, op_id, result)?;
+    if ctx.json {
+        match op_id {
+            Some(id) => print_op_receipt(ctx, COMMAND, id, removed.replayed, started)?,
+            None => envelope::print_ok(COMMAND, &removed, started)?,
+        }
+    } else {
+        println!("✓ uninstalled {agent}");
+        // Runs in progress continue on their leased store packages.
+        if !removed.replayed
+            && let Ok(leases) = crate::agent_store::lease::list(&ctx.paths)
+        {
+            let using = leases
+                .leases
+                .iter()
+                .filter(|l| l.packages.iter().any(|p| p.agent == agent))
+                .count();
+            if using > 0 {
+                println!(
+                    "  {using} run(s) in progress still use {agent}; they keep running on their stored copy, which stays until they finish"
+                );
+            }
+        }
+    }
+    if !removed.replayed {
+        let _ = auto_regenerate_plugins(ctx, Refresh::Missing);
+        let _ = crate::commands::diagram::auto_regenerate(ctx);
+    }
+    Ok(())
+}
+
+fn op_cmd(ctx: &Context, id: &str) -> Result<(), AwareError> {
+    const COMMAND: &str = "agent op";
+    let started = Instant::now();
+    let result = (|| {
+        let guard = crate::agent_store::open(&ctx.paths)?;
+        let _lock = ops::lock(&ctx.paths, &guard, id)?;
+        swap::recover_op(&ctx.paths, &guard, id)?;
+        let receipt = ops::read(&ctx.paths, id)?.ok_or_else(|| {
+            AwareError::NotFound(format!(
+                "[E_AGENT_OP_NOT_FOUND] no receipt for operation {id}"
+            ))
+        })?;
+        // A refused or failed op answers exactly as retrying it would: the
+        // recorded error, with the receipt as the error details.
+        receipt.result()?;
+        Ok(receipt)
+    })();
+    let receipt = mutation_result(ctx, COMMAND, "E_AGENT_OP_FAILED", started, Some(id), result)?;
+    if ctx.json {
+        envelope::print_ok(COMMAND, receipt_data(&receipt, true)?, started)?;
+    } else {
+        println!(
+            "{}: {:?} {} {:?} (generation {})",
+            receipt.op_id, receipt.op, receipt.agent, receipt.outcome, receipt.generation
+        );
+        if let Some(message) = receipt.message {
+            println!("  {message}");
+        }
+    }
     Ok(())
 }
 
@@ -1595,7 +1894,10 @@ fn update_all(ctx: &Context, force: bool) -> Result<(), AwareError> {
     Ok(())
 }
 
-fn validate_cmd(_ctx: &Context, path: &std::path::Path) -> Result<(), AwareError> {
+fn validate_cmd(ctx: &Context, path: &std::path::Path) -> Result<(), AwareError> {
+    if ctx.json {
+        return validate_json(path);
+    }
     let manifest_path = path.join("manifest.yaml");
     let agent = crate::manifest::loader::load_agent(&manifest_path)?;
     let issues = crate::validate::validate_agent_on_disk(&agent, path);
@@ -1614,6 +1916,58 @@ fn validate_cmd(_ctx: &Context, path: &std::path::Path) -> Result<(), AwareError
         return Err(AwareError::Validation("agent failed validation".into()));
     }
     Ok(())
+}
+
+fn validate_json(path: &std::path::Path) -> Result<(), AwareError> {
+    const COMMAND: &str = "agent validate";
+    let started = Instant::now();
+    let mut issues = Vec::new();
+    let parsed = crate::manifest::loader::load_agent(&path.join("manifest.yaml"));
+    let (agent, version, digest, failure) = match parsed {
+        Ok(agent) => {
+            let checked = crate::validate::validate_agent_on_disk(&agent, path);
+            let invalid = crate::validate::has_errors(&checked);
+            issues.extend(checked.into_iter().map(|issue| serde_json::json!({
+                "severity": issue.severity.to_string(), "code": issue.code, "message": issue.message,
+            })));
+            let (digest, failure) = match crate::install::integrity::tree_digest(path) {
+                Ok(digest) => (
+                    Some(digest),
+                    invalid.then(|| AwareError::Validation("agent failed validation".into())),
+                ),
+                Err(error) => {
+                    issues.push(serde_json::json!({
+                        "severity": "error", "code": "E_AGENT_TREE_UNREADABLE", "message": error.to_string(),
+                    }));
+                    (None, Some(error))
+                }
+            };
+            (Some(agent.agent), Some(agent.version), digest, failure)
+        }
+        Err(error) => {
+            issues.push(serde_json::json!({
+                "severity": "error",
+                "code": crate::manifest::loader::agent_manifest_error_code(&error),
+                "message": error.to_string(),
+            }));
+            (None, None, None, Some(error))
+        }
+    };
+    let data = serde_json::json!({
+        "agent": agent, "version": version, "treeDigest": digest, "valid": failure.is_none(), "issues": issues,
+    });
+    if let Some(error) = failure {
+        envelope::print_error(
+            COMMAND,
+            "E_AGENT_INVALID",
+            &error.to_string(),
+            data,
+            started,
+        )?;
+        Err(error)
+    } else {
+        Ok(envelope::print_ok(COMMAND, data, started)?)
+    }
 }
 
 /// Standard tarball for ordinary substrate-hosted agents. Runtime-gated agents
@@ -2123,8 +2477,14 @@ fn describe(ctx: &Context, agent_id: &str, available: bool) -> Result<(), AwareE
     // Damage in another agent no longer fails this describe; damage in THIS
     // agent comes back as its own load error — inside the envelope under
     // `--json` (#660).
-    let found = discover_agents(&ctx.paths)?.require_one(agent_id);
-    let d = match found {
+    let captured = if ctx.json {
+        capture_description(ctx, agent_id)
+    } else {
+        discover_agents(&ctx.paths)?
+            .require_one(agent_id)
+            .map(|d| d.map(|d| (d, None)))
+    };
+    let (d, captured) = match captured {
         Ok(Some(d)) => d,
         Ok(None) => {
             return Err(AwareError::NotFound(format!(
@@ -2132,15 +2492,107 @@ fn describe(ctx: &Context, agent_id: &str, available: bool) -> Result<(), AwareE
                  `aware agent describe {agent_id} --available` to view it in the registry catalog"
             )));
         }
-        Err(error) if ctx.json => envelope::exit_with_error(
-            "agent describe",
-            crate::manifest::loader::agent_manifest_error_code(&error),
-            &error,
-            started,
-        ),
+        Err(error) if ctx.json => {
+            let code = envelope::code_in(&error)
+                .unwrap_or_else(|| crate::manifest::loader::agent_manifest_error_code(&error));
+            envelope::print_error(
+                "agent describe",
+                code,
+                &error.to_string(),
+                serde_json::Value::Null,
+                started,
+            )?;
+            return Err(error);
+        }
         Err(error) => return Err(error),
     };
-    describe_installed(ctx, &d.manifest, &d.root, started)
+    if let Some((identity, source, digest)) = captured {
+        use crate::install::provenance;
+        // The network lookup may block. The manifest, receipt and digests
+        // were captured together, and no store or swap lock is held here.
+        let official_index = provenance::source_claims_official(source.as_ref())
+            .then(crate::registry::fetch::fetch_fresh_official_index)
+            .transpose()
+            .ok()
+            .flatten();
+        let provenance = provenance::assess_captured(
+            source,
+            &d.manifest.agent,
+            &d.manifest.version,
+            official_index.as_ref(),
+            || digest,
+        );
+        let data = describe_installed_json(ctx, &d.manifest, &d.root, provenance, identity);
+        return Ok(envelope::print_ok("agent describe", data, started)?);
+    }
+    describe_installed(&d.manifest, &d.root)
+}
+
+#[derive(Default)]
+struct DescriptionIdentity {
+    manifest_sha256: Option<String>,
+    tree_digest: Option<String>,
+    generation: Option<u64>,
+}
+
+type CapturedDescription = (
+    DescriptionIdentity,
+    Option<crate::install::InstallSource>,
+    Result<String, AwareError>,
+);
+
+fn capture_description(
+    ctx: &Context,
+    id: &str,
+) -> Result<
+    Option<(
+        crate::manifest::loader::DiscoveredAgent,
+        Option<CapturedDescription>,
+    )>,
+    AwareError,
+> {
+    use crate::manifest::loader;
+    if !loader::is_safe_segment(id) || swap::is_swap_area(id) {
+        return Ok(None);
+    }
+    let guard = crate::agent_store::open_for_report(&ctx.paths)?;
+    let held = swap::read_lock(&ctx.paths, &guard, &[id])?;
+    let Some(mut found) = discover_agents(&ctx.paths)?.require_one(id)? else {
+        return Ok(None);
+    };
+    let manifest = found.root.join("manifest.yaml");
+    let overlay = loader::is_overlay_root(&found.root);
+    let dir_id = found
+        .root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(id);
+    // Discovery also accepts manually named folders. For a home copy whose
+    // directory differs, lock the actual directory and reload its manifest.
+    let held = if !overlay && swap::lock_key(dir_id) != swap::lock_key(id) {
+        drop(held);
+        let actual = swap::read_lock(&ctx.paths, &guard, &[dir_id])?;
+        found.manifest = loader::load_agent(&manifest)?;
+        if found.manifest.agent != id {
+            return Ok(None);
+        }
+        actual
+    } else {
+        held
+    };
+    let digest = crate::install::integrity::tree_digest(&found.root);
+    let identity = DescriptionIdentity {
+        manifest_sha256: std::fs::read(manifest)
+            .ok()
+            .map(|bytes| crate::runtime::probe::manifest_sha256(&bytes)),
+        tree_digest: (!overlay).then(|| digest.as_ref().ok().cloned()).flatten(),
+        generation: (!overlay)
+            .then(|| ops::generation(&ctx.paths, dir_id))
+            .transpose()?,
+    };
+    let source = crate::install::provenance::read(&found.root);
+    drop(held);
+    Ok(Some((found, Some((identity, source, digest)))))
 }
 
 type DescribedInput = (
@@ -2189,6 +2641,7 @@ fn describe_installed_json<'a>(
     m: &'a Agent,
     root: &std::path::Path,
     bundle_provenance: crate::install::provenance::BundleProvenance,
+    identity: DescriptionIdentity,
 ) -> impl Serialize + use<'a> {
     #[derive(Serialize)]
     struct CommandRow {
@@ -2280,6 +2733,10 @@ fn describe_installed_json<'a>(
         /// probe receipt is still current (#617).
         #[serde(rename = "manifestSha256")]
         manifest_sha256: Option<String>,
+        #[serde(rename = "treeDigest", skip_serializing_if = "Option::is_none")]
+        tree_digest: Option<String>,
+        #[serde(rename = "installGeneration", skip_serializing_if = "Option::is_none")]
+        install_generation: Option<u64>,
         /// The declared probe, or `null` when none is declared (or the block
         /// is invalid — `aware agent validate` names the rule it broke).
         probe: Option<ProbeSummary>,
@@ -2295,9 +2752,6 @@ fn describe_installed_json<'a>(
         credential_handle: Option<String>,
     }
 
-    let manifest_sha256 = std::fs::read(root.join("manifest.yaml"))
-        .ok()
-        .map(|bytes| crate::runtime::probe::manifest_sha256(&bytes));
     let probe = crate::manifest::probe::parse_probe(m)
         .ok()
         .flatten()
@@ -2388,7 +2842,9 @@ fn describe_installed_json<'a>(
         commands: cmds,
         skills: &m.skills,
         bundle_provenance,
-        manifest_sha256,
+        manifest_sha256: identity.manifest_sha256,
+        tree_digest: identity.tree_digest,
+        install_generation: identity.generation,
         probe,
     }
 }
@@ -2425,9 +2881,14 @@ mod describe_tests {
                 &manifest.version,
                 None,
             );
-            let data =
-                serde_json::to_value(describe_installed_json(&ctx, manifest, &root, provenance))
-                    .unwrap();
+            let data = serde_json::to_value(describe_installed_json(
+                &ctx,
+                manifest,
+                &root,
+                provenance,
+                DescriptionIdentity::default(),
+            ))
+            .unwrap();
             data["commands"]
                 .as_array()
                 .unwrap()
@@ -2454,12 +2915,7 @@ mod describe_tests {
     }
 }
 
-fn describe_installed(
-    ctx: &Context,
-    m: &Agent,
-    root: &std::path::Path,
-    started: Instant,
-) -> Result<(), AwareError> {
+fn describe_installed(m: &Agent, root: &std::path::Path) -> Result<(), AwareError> {
     let official_index = crate::install::provenance::claims_official(root)
         .then(crate::registry::fetch::fetch_fresh_official_index)
         .transpose()
@@ -2471,12 +2927,6 @@ fn describe_installed(
         &m.version,
         official_index.as_ref(),
     );
-    if ctx.json {
-        let data = describe_installed_json(ctx, m, root, bundle_provenance);
-        envelope::print_ok("agent describe", data, started).ok();
-        return Ok(());
-    }
-
     println!("agent:        {}", m.agent);
     if crate::manifest::loader::is_overlay_root(root) {
         println!("source:       overlay");

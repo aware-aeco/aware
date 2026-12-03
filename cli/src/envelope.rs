@@ -59,23 +59,52 @@ pub fn print_ok<T: Serialize>(command: &str, data: T, started: Instant) -> std::
 /// error's exit code, so a `--json` caller reads the failure — code included —
 /// without parsing stderr. The human-readable line still goes to stderr.
 pub fn exit_with_error(command: &str, code: &str, error: &AwareError, started: Instant) -> ! {
+    let _ = print_error(command, code, &error.to_string(), Value::Null, started);
+    eprintln!("error: {}", error.cli_message());
+    std::process::exit(error.exit_code());
+}
+
+/// Print an error envelope without exiting, so callers can return the error
+/// through dispatch and release their locks normally.
+pub fn print_error(
+    command: &str,
+    code: &str,
+    message: &str,
+    details: Value,
+    started: Instant,
+) -> std::io::Result<()> {
     let env = Envelope::<()> {
         ok: false,
         data: None,
         error: Some(EnvelopeError {
             code: code.to_string(),
-            message: error.to_string(),
-            details: Value::Null,
+            message: message.to_string(),
+            details,
         }),
         meta: meta_for(command, started),
     };
-    if let Ok(json) = serde_json::to_string(&env) {
-        println!("{json}");
-    }
-    eprintln!("error: {}", error.cli_message());
     use std::io::Write;
-    let _ = std::io::stdout().flush();
-    std::process::exit(error.exit_code());
+    let json = serde_json::to_string(&env).map_err(std::io::Error::other)?;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{json}")?;
+    stdout.flush()
+}
+
+pub fn code_in(error: &AwareError) -> Option<&str> {
+    let message = match error {
+        AwareError::Recorded { code, .. } => return Some(code),
+        AwareError::Validation(s)
+        | AwareError::Conflict(s)
+        | AwareError::NotFound(s)
+        | AwareError::Internal(s) => s,
+        _ => return None,
+    };
+    let code = message.strip_prefix('[')?.split_once(']')?.0;
+    (code.starts_with("E_")
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+    .then_some(code)
 }
 
 // No unit tests here on purpose. The one that used to live at this spot

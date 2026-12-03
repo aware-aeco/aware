@@ -60,6 +60,14 @@ pub enum AwareError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// A terminal operation replays the original CLI status and message.
+    #[error("{message}")]
+    Recorded {
+        code: String,
+        message: String,
+        exit_code: i32,
+    },
+
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 
@@ -131,6 +139,7 @@ impl AwareError {
             Self::AuthExpired(_) => 6,
             Self::NotFound(_) => 7,
             Self::Conflict(_) => 8,
+            Self::Recorded { exit_code, .. } => *exit_code,
             Self::Io(_) | Self::Yaml(_) | Self::Json(_) | Self::Internal(_) => 1,
         }
     }

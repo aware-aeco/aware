@@ -23,7 +23,10 @@
 //! (temp + rename, fsynced) → for each outgoing id: `pending out <id>`, rename
 //! `agents/<id>` → `outgoing-<id>` (no-replace, write-through), `done out <id>`
 //! → `pending in <name>`, rename `incoming` → `agents/<name>`, `done in <name>`
-//! → `commit` → delete the transaction directory.
+//! → `commit` → publish generation counters and the optional operation receipt
+//! → `effects-done` → delete the transaction directory. The physical rename
+//! still decides the outcome; the effects marker only decides when it is safe
+//! to retire the intent. Older intents have no effects to apply.
 //!
 //! **Recovery** (whoever next takes the locks: a writer, a run's or compile's
 //! reader, `aware doctor`) holds the swap locks of the transaction's WHOLE id
@@ -46,7 +49,7 @@
 //! the microseconds between the two renames of a live swap, see the agent
 //! absent; they never see a partial tree.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -56,6 +59,8 @@ use serde::{Deserialize, Serialize};
 use crate::agent_store::RefGuard;
 use crate::error::AwareError;
 use crate::paths::Paths;
+
+use super::ops;
 
 /// The swap area's directory name under `agents/`.
 pub const SWAP_DIR: &str = ".aware-swap";
@@ -73,6 +78,7 @@ const OUTGOING_PREFIX: &str = "outgoing-";
 const INTENT_FORMAT: &str = "aware.agent-swap/v1";
 const COMMIT: &str = "commit";
 const ROLLED_BACK: &str = "rolled-back";
+const EFFECTS_DONE: &str = "effects-done";
 /// Prefix of a settled transaction being deleted: never a transaction name.
 const SETTLED_PREFIX: &str = ".done-";
 
@@ -109,6 +115,36 @@ pub struct Intent {
     pub outgoing: Vec<Outgoing>,
     pub started_at: String,
     pub pid: u32,
+    #[serde(default)]
+    effects: Option<Effects>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Effects {
+    op_id: Option<String>,
+    generations: BTreeMap<String, GenerationChange>,
+    receipt: Option<ops::Receipt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GenerationChange {
+    agent: String,
+    from: u64,
+    to: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct Settled {
+    generation_by_id: BTreeMap<String, GenerationChange>,
+}
+
+impl Settled {
+    pub fn generation(&self, id: &str) -> Result<u64, AwareError> {
+        self.generation_by_id
+            .get(&lock_key(id))
+            .map(|change| change.to)
+            .ok_or_else(|| AwareError::Internal(format!("swap has no generation for {id}")))
+    }
 }
 
 // ── swap locks ────────────────────────────────────────────────────────────────
@@ -340,7 +376,18 @@ impl OnDisk {
         self.journal.iter().any(|l| l == line)
     }
     fn settled(&self) -> bool {
-        self.has(COMMIT) || self.has(ROLLED_BACK)
+        (self.has(COMMIT) || self.has(ROLLED_BACK))
+            && (self.intent.effects.is_none() || self.has(EFFECTS_DONE))
+    }
+
+    fn pending_op(&self, id: &str) -> bool {
+        !self.settled()
+            && self
+                .intent
+                .effects
+                .as_ref()
+                .and_then(|e| e.op_id.as_deref())
+                == Some(id)
     }
 }
 
@@ -386,7 +433,8 @@ fn transactions(paths: &Paths) -> Result<Vec<OnDisk>, AwareError> {
         };
         let journal = match read_member(&dir, JOURNAL_FILE)? {
             Some(bytes) => String::from_utf8_lossy(&bytes)
-                .lines()
+                .split_inclusive('\n')
+                .filter_map(|line| line.strip_suffix('\n'))
                 .map(str::to_string)
                 .collect(),
             None if !dir.exists() => continue,
@@ -432,6 +480,21 @@ fn pending_naming(paths: &Paths, ids: &[String]) -> Result<Vec<OnDisk>, AwareErr
         .collect())
 }
 
+/// Reconcile a request before looking at its receipt or consulting its source.
+/// The caller holds the op lock; other recovery paths need only the swap locks.
+pub(crate) fn recover_op(paths: &Paths, guard: &RefGuard, id: &str) -> Result<(), AwareError> {
+    for txn in transactions(paths)? {
+        if txn.pending_op(id) {
+            drop(lock_and_recover(paths, guard, &txn.intent.ids)?);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn has_pending_op(paths: &Paths, id: &str) -> Result<bool, AwareError> {
+    Ok(transactions(paths)?.iter().any(|txn| txn.pending_op(id)))
+}
+
 /// Whether `path` exists — `NotFound` is "absent", any other failure to look
 /// is an error naming the path.
 fn exists(path: &Path) -> Result<bool, AwareError> {
@@ -453,6 +516,8 @@ fn recover(paths: &Paths, txn: &OnDisk) -> Result<Recovered, AwareError> {
     let intent = &txn.intent;
     let committed = if txn.has(COMMIT) {
         true
+    } else if txn.has(ROLLED_BACK) {
+        false
     } else if let Some(name) = &intent.new_name {
         // Reconcile the move-in from the paths: it happened iff the incoming
         // tree is gone and `agents/<name>` now holds exactly its bytes.
@@ -490,17 +555,78 @@ fn recover(paths: &Paths, txn: &OnDisk) -> Result<Recovered, AwareError> {
                     && !exists(&agents.join(&o.id)).unwrap_or(true)
             })
     };
-    let mut journal = Journal::open(&txn.dir)?;
-    if committed {
+    let mut journal = Journal::reopen(&txn.dir)?;
+    let decision = if committed {
         if !txn.has(COMMIT) {
+            // A rename can have succeeded just before its directory sync failed.
+            sync_dirs(&[&agents, &txn.dir])?;
             journal.line(COMMIT)?;
         }
-        journal.close();
-        finish(&txn.dir);
-        return Ok(Recovered::Committed);
+        Recovered::Committed
+    } else {
+        if !txn.has(ROLLED_BACK) {
+            roll_back(paths, &txn.dir, intent, &mut journal)?;
+        }
+        Recovered::RolledBack
+    };
+    settle(paths, &txn.dir, intent, &mut journal, decision)?;
+    Ok(decision)
+}
+
+/// Publish fixed targets under the same locks as the physical swap. A retry
+/// after any individual write repeats the assignments, never the increments.
+fn settle_effects(paths: &Paths, intent: &Intent, decision: Recovered) -> Result<(), AwareError> {
+    let Some(effects) = &intent.effects else {
+        return Ok(());
+    };
+    if decision == Recovered::Committed {
+        for change in effects.generations.values() {
+            ops::advance(paths, &change.agent, change.to)?;
+            hooks::after_generation()?;
+        }
     }
-    roll_back(paths, &txn.dir, intent, &mut journal)?;
-    Ok(Recovered::RolledBack)
+    if let Some(mut receipt) = effects.receipt.clone() {
+        let change = effects
+            .generations
+            .get(&lock_key(&receipt.agent))
+            .ok_or_else(|| {
+                AwareError::Internal(format!(
+                    "swap {} has no generation for {}",
+                    intent.txn, receipt.agent
+                ))
+            })?;
+        receipt.generation = match decision {
+            Recovered::Committed => change.to,
+            Recovered::RolledBack => {
+                receipt.rolled_back();
+                change.from
+            }
+        };
+        ops::write(paths, &receipt)?;
+    }
+    Ok(())
+}
+
+fn settle(
+    paths: &Paths,
+    dir: &Path,
+    intent: &Intent,
+    journal: &mut Journal,
+    decision: Recovered,
+) -> Result<(), AwareError> {
+    if intent.effects.is_some() {
+        settle_effects(paths, intent, decision)
+            .and_then(|()| journal.line(EFFECTS_DONE))
+            .map_err(|error| {
+                AwareError::Internal(format!(
+                    "[E_AGENT_OP_UNSETTLED] swap {} is {decision:?}, but its effects are pending: {error}",
+                    intent.txn
+                ))
+            })?;
+    }
+    journal.close();
+    finish(dir);
+    Ok(())
 }
 
 fn unexplained(txn: &OnDisk, what: &str) -> AwareError {
@@ -514,8 +640,7 @@ fn unexplained(txn: &OnDisk, what: &str) -> AwareError {
     ))
 }
 
-/// Put every moved-out tree back (reverse order), drop the incoming tree,
-/// record `rolled-back`, delete the transaction.
+/// Put every moved-out tree back (reverse order) and record the decision.
 fn roll_back(
     paths: &Paths,
     dir: &Path,
@@ -559,10 +684,7 @@ fn roll_back(
             }
         }
     }
-    journal.line(ROLLED_BACK)?;
-    journal.close();
-    finish(dir);
-    Ok(())
+    journal.line(ROLLED_BACK)
 }
 
 /// Delete a settled transaction directory (incoming leftovers, outgoing
@@ -652,6 +774,23 @@ impl Journal {
         })
     }
 
+    fn reopen(dir: &Path) -> Result<Self, AwareError> {
+        // A crash during append may leave a partial record. Remove it before
+        // writing so the next valid line cannot be glued onto its tail.
+        if let Some(bytes) = read_member(dir, JOURNAL_FILE)?
+            && !bytes.is_empty()
+            && bytes.last() != Some(&b'\n')
+        {
+            let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join(JOURNAL_FILE))?;
+            file.set_len(complete as u64)?;
+            file.sync_all()?;
+        }
+        Self::open(dir)
+    }
+
     fn line(&mut self, line: &str) -> Result<(), AwareError> {
         use std::io::Write;
         let file = self
@@ -705,6 +844,10 @@ impl Drop for Staged {
     }
 }
 
+pub(crate) fn pause_before_local_copy() -> Result<(), AwareError> {
+    hooks::after_line("local before copy")
+}
+
 /// A swap holding its locks, ready for the caller's checks and then
 /// [`Transaction::execute`]. Dropped unexecuted, it changes nothing.
 #[derive(Debug)]
@@ -712,6 +855,7 @@ pub struct Transaction<'g> {
     paths: Paths,
     locks: SwapLocks<'g>,
     staged: Option<Staged>,
+    receipt: Option<ops::Receipt>,
 }
 
 /// Take the swap locks of `ids` exclusive (after recovering anything crashed
@@ -729,27 +873,50 @@ pub fn begin<'g, S: AsRef<str>>(
         paths: paths.clone(),
         locks,
         staged,
+        receipt: None,
     })
 }
 
 impl Transaction<'_> {
+    pub(crate) fn set_receipt(&mut self, receipt: Option<ops::Receipt>) {
+        self.receipt = receipt;
+    }
+
     /// Run the swap: move every `outgoing` tree out of `agents/` and, when
     /// `new_name` is given, the staged incoming tree in as `agents/<new_name>`.
-    /// Every id named must be one this transaction locked. On a failed rename
-    /// everything already moved is put back before the error is returned.
-    pub fn execute(
+    /// Every id named must be one this transaction locked. If a step fails,
+    /// recover from the physical state while those locks are still held.
+    pub(crate) fn execute(
         mut self,
         op: Op,
         new_name: Option<&str>,
         incoming_digest: Option<String>,
         outgoing: Vec<Outgoing>,
-    ) -> Result<(), AwareError> {
+    ) -> Result<Settled, AwareError> {
         let locked = self.locks.ids().to_vec();
-        for id in outgoing.iter().map(|o| o.id.as_str()).chain(new_name) {
-            if !covers(&locked, id) {
+        let mut generations = BTreeMap::new();
+        for id in new_name
+            .into_iter()
+            .chain(outgoing.iter().map(|o| o.id.as_str()))
+        {
+            let key = lock_key(id);
+            if !locked.contains(&key) {
                 return Err(AwareError::Internal(format!(
                     "agent swap names {id}, whose swap lock it does not hold"
                 )));
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = generations.entry(key) {
+                let from = ops::generation(&self.paths, id)?;
+                let to = from.checked_add(1).ok_or_else(|| {
+                    AwareError::Internal(format!(
+                        "[E_AGENT_OP_STATE_UNREADABLE] generation counter exhausted for {id}"
+                    ))
+                })?;
+                entry.insert(GenerationChange {
+                    agent: id.into(),
+                    from,
+                    to,
+                });
             }
         }
         if new_name.is_some() != incoming_digest.is_some() {
@@ -783,6 +950,11 @@ impl Transaction<'_> {
         }
         let agents = self.paths.agents_dir();
         std::fs::create_dir_all(&agents)?;
+        let effects = Effects {
+            op_id: self.receipt.as_ref().map(|r| r.op_id.clone()),
+            generations,
+            receipt: self.receipt,
+        };
         let intent = Intent {
             format: INTENT_FORMAT.into(),
             txn: staged
@@ -798,8 +970,12 @@ impl Transaction<'_> {
             outgoing,
             started_at: chrono::Utc::now().to_rfc3339(),
             pid: std::process::id(),
+            effects: Some(effects.clone()),
         };
         write_intent(&staged.dir, &intent)?;
+        // The freshly created swap area and agents directory must also be on
+        // disk before either rename can make recovery depend on the intent.
+        sync_dirs(&[&agents, &self.paths.aware_home])?;
         // From here on the directory is the journal of a real swap: it is
         // removed only by commit, rollback or recovery — never by Drop.
         let mut staged = staged;
@@ -814,18 +990,12 @@ impl Transaction<'_> {
                 journal.line(&format!("pending {step}"))?;
                 let from = agents.join(&out.id);
                 let to = dir.join(format!("{OUTGOING_PREFIX}{}", out.id));
-                if let Err(error) = hooks::rename(&from, &to, &step) {
-                    return Err(live_rollback(
-                        &paths,
-                        &dir,
-                        &intent,
-                        &mut journal,
-                        swap_io(
-                            &format!("move {} aside to {}", from.display(), to.display()),
-                            error,
-                        ),
-                    ));
-                }
+                hooks::rename(&from, &to, &step).map_err(|error| {
+                    swap_io(
+                        &format!("move {} aside to {}", from.display(), to.display()),
+                        error,
+                    )
+                })?;
                 hooks::after_rename(&step)?;
                 sync_dirs(&[&agents, &dir])?;
                 journal.line(&format!("done {step}"))?;
@@ -835,74 +1005,63 @@ impl Transaction<'_> {
                 journal.line(&format!("pending {step}"))?;
                 let from = dir.join(INCOMING_DIR);
                 let to = agents.join(name);
-                if let Err(error) = hooks::rename(&from, &to, &step) {
-                    return Err(live_rollback(
-                        &paths,
-                        &dir,
-                        &intent,
-                        &mut journal,
-                        swap_io(&format!("move the new copy into {}", to.display()), error),
-                    ));
-                }
+                hooks::rename(&from, &to, &step).map_err(|error| {
+                    swap_io(&format!("move the new copy into {}", to.display()), error)
+                })?;
                 hooks::after_rename(&step)?;
                 sync_dirs(&[&agents, &dir])?;
                 journal.line(&format!("done {step}"))?;
             }
             journal.line(COMMIT)?;
-            journal.close();
-            finish(&dir);
-            Ok(())
+            settle(&paths, &dir, &intent, &mut journal, Recovered::Committed)
         })();
         // Any other failure once the intent is down (a directory sync or a
         // journal line after a rename that DID happen): settle the swap here,
         // under the locks still held, rather than return with the agent
         // missing until some later locked command recovers it (review #627-a).
-        steps.map_err(|cause| settle_after_failure(&paths, &dir, cause))
+        if let Err(cause) = steps {
+            if hooks::is_simulated_crash(&cause)
+                || crate::envelope::code_in(&cause) == Some("E_AGENT_OP_UNSETTLED")
+            {
+                return Err(cause);
+            }
+            if settle_after_failure(&paths, &dir, &cause)? != Some(Recovered::Committed) {
+                return Err(cause);
+            }
+        }
+        Ok(Settled {
+            generation_by_id: effects.generations,
+        })
     }
 }
 
 /// The swap at `dir` failed with `cause` while this process holds its locks:
-/// recover it now (commit or roll back, from the paths) and return `cause` —
-/// or say exactly where things stand if even that fails. A simulated crash
-/// (tests) is left exactly as a dead process would leave it.
-fn settle_after_failure(paths: &Paths, dir: &Path, cause: AwareError) -> AwareError {
-    if hooks::is_simulated_crash(&cause) {
-        return cause;
-    }
+/// Recover its decision from the paths before reporting the step failure to
+/// the caller. An effects failure leaves the decided intent on disk.
+fn settle_after_failure(
+    paths: &Paths,
+    dir: &Path,
+    cause: &AwareError,
+) -> Result<Option<Recovered>, AwareError> {
     let pending = match transactions(paths) {
         Ok(all) => all.into_iter().find(|txn| txn.dir == dir && !txn.settled()),
         Err(error) => {
-            return AwareError::Validation(format!(
+            return Err(AwareError::Internal(format!(
                 "[E_AGENT_SWAP_RECOVERY] the swap failed ({cause}) and its state could not be read back ({error}); \
                  the next install, update, run or `aware doctor` recovers it"
-            ));
+            )));
         }
     };
     match pending.map(|txn| recover(paths, &txn)) {
-        None | Some(Ok(_)) => cause,
-        Some(Err(error)) => AwareError::Validation(format!(
+        None => Ok(None),
+        Some(Ok(decision)) => Ok(Some(decision)),
+        Some(Err(error)) if crate::envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED") => {
+            Err(error)
+        }
+        Some(Err(error)) => Err(AwareError::Validation(format!(
             "[E_AGENT_SWAP_RECOVERY] the swap failed ({cause}) and settling it also failed ({error}); \
              the next install, update, run or `aware doctor` retries the recovery"
-        )),
-    }
-}
-
-/// A rename failed mid-swap: put back what moved and return `cause` — or, if
-/// even that fails, an error saying exactly where things stand (the
-/// transaction stays on disk for the next recovery).
-fn live_rollback(
-    paths: &Paths,
-    dir: &Path,
-    intent: &Intent,
-    journal: &mut Journal,
-    cause: AwareError,
-) -> AwareError {
-    match roll_back(paths, dir, intent, journal) {
-        Ok(()) => cause,
-        Err(rollback) => AwareError::Validation(format!(
-            "[E_AGENT_SWAP_RECOVERY] the swap failed ({cause}) and putting the previous copy back also failed ({rollback}); \
-             the next install, update, run or `aware doctor` retries the recovery"
-        )),
+        ))),
     }
 }
 
@@ -918,9 +1077,10 @@ fn write_intent(dir: &Path, intent: &Intent) -> Result<(), AwareError> {
     file.write_all(&bytes)?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(&temp, dir.join(INTENT_FILE))?;
-    crate::fs::sync_dir(dir)?;
-    Ok(())
+    match crate::fs::replace_file(&temp, &dir.join(INTENT_FILE))? {
+        crate::fs::Replaced::Durable => sync_dirs(&[dir, crate::fs::containing_dir(dir)]),
+        crate::fs::Replaced::NotDurable(error) => Err(error.into()),
+    }
 }
 
 /// The directories under `agents/` that the ids `ids` name, each once, as
@@ -1102,6 +1262,7 @@ mod hooks {
         /// Stop dead right after writing this journal line (`"intent"` for the
         /// intent itself), as a killed process would: no rollback, no cleanup.
         CrashAfter(String),
+        CrashInEffects,
         /// Make the rename of this step (`"out <id>"` / `"in <name>"`) fail as
         /// an OS error would; the live rollback then runs.
         FailRename(String),
@@ -1154,7 +1315,17 @@ mod hooks {
         #[cfg(debug_assertions)]
         if std::env::var("AWARE_TEST_SWAP_PAUSE_AFTER").is_ok_and(|want| want == line) {
             eprintln!("aware: test pause after swap step {line:?}");
-            std::thread::sleep(std::time::Duration::from_secs(120));
+            let pause = std::time::Duration::from_secs(120);
+            if let Some(marker) = std::env::var_os("AWARE_TEST_SWAP_PAUSE_MARKER") {
+                let marker = std::path::PathBuf::from(marker);
+                std::fs::write(&marker, line)?;
+                let started = std::time::Instant::now();
+                while marker.exists() && started.elapsed() < pause {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            } else {
+                std::thread::sleep(pause);
+            }
         }
         let _ = line;
         Ok(())
@@ -1168,6 +1339,16 @@ mod hooks {
         }
         let _ = error;
         false
+    }
+
+    pub(super) fn after_generation() -> Result<(), AwareError> {
+        #[cfg(test)]
+        if FAULT.with(|f| f.borrow().as_ref() == Some(&Fault::CrashInEffects)) {
+            return Err(AwareError::Internal(format!(
+                "{CRASHED} after generation write"
+            )));
+        }
+        Ok(())
     }
 
     /// After a successful rename of `step`: a test can make what follows fail.

@@ -97,8 +97,16 @@ impl ProbeFailure {
             "E_CREDENTIAL_CHANGED" => {
                 "The stored credential is not the one the caller expected (its generation changed)."
             }
+            "E_PROBE_CHANGED"
+                if self.details.get("reason").and_then(Json::as_str) == Some("tree-changed") =>
+            {
+                "The installed agent tree differs from the expected digest, so the probe was not run."
+            }
             "E_PROBE_CHANGED" => {
                 "The installed agent is not the one the caller expected (its manifest changed), so the probe was not run."
+            }
+            "E_PROBE_PACKAGE" => {
+                "The installed agent could not be verified and leased for the probe."
             }
             "E_PROBE_FAILED" => "The service answered the probe with a failure.",
             "E_HOST_UNAVAILABLE" => "The host did not answer the probe.",
@@ -139,6 +147,7 @@ pub(crate) struct ProbeOptions {
     /// confirmed; checked against the installed manifest before anything runs
     /// (#621).
     pub(crate) expect_manifest: Option<String>,
+    pub(crate) expect_digest: Option<String>,
     pub(crate) timeout: Duration,
 }
 
@@ -163,6 +172,8 @@ pub(crate) struct ProbeReceipt {
     pub(crate) agent: String,
     pub(crate) version: String,
     pub(crate) manifest_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) digest: Option<String>,
     pub(crate) command: String,
     pub(crate) transport: &'static str,
     pub(crate) reviewed: bool,
@@ -534,8 +545,35 @@ async fn probe_agent_within(
 ) -> Result<ProbeReceipt, ProbeFailure> {
     let probed_at = crate::time::now_iso();
     let agents_dir = home.join("agents");
-    let manifest_path = crate::manifest::loader::agent_manifest_path(&agents_dir, agent_id)
-        .map_err(|_| ProbeFailure::new("E_AGENT_NOT_INSTALLED"))?;
+    let pinned = if let Some(expected) = &options.expect_digest {
+        let paths = crate::paths::Paths {
+            aware_home: home.to_owned(),
+        };
+        let id = agent_id.to_owned();
+        let expected = expected.clone();
+        // Store and swap locks are synchronous and tied to the thread that
+        // acquired them. Only the package and its lease cross back to async.
+        let pinned = tokio::task::spawn_blocking(move || pin_probe_package(&paths, &id, &expected))
+            .await
+            .map_err(|_| ProbeFailure::reason("E_PROBE_PACKAGE", "package-resolution-failed"))??;
+        #[cfg(debug_assertions)]
+        if let Some(marker) = std::env::var_os("AWARE_TEST_PROBE_PAUSE_AFTER_LEASE") {
+            let marker = std::path::PathBuf::from(marker);
+            if std::fs::write(&marker, b"leased").is_ok() {
+                while marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
+        Some(pinned)
+    } else {
+        None
+    };
+    let manifest_path = match &pinned {
+        Some((package, _)) => package.root.join("manifest.yaml"),
+        None => crate::manifest::loader::agent_manifest_path(&agents_dir, agent_id)
+            .map_err(|_| ProbeFailure::new("E_AGENT_NOT_INSTALLED"))?,
+    };
     let bytes =
         std::fs::read(&manifest_path).map_err(|_| ProbeFailure::new("E_AGENT_NOT_INSTALLED"))?;
     let manifest_sha256 = manifest_sha256(&bytes);
@@ -620,7 +658,9 @@ async fn probe_agent_within(
                 .as_ref()
                 .map(|c| c.binary.clone())
                 .ok_or_else(|| ProbeFailure::reason("E_PROBE_INVALID", "transport-unsupported"))?;
-            let result = probe_cli(home, &binary, &decl, remaining(options, started)?).await?;
+            let root = pinned.as_ref().map(|(package, _)| package.root.as_path());
+            let result =
+                probe_cli(home, root, &binary, &decl, remaining(options, started)?).await?;
             (result, None)
         }
         TransportKind::Rest => probe_rest(home, &agent, &decl, &plan, options, started).await?,
@@ -645,12 +685,18 @@ async fn probe_agent_within(
         return Err(ProbeFailure::new("E_PROBE_REPORT_MISSING"));
     }
 
-    let agent_dir = agents_dir.join(agent_id);
+    let (agent_dir, lease) = match pinned {
+        Some((package, lease)) => (package.root, Some(lease)),
+        None => (agents_dir.join(agent_id), None),
+    };
     let (manifest_agent, manifest_version) = (agent.agent.clone(), agent.version.clone());
     // Bounded by what is left of the deadline. A registry that does not answer
     // in time leaves the probe unreviewed (fail closed on trust) rather than
     // failing a connection the probe has already proven.
     let lookup = tokio::task::spawn_blocking(move || {
+        // If the deadline expires, the blocking task can outlive the caller.
+        // The task keeps the lease until its last read of the package.
+        let _lease = lease;
         bundle_is_reviewed(&agent_dir, &manifest_agent, &manifest_version)
     });
     let reviewed = match remaining(options, started) {
@@ -663,6 +709,7 @@ async fn probe_agent_within(
         agent: agent.agent,
         version: agent.version,
         manifest_sha256,
+        digest: options.expect_digest.clone(),
         command: decl.command,
         transport: decl.transport.as_str(),
         reviewed,
@@ -674,6 +721,67 @@ async fn probe_agent_within(
         duration_ms,
         reported,
     })
+}
+
+fn pin_probe_package(
+    paths: &crate::paths::Paths,
+    id: &str,
+    expected: &str,
+) -> Result<
+    (
+        crate::agent_store::StoredPackage,
+        crate::agent_store::lease::RunLease,
+    ),
+    ProbeFailure,
+> {
+    use crate::agent_store::{
+        self,
+        lease::{LeasePackage, LeaseRecord, RunLease},
+    };
+    let unavailable = |_| ProbeFailure::reason("E_PROBE_PACKAGE", "package-resolution-failed");
+    let changed = || ProbeFailure::reason("E_PROBE_CHANGED", "tree-changed");
+    let manifest = crate::manifest::loader::physical_agent_manifest_path(&paths.agents_dir(), id)
+        .map_err(|_| ProbeFailure::new("E_AGENT_NOT_INSTALLED"))?;
+    let root = crate::fs::containing_dir(&manifest);
+    let guard = agent_store::open(paths).map_err(unavailable)?;
+    let lock = crate::install::swap::read_lock(paths, &guard, &[id]).map_err(unavailable)?;
+    if agent_store::probe(root).map_err(unavailable)?.is_none() {
+        return Err(ProbeFailure::new("E_AGENT_NOT_INSTALLED"));
+    }
+    let digest = crate::install::integrity::tree_digest(root).map_err(|_| changed())?;
+    if digest != expected {
+        return Err(changed());
+    }
+    let key = agent_store::receipt_key(root).map_err(unavailable)?;
+    let candidates = agent_store::package_candidates(paths, id, &digest).map_err(unavailable)?;
+    let package = if let Some((_, existing)) = candidates.iter().find(|(k, _)| *k == key) {
+        agent_store::verify_package(existing, id, &digest, &key)
+            .map_err(|_| ProbeFailure::reason("E_PROBE_PACKAGE", "package-verification-failed"))?
+    } else {
+        // A legacy copy may have no package yet. Snapshot only the verified
+        // working bytes, and never replace an existing invalid package.
+        agent_store::snapshot(paths, root, &guard).map_err(unavailable)?
+    };
+    if package.digest != expected || package.receipt_key != key || package.agent != id {
+        return Err(changed());
+    }
+    let record = LeaseRecord::new(
+        &format!("probe-{}", uuid::Uuid::new_v4()),
+        "",
+        "probe",
+        vec![LeasePackage {
+            agent: package.agent.clone(),
+            version: package.version.clone(),
+            digest: package.digest.clone(),
+            receipt_key: package.receipt_key.clone(),
+            root: package.root.display().to_string(),
+            via: None,
+        }],
+    );
+    let lease = RunLease::acquire(paths, &guard, record).map_err(unavailable)?;
+    drop(lock);
+    drop(guard);
+    Ok((package, lease))
 }
 
 /// `reviewed` — anchored outside the manifest: the installed bundle's digest
@@ -711,11 +819,32 @@ pub(crate) fn extract_report(result: &Json, pointer: Option<&str>) -> Option<Str
 
 async fn probe_cli(
     home: &Path,
+    package_root: Option<&Path>,
     binary: &str,
     decl: &ProbeDecl,
     timeout: Duration,
 ) -> Result<Json, ProbeFailure> {
-    let program = crate::runtime::invoker::resolve_cli_binary(binary, &home.join("bridges"));
+    let path = Path::new(binary);
+    let packaged = package_root.filter(|_| {
+        !path.is_absolute() && (path.components().count() > 1 || binary.starts_with("./"))
+    });
+    let program = if let Some(root) = packaged {
+        if !path.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            return Err(ProbeFailure::reason(
+                "E_PROBE_INVALID",
+                "binary-outside-package",
+            ));
+        }
+        std::path::absolute(root.join(path))
+            .map_err(|_| ProbeFailure::reason("E_PROBE_INVALID", "binary-outside-package"))?
+    } else {
+        crate::runtime::invoker::resolve_cli_binary(binary, &home.join("bridges"))
+    };
     let stdin = serde_json::to_vec(&Json::Object(decl.inputs.clone()))
         .map_err(|_| ProbeFailure::reason("E_PROBE_INVALID", "inputs-not-literal"))?;
     let output = run_bounded(
@@ -724,6 +853,7 @@ async fn probe_cli(
         stdin,
         timeout,
         OUTPUT_CAP,
+        packaged,
     )
     .await
     .map_err(|failure| match failure {
@@ -1173,11 +1303,15 @@ pub(crate) async fn run_bounded(
     stdin: Vec<u8>,
     timeout: Duration,
     cap: usize,
+    cwd: Option<&Path>,
 ) -> Result<BoundedOutput, BoundedFailure> {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
 
     let mut command = tokio::process::Command::new(program);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
     crate::private_rest_header::scrub_tokio_child(&mut command);
     command
         .args(args)
