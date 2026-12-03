@@ -1,0 +1,33 @@
+<Configuration>
+  <!-- #872 offline gate guest (M0(a), #913). Disposable Windows x64 with NO network. Run gate-prepare.ps1 on the host first. -->
+  <Networking>Disable</Networking>
+  <vGPU>Disable</vGPU>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <MappedFolders>
+    <MappedFolder>
+      <!-- A self-contained clone detached at the candidate SHA ($Commit in gate-prepare.ps1), with spikes\m0 copied in untracked. -->
+      <HostFolder>C:\g872-repo-d11fe47b</HostFolder>
+      <SandboxFolder>C:\aware</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\Program Files\Git</HostFolder>
+      <SandboxFolder>C:\git</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\g872\installers</HostFolder>
+      <SandboxFolder>C:\installers</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <!-- Writable: the gate writes geometry-offline.json into the evidence root, and the log/result go to out\. -->
+    <MappedFolder>
+      <HostFolder>C:\g872</HostFolder>
+      <SandboxFolder>C:\g872</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive C:\installers\pwsh.zip C:\pwsh -Force; C:\pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -File C:\aware\spikes\m0\gate-guest.ps1"</Command>
+  </LogonCommand>
+</Configuration>
