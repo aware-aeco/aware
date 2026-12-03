@@ -6,7 +6,7 @@
   <MappedFolders>
     <MappedFolder>
       <!-- A self-contained clone detached at the candidate SHA 3f4af96bd, with spikes\m0 copied in untracked (see gate-prepare.ps1). -->
-      <HostFolder>C:\g872-repo</HostFolder>
+      <HostFolder>C:\g872-repo-d11fe47b</HostFolder>
       <SandboxFolder>C:\aware</SandboxFolder>
       <ReadOnly>true</ReadOnly>
     </MappedFolder>

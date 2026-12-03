@@ -5,13 +5,13 @@
 [CmdletBinding()]
 param(
     [string]$Root = 'C:\g872',
-    [long]$RunId = 46663895363,            # Geometry M1 on main, v0.190.0, success
+    [long]$RunId = 46984789267,            # Geometry M1 on main after aware#916 (gate drive-root fix), success
     [int]$RunAttempt = 1,
-    [string]$Commit = '3f4af96bdcd0d1a2398524e3bd293e70ad85bb30',
+    [string]$Commit = 'd11fe472d9e93b4bd5b6c79611b6eb5f9e2f0e09',
     [string]$HostPython = 'py',            # a CPython 3.12 on the host, used only for Prepare
     [string]$MainVersion = '3.12.10',      # the FloLess-managed line (owner rule D-E)
     [string]$AltVersion = '3.12.9',        # a DIFFERENT 3.12 patch build for the stale-Python fallback check
-    [string]$Checkout = 'C:\g872-repo'      # self-contained clone at $Commit; the gate binds it with `git rev-parse HEAD`
+    [string]$Checkout = 'C:\g872-repo-d11fe47b'      # self-contained clone at $Commit; the gate binds it with `git rev-parse HEAD`
 )
 $ErrorActionPreference = 'Stop'
 $wt = Split-Path (Split-Path $PSScriptRoot)
