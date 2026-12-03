@@ -765,6 +765,11 @@ fn pin_probe_package(
     if package.digest != expected || package.receipt_key != key || package.agent != id {
         return Err(changed());
     }
+    // A package stored by an older AWARE may lack the execute bits its
+    // digest-identical working copy has.
+    #[cfg(unix)]
+    agent_store::restore_execute_bits(root, &package.root)
+        .map_err(|_| ProbeFailure::reason("E_PROBE_PACKAGE", "package-resolution-failed"))?;
     let record = LeaseRecord::new(
         &format!("probe-{}", uuid::Uuid::new_v4()),
         "",

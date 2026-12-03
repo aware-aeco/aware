@@ -325,7 +325,7 @@ fn retry_replays_without_source_and_conflicting_arguments_leave_receipt_intact()
     let replayed = fixture.install("..", &digest);
     assert_eq!(replayed["generation"], installed["generation"]);
     assert_eq!(replayed["replayed"], true);
-    refused(
+    let conflict = refused(
         fixture.command("install").arg(&fixture.source).args([
             "--expect-agent",
             "exact-test",
@@ -337,6 +337,8 @@ fn retry_replays_without_source_and_conflicting_arguments_leave_receipt_intact()
         8,
         "E_AGENT_OP_CONFLICT",
     );
+    // The other request's committed receipt is not this attempt's outcome.
+    assert_eq!(conflict["details"], Value::Null);
     refused(
         fixture
             .command("uninstall")

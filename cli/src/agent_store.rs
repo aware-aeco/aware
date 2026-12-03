@@ -810,6 +810,37 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), AwareError> {
     Ok(())
 }
 
+/// Packages stored before snapshots kept execute bits (#919) hold the right
+/// bytes without them, so a package-relative executable cannot start. Copy
+/// the execute bits of a digest-identical working copy onto the package.
+/// Permissions are not part of the tree digest; no byte changes.
+#[cfg(unix)]
+pub(crate) fn restore_execute_bits(working: &Path, package: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(working)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let to = package.join(entry.file_name());
+        if kind.is_dir() {
+            restore_execute_bits(&entry.path(), &to)?;
+        } else if kind.is_file() {
+            let executable = entry.metadata()?.permissions().mode() & 0o111;
+            if executable == 0 {
+                continue;
+            }
+            let Ok(metadata) = std::fs::symlink_metadata(&to) else {
+                continue;
+            };
+            let mut permissions = metadata.permissions();
+            if metadata.is_file() && permissions.mode() & executable != executable {
+                permissions.set_mode(permissions.mode() | executable);
+                std::fs::set_permissions(&to, permissions)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), AwareError> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()

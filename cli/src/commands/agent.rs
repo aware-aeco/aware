@@ -1295,7 +1295,7 @@ fn mutation_result<T>(
     command: &str,
     fallback: &str,
     started: Instant,
-    op_id: Option<&str>,
+    trace: &OpTrace,
     result: Result<T, AwareError>,
 ) -> Result<T, AwareError> {
     if ctx.json
@@ -1305,7 +1305,7 @@ fn mutation_result<T>(
             command,
             envelope::code_in(error).unwrap_or(fallback),
             &error.to_string(),
-            op_details(&ctx.paths, op_id),
+            op_details(&ctx.paths, trace),
             started,
         )?;
     }
@@ -1322,13 +1322,44 @@ fn receipt_data(receipt: &ops::Receipt, replayed: bool) -> Result<serde_json::Va
     Ok(data)
 }
 
-/// Error details of an op-id command: its terminal receipt when one was
-/// recorded, so a refusal carries the same object `agent op` returns.
-fn op_details(paths: &crate::paths::Paths, op_id: Option<&str>) -> serde_json::Value {
-    op_id
-        .and_then(|id| ops::read(paths, id).ok().flatten())
-        .and_then(|receipt| receipt_data(&receipt, true).ok())
-        .unwrap_or(serde_json::Value::Null)
+/// What an op-id command learned about its operation, for its error details.
+#[derive(Default)]
+struct OpTrace {
+    id: Option<String>,
+    /// The request this command made; `None` for `agent op`, which only reads.
+    draft: Option<ops::Receipt>,
+    /// The answer came from a receipt recorded before this command ran.
+    replayed: bool,
+}
+
+impl OpTrace {
+    fn lookup(id: &str) -> Self {
+        Self {
+            id: Some(id.into()),
+            draft: None,
+            replayed: true,
+        }
+    }
+}
+
+/// Error details of an op-id command: the terminal receipt of THIS request
+/// when one was recorded, so a refusal carries the same object `agent op`
+/// returns. A receipt of a different request (an op-id conflict) is not it.
+fn op_details(paths: &crate::paths::Paths, trace: &OpTrace) -> serde_json::Value {
+    let Some(id) = trace.id.as_deref() else {
+        return serde_json::Value::Null;
+    };
+    match ops::read(paths, id) {
+        Ok(Some(receipt))
+            if trace
+                .draft
+                .as_ref()
+                .is_none_or(|draft| receipt.same_request(draft)) =>
+        {
+            receipt_data(&receipt, trace.replayed).unwrap_or(serde_json::Value::Null)
+        }
+        _ => serde_json::Value::Null,
+    }
 }
 
 /// Print the success data of an op-id command: the receipt as written.
@@ -1354,14 +1385,18 @@ fn print_op_receipt(
 fn run_agent_op<T>(
     paths: &crate::paths::Paths,
     guard: &crate::agent_store::RefGuard,
+    trace: &mut OpTrace,
     mut draft: ops::Receipt,
     fallback: &str,
     replay: impl FnOnce(&ops::Receipt) -> Result<T, AwareError>,
     run: impl FnOnce(&mut ops::Receipt) -> Result<T, AwareError>,
 ) -> Result<T, AwareError> {
+    trace.id = Some(draft.op_id.clone());
+    trace.draft = Some(draft.clone());
     let _lock = ops::lock(paths, guard, &draft.op_id)?;
     swap::recover_op(paths, guard, &draft.op_id)?;
     if let Some(receipt) = ops::replay(paths, &draft)? {
+        trace.replayed = true;
         receipt.result()?;
         return replay(&receipt);
     }
@@ -1405,6 +1440,7 @@ fn install(
             install_registry(ctx, spec)
         };
     }
+    let mut trace = OpTrace::default();
     let result = (|| {
         // #627: an install creates a store reference (its snapshot) and swaps
         // `agents/<id>` — the store reference lock first, swap locks inside.
@@ -1443,6 +1479,7 @@ fn install(
             run_agent_op(
                 &ctx.paths,
                 &guard,
+                &mut trace,
                 draft,
                 FALLBACK,
                 crate::install::local::InstallOutcome::replay,
@@ -1452,7 +1489,7 @@ fn install(
             run(None)
         }
     })();
-    let installed = mutation_result(ctx, COMMAND, FALLBACK, started, op_id, result)?;
+    let installed = mutation_result(ctx, COMMAND, FALLBACK, started, &trace, result)?;
     if ctx.json {
         match op_id {
             Some(id) => print_op_receipt(ctx, COMMAND, id, installed.replayed, started)?,
@@ -1522,6 +1559,7 @@ fn uninstall(
     const COMMAND: &str = "agent uninstall";
     const FALLBACK: &str = "E_AGENT_UNINSTALL_FAILED";
     let started = Instant::now();
+    let mut trace = OpTrace::default();
     let result = (|| {
         let guard = crate::agent_store::open(&ctx.paths)?;
         let run = |receipt: Option<&mut ops::Receipt>| {
@@ -1548,6 +1586,7 @@ fn uninstall(
             run_agent_op(
                 &ctx.paths,
                 &guard,
+                &mut trace,
                 draft,
                 FALLBACK,
                 |r| Ok(UninstallOutcome::replay(r)),
@@ -1557,7 +1596,7 @@ fn uninstall(
             run(None)
         }
     })();
-    let removed = mutation_result(ctx, COMMAND, FALLBACK, started, op_id, result)?;
+    let removed = mutation_result(ctx, COMMAND, FALLBACK, started, &trace, result)?;
     if ctx.json {
         match op_id {
             Some(id) => print_op_receipt(ctx, COMMAND, id, removed.replayed, started)?,
@@ -1605,7 +1644,14 @@ fn op_cmd(ctx: &Context, id: &str) -> Result<(), AwareError> {
         receipt.result()?;
         Ok(receipt)
     })();
-    let receipt = mutation_result(ctx, COMMAND, "E_AGENT_OP_FAILED", started, Some(id), result)?;
+    let receipt = mutation_result(
+        ctx,
+        COMMAND,
+        "E_AGENT_OP_FAILED",
+        started,
+        &OpTrace::lookup(id),
+        result,
+    )?;
     if ctx.json {
         envelope::print_ok(COMMAND, receipt_data(&receipt, true)?, started)?;
     } else {

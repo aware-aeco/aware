@@ -146,8 +146,10 @@ fn id_key(id: &str) -> Result<String, AwareError> {
     Ok(format!("{:x}", Sha256::digest(id.as_bytes())))
 }
 
+const ROOT: &str = "agent-ops";
+
 fn root(paths: &Paths) -> PathBuf {
-    paths.aware_home.join("agent-ops")
+    paths.aware_home.join(ROOT)
 }
 
 pub(crate) struct Locked<'g> {
@@ -193,6 +195,13 @@ pub(crate) fn read(paths: &Paths, id: &str) -> Result<Option<Receipt>, AwareErro
         return Err(state_error(&path, "unknown receipt schema"));
     }
     Ok(Some(receipt))
+}
+
+impl Receipt {
+    /// Whether this receipt records the same request (CLI arguments).
+    pub fn same_request(&self, other: &Receipt) -> bool {
+        self.op_id == other.op_id && self.args == other.args
+    }
 }
 
 pub(crate) fn replay(paths: &Paths, draft: &Receipt) -> Result<Option<Receipt>, AwareError> {
@@ -278,11 +287,19 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, A
 
 fn create_dirs(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let parent = crate::fs::containing_dir(dir);
-    // dir is a child of agent-ops. Sync both links in that directory chain,
-    // including on retry after creation succeeded but a sync did not.
-    crate::fs::sync_dir(parent)?;
-    crate::fs::sync_dir(crate::fs::containing_dir(parent))
+    // Sync each new link from `dir` up to and including the one that names
+    // `agent-ops` inside AWARE_HOME, also on retry after creation succeeded
+    // but a sync did not. Never open AWARE_HOME's own parent: it may be
+    // traversable but not readable.
+    let mut link = dir;
+    loop {
+        let parent = crate::fs::containing_dir(link);
+        crate::fs::sync_dir(parent)?;
+        if link.file_name() == Some(std::ffi::OsStr::new(ROOT)) || parent == link {
+            return Ok(());
+        }
+        link = parent;
+    }
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), AwareError> {
