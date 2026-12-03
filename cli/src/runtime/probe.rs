@@ -570,7 +570,7 @@ async fn probe_agent_within(
         None
     };
     let manifest_path = match &pinned {
-        Some((package, _)) => package.root.join("manifest.yaml"),
+        Some((package, _, _)) => package.root.join("manifest.yaml"),
         None => crate::manifest::loader::agent_manifest_path(&agents_dir, agent_id)
             .map_err(|_| ProbeFailure::new("E_AGENT_NOT_INSTALLED"))?,
     };
@@ -658,7 +658,7 @@ async fn probe_agent_within(
                 .as_ref()
                 .map(|c| c.binary.clone())
                 .ok_or_else(|| ProbeFailure::reason("E_PROBE_INVALID", "transport-unsupported"))?;
-            let root = pinned.as_ref().map(|(package, _)| package.root.as_path());
+            let root = pinned.as_ref().map(|(_, _, private)| private.path());
             let result =
                 probe_cli(home, root, &binary, &decl, remaining(options, started)?).await?;
             (result, None)
@@ -686,7 +686,7 @@ async fn probe_agent_within(
     }
 
     let (agent_dir, lease) = match pinned {
-        Some((package, lease)) => (package.root, Some(lease)),
+        Some((package, lease, _private)) => (package.root, Some(lease)),
         None => (agents_dir.join(agent_id), None),
     };
     let (manifest_agent, manifest_version) = (agent.agent.clone(), agent.version.clone());
@@ -731,6 +731,7 @@ fn pin_probe_package(
     (
         crate::agent_store::StoredPackage,
         crate::agent_store::lease::RunLease,
+        tempfile::TempDir,
     ),
     ProbeFailure,
 > {
@@ -738,7 +739,9 @@ fn pin_probe_package(
         self,
         lease::{LeasePackage, LeaseRecord, RunLease},
     };
-    let unavailable = |_| ProbeFailure::reason("E_PROBE_PACKAGE", "package-resolution-failed");
+    fn unavailable<E>(_: E) -> ProbeFailure {
+        ProbeFailure::reason("E_PROBE_PACKAGE", "package-resolution-failed")
+    }
     let changed = || ProbeFailure::reason("E_PROBE_CHANGED", "tree-changed");
     let manifest = crate::manifest::loader::physical_agent_manifest_path(&paths.agents_dir(), id)
         .map_err(|_| ProbeFailure::new("E_AGENT_NOT_INSTALLED"))?;
@@ -765,11 +768,17 @@ fn pin_probe_package(
     if package.digest != expected || package.receipt_key != key || package.agent != id {
         return Err(changed());
     }
-    // A package stored by an older AWARE may lack the execute bits its
-    // digest-identical working copy has.
+    // The probe runs in a private copy of the verified package: a program that
+    // writes beside itself (a cache, a log) must not alter the immutable store.
+    let private = tempfile::Builder::new()
+        .prefix("aware-probe-")
+        .tempdir()
+        .map_err(unavailable)?;
+    crate::fs::copy_dir_recursive(&package.root, private.path()).map_err(unavailable)?;
+    // A package stored by an older AWARE may lack the execute bits of its
+    // digest-identical working copy; give them to the private copy.
     #[cfg(unix)]
-    agent_store::restore_execute_bits(root, &package.root)
-        .map_err(|_| ProbeFailure::reason("E_PROBE_PACKAGE", "package-resolution-failed"))?;
+    agent_store::restore_execute_bits(root, private.path()).map_err(unavailable)?;
     let record = LeaseRecord::new(
         &format!("probe-{}", uuid::Uuid::new_v4()),
         "",
@@ -786,7 +795,7 @@ fn pin_probe_package(
     let lease = RunLease::acquire(paths, &guard, record).map_err(unavailable)?;
     drop(lock);
     drop(guard);
-    Ok((package, lease))
+    Ok((package, lease, private))
 }
 
 /// `reviewed` — anchored outside the manifest: the installed bundle's digest

@@ -812,8 +812,8 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), AwareError> {
 
 /// Packages stored before snapshots kept execute bits (#919) hold the right
 /// bytes without them, so a package-relative executable cannot start. Copy
-/// the execute bits of a digest-identical working copy onto the package.
-/// Permissions are not part of the tree digest; no byte changes.
+/// the execute bits of a digest-identical working copy onto `package` — a
+/// private copy of the stored package, never the store itself.
 #[cfg(unix)]
 pub(crate) fn restore_execute_bits(working: &Path, package: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;

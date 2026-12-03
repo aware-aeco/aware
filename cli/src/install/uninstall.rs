@@ -28,6 +28,22 @@ impl UninstallOutcome {
     }
 }
 
+/// Whether `agents/` lists a folder under `id` itself (case-folded), rather
+/// than `id` reaching it only as a filesystem alias.
+fn names_installed_folder(paths: &Paths, id: &str) -> Result<bool, AwareError> {
+    let key = swap::lock_key(id);
+    for entry in std::fs::read_dir(paths.agents_dir())? {
+        if entry?
+            .file_name()
+            .to_str()
+            .is_some_and(|name| swap::lock_key(name) == key)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Remove `agents/<id>/`. The immutable agent store (`agent-store/<id>/`) is
 /// deliberately left alone (#626): its packages are unreachable once the
 /// working copy is gone (a run then refuses with the missing-agent error), and
@@ -71,6 +87,13 @@ pub(crate) fn uninstall_agent(
             )));
         }
         Some(_) => {}
+    }
+    // The swap lock and the generation counter are keyed by the name typed.
+    // A filesystem alias of the installed folder (a Windows 8.3 short name)
+    // reaches the same directory under a different key, so it would check a
+    // counter that never moved. Only the folder's own name (any case) counts.
+    if !names_installed_folder(paths, id)? {
+        return Err(missing());
     }
     let digest = crate::install::integrity::tree_digest(&dir);
     let digest = if let Some(expected) = expect_digest {
@@ -333,5 +356,18 @@ mod tests {
             agent_dir.exists(),
             "a real same-named agent must be preserved"
         );
+    }
+
+    #[test]
+    fn only_the_folders_own_name_identifies_an_installed_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            aware_home: tmp.path().to_owned(),
+        };
+        std::fs::create_dir_all(paths.agents_dir().join("real-agent")).unwrap();
+        assert!(names_installed_folder(&paths, "real-agent").unwrap());
+        assert!(names_installed_folder(&paths, "REAL-AGENT").unwrap());
+        // An alias (an 8.3 short name) is not listed by read_dir.
+        assert!(!names_installed_folder(&paths, "REAL-A~1").unwrap());
     }
 }
