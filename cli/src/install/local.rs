@@ -350,8 +350,24 @@ pub(crate) fn write_synthesized_agent(
     } else {
         (swap::Op::Install, Vec::new())
     };
-    txn.execute(op, Some(&app.app), Some(digest), outgoing)
-        .map(|_| ())
+    match txn.execute(op, Some(&app.app), Some(digest.clone()), outgoing) {
+        Ok(_) => Ok(()),
+        // The swap physically committed but its generation effects could not
+        // be written yet: the new agent IS in place, and recovery finishes the
+        // effects. Reporting a failure here would make the caller remove the
+        // backing app the committed agent points at.
+        Err(error)
+            if crate::envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED")
+                && crate::install::integrity::tree_digest(&agent_dir).ok() == Some(digest) =>
+        {
+            eprintln!(
+                "\u{26a0} agent {} is in place, but its install record is not written yet ({error}); the next aware command finishes it",
+                app.app
+            );
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Remove the synthesized agent at `agents/<id>/` — only while it is still

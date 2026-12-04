@@ -723,6 +723,30 @@ async fn probe_agent_within(
     })
 }
 
+/// Remove private probe copies older than any probe can run (best effort).
+fn sweep_stale_probe_copies(copies: &Path) {
+    const STALE: Duration = Duration::from_secs(60 * 60);
+    let Ok(entries) = std::fs::read_dir(copies) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE);
+        if stale
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("aware-probe-"))
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn pin_probe_package(
     paths: &crate::paths::Paths,
     id: &str,
@@ -770,9 +794,15 @@ fn pin_probe_package(
     }
     // The probe runs in a private copy of the verified package: a program that
     // writes beside itself (a cache, a log) must not alter the immutable store.
+    // Copies live under AWARE_HOME so one abandoned by a timed-out probe (the
+    // blocking worker outlives the deadline, and exit skips its destructor)
+    // is swept by a later pinned probe rather than left in the system temp.
+    let copies = paths.aware_home.join("tmp").join("probe");
+    std::fs::create_dir_all(&copies).map_err(unavailable)?;
+    sweep_stale_probe_copies(&copies);
     let private = tempfile::Builder::new()
         .prefix("aware-probe-")
-        .tempdir()
+        .tempdir_in(&copies)
         .map_err(unavailable)?;
     crate::fs::copy_dir_recursive(&package.root, private.path()).map_err(unavailable)?;
     // A package stored by an older AWARE may lack the execute bits of its

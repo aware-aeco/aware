@@ -1968,6 +1968,9 @@ fn validate_json(path: &std::path::Path) -> Result<(), AwareError> {
     const COMMAND: &str = "agent validate";
     let started = Instant::now();
     let mut issues = Vec::new();
+    // Hash before and after validating: the reported verdict must belong to
+    // the reported digest, so a source that changes in between is refused.
+    let before = crate::install::integrity::tree_digest(path).ok();
     let parsed = crate::manifest::loader::load_agent(&path.join("manifest.yaml"));
     let (agent, version, digest, failure) = match parsed {
         Ok(agent) => {
@@ -1977,6 +1980,16 @@ fn validate_json(path: &std::path::Path) -> Result<(), AwareError> {
                 "severity": issue.severity.to_string(), "code": issue.code, "message": issue.message,
             })));
             let (digest, failure) = match crate::install::integrity::tree_digest(path) {
+                Ok(digest) if before.as_deref() != Some(digest.as_str()) => {
+                    let message = format!(
+                        "[E_AGENT_SOURCE_CHANGED] {} changed while it was validated; validate it again",
+                        path.display()
+                    );
+                    issues.push(serde_json::json!({
+                        "severity": "error", "code": "E_AGENT_SOURCE_CHANGED", "message": message,
+                    }));
+                    (None, Some(AwareError::Conflict(message)))
+                }
                 Ok(digest) => (
                     Some(digest),
                     invalid.then(|| AwareError::Validation("agent failed validation".into())),
@@ -2600,6 +2613,23 @@ fn capture_description(
     use crate::manifest::loader;
     if !loader::is_safe_segment(id) || swap::is_swap_area(id) {
         return Ok(None);
+    }
+    // An invocation overlay agent has no home-copy identity, so describing
+    // it takes no home locks (AWARE_HOME may be read-only).
+    if let Some(found) = discover_agents(&ctx.paths)?.require_one(id)?
+        && loader::is_overlay_root(&found.root)
+    {
+        let manifest = found.root.join("manifest.yaml");
+        let digest = crate::install::integrity::tree_digest(&found.root);
+        let identity = DescriptionIdentity {
+            manifest_sha256: std::fs::read(manifest)
+                .ok()
+                .map(|bytes| crate::runtime::probe::manifest_sha256(&bytes)),
+            tree_digest: None,
+            generation: None,
+        };
+        let source = crate::install::provenance::read(&found.root);
+        return Ok(Some((found, Some((identity, source, digest)))));
     }
     let guard = crate::agent_store::open_for_report(&ctx.paths)?;
     let held = swap::read_lock(&ctx.paths, &guard, &[id])?;
