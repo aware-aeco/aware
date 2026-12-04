@@ -1434,12 +1434,22 @@ fn run_agent_op<T>(
         Err(error) => {
             if matches!(error, AwareError::StoreRepairRestart)
                 || (matches!(error, AwareError::StoreInvalid(_)) && !guard.is_exclusive())
-                || envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED")
                 || ops::pending_store_only(paths, &draft.op_id)?
                 || swap::has_pending_op(paths, &draft.op_id)?
             {
                 return Err(error);
             }
+            // Unsettled work that this operation id does not own (a store
+            // repair interrupted before any swap or store-only intent named
+            // the op): the working copy never changed, so the op itself is a
+            // terminal failure. Recovery of the repair is the store's business.
+            let error = if envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED") {
+                AwareError::Internal(format!(
+                    "[{fallback}] the store repair this operation needed did not finish, and the installed copy was not changed; retry with a new operation id ({error})"
+                ))
+            } else {
+                error
+            };
             if let Some(receipt) = ops::read(paths, &draft.op_id)? {
                 // A live rollback already recorded the same terminal outcome
                 // that a recovery of this swap would have recorded.
@@ -4890,5 +4900,53 @@ mod catalog_check_tests {
             !catalog_content_eq(a, "not json"),
             "unparseable on-disk catalog → stale"
         );
+    }
+}
+
+#[cfg(test)]
+mod agent_op_tests {
+    use super::{OpTrace, ops, run_agent_op, swap};
+    use crate::error::AwareError;
+
+    #[test]
+    fn unsettled_work_the_op_does_not_own_records_a_terminal_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            aware_home: tmp.path().to_owned(),
+        };
+        let guard = crate::agent_store::open(&paths).unwrap();
+        let request = ops::Request {
+            op: swap::Op::Install,
+            target: "folder",
+            expect_agent: None,
+            expect_digest: None,
+            expect_generation: None,
+            expect_previous: None,
+            store_only: false,
+        };
+        let draft = ops::Receipt::new("repair-cut", &request, "agent").unwrap();
+        // A store repair interrupted before any swap or store-only intent
+        // named this op: nothing is pending for the op id.
+        let error = run_agent_op::<()>(
+            &paths,
+            &guard,
+            &mut OpTrace::default(),
+            draft,
+            "E_AGENT_INSTALL_FAILED",
+            |_| Ok(()),
+            |_| {
+                Err(AwareError::Internal(
+                    "[E_AGENT_OP_UNSETTLED] repair journal is pending".into(),
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::envelope::code_in(&error),
+            Some("E_AGENT_INSTALL_FAILED")
+        );
+        let receipt = ops::read(&paths, "repair-cut").unwrap().unwrap();
+        assert_eq!(receipt.outcome, ops::Outcome::Failed);
+        assert_eq!(receipt.code.as_deref(), Some("E_AGENT_INSTALL_FAILED"));
     }
 }

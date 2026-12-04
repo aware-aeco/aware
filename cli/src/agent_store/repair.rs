@@ -256,7 +256,7 @@ pub(crate) fn repair_package(
         "{}-{}-{}",
         target.receipt_key,
         time.timestamp_millis(),
-        &uuid[..8]
+        uuid.chars().take(8).collect::<String>()
     );
     let intent = Intent {
         agent: target.agent.clone(),
