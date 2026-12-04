@@ -30,6 +30,9 @@ impl Fixture {
                 &code,
                 r#"
                 fn main() {
+                    // Drain the request first: exiting before the CLI has
+                    // written stdin is a broken pipe on Linux.
+                    let _ = std::io::read_to_string(std::io::stdin());
                     let executable = std::env::current_exe().unwrap();
                     let version = executable.file_stem().unwrap().to_string_lossy();
                     let home = executable.parent().unwrap().join("home");
