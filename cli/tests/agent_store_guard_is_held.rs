@@ -253,7 +253,7 @@ const WRITERS: &[(&str, &str, &str)] = &[
     ("commands/app.rs", "dispatch", "uninstall_app("),
     // Every migrate verb: before any verb reads an approval.
     ("commands/app_migrate.rs", "dispatch", "_cmd("),
-    ("commands/agent.rs", "dispatch", "uninstall_agent("),
+    ("commands/agent.rs", "uninstall", "uninstall_agent("),
     ("commands/agent.rs", "install", "install_agent_from_path("),
     (
         "commands/agent.rs",

@@ -89,6 +89,7 @@ fn update(paths: &Paths, from: &str, to: &str, extra: &str) -> Result<(), AwareE
         out.push(outgoing(paths, to));
     }
     txn.execute(Op::Update, Some(to), Some(digest), out)
+        .map(|_| ())
 }
 
 /// The lines a two-directory update writes, in order.
@@ -102,6 +103,7 @@ fn two_dir_lines(from: &str, to: &str) -> Vec<String> {
         format!("pending in {to}"),
         format!("done in {to}"),
         COMMIT.into(),
+        EFFECTS_DONE.into(),
     ]
 }
 
@@ -120,6 +122,7 @@ fn a_crash_after_every_journal_line_recovers_to_a_complete_old_or_new_set() {
                 format!("pending in {to}"),
                 format!("done in {to}"),
                 COMMIT.into(),
+                EFFECTS_DONE.into(),
             ]
         } else {
             two_dir_lines(from, to)
@@ -162,9 +165,9 @@ fn a_crash_after_every_journal_line_recovers_to_a_complete_old_or_new_set() {
                     .is_empty(),
                 "{line}: recovered"
             );
-            if line == COMMIT {
-                // A swap that committed is inert even if its final delete never
-                // ran; readers leave it, a writer of its ids or doctor removes it.
+            if line == EFFECTS_DONE {
+                // A decided swap with durable effects is inert. Readers leave
+                // it for a writer of its ids or doctor to retire.
                 assert_eq!(txn_dirs(&paths).len(), 1, "{line}");
                 let guard = crate::agent_store::open(&paths).unwrap();
                 let findings = recover_all(&paths, &guard).unwrap();
@@ -314,7 +317,7 @@ fn an_interrupted_uninstall_is_all_or_nothing() {
         let old = tree_bytes(&paths.agents_dir().join("alpha"));
         let guard = crate::agent_store::open(&paths).unwrap();
         inject_fault(Fault::CrashAfter(line.into()));
-        crate::install::uninstall_agent("alpha", &paths, &guard).unwrap_err();
+        crate::install::uninstall_agent("alpha", &paths, &guard, None, None, None).unwrap_err();
         clear_fault();
         let findings = recover_all(&paths, &guard).unwrap();
         assert!(
@@ -359,7 +362,7 @@ fn agent_discovery_never_lists_the_swap_area() {
     let guard = crate::agent_store::open(&paths).unwrap();
     for name in [SWAP_DIR, ".AWARE-SWAP"] {
         assert!(matches!(
-            crate::install::uninstall_agent(name, &paths, &guard),
+            crate::install::uninstall_agent(name, &paths, &guard, None, None, None),
             Err(AwareError::NotFound(_))
         ));
     }
@@ -854,7 +857,7 @@ fn a_kill_during_the_final_delete_never_resurrects_or_wedges_the_swap() {
         inject_fault(Fault::InterruptFinish);
         let result = if op == "uninstall" {
             let guard = crate::agent_store::open(&paths).unwrap();
-            crate::install::uninstall_agent("alpha", &paths, &guard)
+            crate::install::uninstall_agent("alpha", &paths, &guard, None, None, None).map(|_| ())
         } else {
             update(&paths, "alpha", "alpha", "new")
         };
@@ -941,17 +944,15 @@ fn a_failure_after_a_rename_settles_the_swap_before_returning() {
         write_tree(&paths.agents_dir().join("alpha"), "alpha", "1.0.0", "old");
         let old = tree_bytes(&paths.agents_dir().join("alpha"));
         inject_fault(Fault::FailAfterRename(step.into()));
-        let error = update(&paths, "alpha", "alpha", "new").unwrap_err();
+        let result = update(&paths, "alpha", "alpha", "new");
         clear_fault();
-        assert!(
-            error.to_string().contains("injected failure"),
-            "{step}: {error}"
-        );
         let now = maybe_tree(&paths.agents_dir().join("alpha"))
             .unwrap_or_else(|| panic!("{step}: the agent is missing after the failed swap"));
         if step == "out alpha" {
+            assert!(result.unwrap_err().to_string().contains("injected failure"));
             assert_eq!(now, old, "{step}: rolled back");
         } else {
+            result.unwrap();
             assert!(
                 String::from_utf8_lossy(&now["manifest.yaml"]).contains("2.0.0"),
                 "{step}: the move-in happened, so the swap commits"
@@ -964,6 +965,181 @@ fn a_failure_after_a_rename_settles_the_swap_before_returning() {
             "{step}: settled"
         );
     }
+}
+
+fn update_with_receipt(paths: &Paths) -> Result<(Settled, String), AwareError> {
+    let guard = crate::agent_store::open(paths)?;
+    let _locked = ops::lock(paths, &guard, "swap-test")?;
+    let (staged, digest) = stage(paths, "alpha", "2.0.0", "new");
+    let mut txn = begin(paths, &guard, &["alpha"], Some(staged))?;
+    let request = ops::Request {
+        op: Op::Update,
+        target: "alpha",
+        expect_agent: None,
+        expect_digest: None,
+        expect_generation: None,
+        expect_previous: None,
+        store_only: false,
+    };
+    let mut receipt = ops::Receipt::new("swap-test", &request, "alpha")?;
+    receipt.digest = Some(digest.clone());
+    txn.set_receipt(Some(receipt));
+    txn.execute(
+        Op::Update,
+        Some("alpha"),
+        Some(digest.clone()),
+        vec![outgoing(paths, "alpha")],
+    )
+    .map(|settled| (settled, digest))
+}
+
+#[test]
+fn receipt_crash_windows_follow_the_physical_commit_point() {
+    for (step, committed) in [
+        ("intent", false),
+        ("pending in alpha", false),
+        ("done in alpha", true),
+        ("commit", true),
+        ("effects-done", true),
+    ] {
+        let (_tmp, paths) = home();
+        write_tree(&paths.agents_dir().join("alpha"), "alpha", "1.0.0", "old");
+        ops::advance(&paths, "alpha", 8).unwrap();
+        let old = tree_bytes(&paths.agents_dir().join("alpha"));
+        inject_fault(Fault::CrashAfter(step.into()));
+        assert!(
+            update_with_receipt(&paths)
+                .unwrap_err()
+                .to_string()
+                .contains(CRASHED),
+            "{step}"
+        );
+        clear_fault();
+        let guard = crate::agent_store::open(&paths).unwrap();
+        let _locked = ops::lock(&paths, &guard, "swap-test").unwrap();
+        for _ in 0..2 {
+            recover_op(&paths, &guard, "swap-test").unwrap();
+            let receipt = ops::read(&paths, "swap-test").unwrap().unwrap();
+            assert_eq!(receipt.generation, if committed { 9 } else { 8 }, "{step}");
+            assert_eq!(
+                ops::generation(&paths, "alpha").unwrap(),
+                receipt.generation,
+                "{step}"
+            );
+            let current = paths.agents_dir().join("alpha");
+            if committed {
+                assert_eq!(receipt.outcome, ops::Outcome::Committed, "{step}");
+                assert_eq!(
+                    receipt.digest.as_deref(),
+                    Some(
+                        crate::install::integrity::tree_digest(&current)
+                            .unwrap()
+                            .as_str()
+                    ),
+                    "{step}"
+                );
+            } else {
+                assert_eq!(receipt.outcome, ops::Outcome::Failed, "{step}");
+                assert_eq!(
+                    receipt.code.as_deref(),
+                    Some("E_AGENT_SWAP_ROLLED_BACK"),
+                    "{step}"
+                );
+                assert_eq!(tree_bytes(&current), old, "{step}");
+            }
+        }
+        assert!(pending_ids(&paths).unwrap().is_empty(), "{step}");
+    }
+}
+
+#[test]
+fn a_crash_between_the_generation_and_receipt_writes_replays_the_same_target() {
+    let (_tmp, paths) = home();
+    write_tree(&paths.agents_dir().join("alpha"), "alpha", "1.0.0", "old");
+    inject_fault(Fault::CrashInEffects);
+    let error = update_with_receipt(&paths).unwrap_err();
+    clear_fault();
+    assert_eq!(
+        crate::envelope::code_in(&error),
+        Some("E_AGENT_OP_UNSETTLED")
+    );
+    assert_eq!(ops::generation(&paths, "alpha").unwrap(), 1);
+    assert!(ops::read(&paths, "swap-test").unwrap().is_none());
+    assert!(!pending_ids(&paths).unwrap().is_empty());
+    let guard = crate::agent_store::open(&paths).unwrap();
+    drop(read_lock(&paths, &guard, &["alpha"]).unwrap());
+    let receipt = ops::read(&paths, "swap-test").unwrap().unwrap();
+    assert_eq!(receipt.outcome, ops::Outcome::Committed);
+    assert_eq!(receipt.generation, 1);
+    assert_eq!(ops::generation(&paths, "alpha").unwrap(), 1);
+    assert!(txn_dirs(&paths).is_empty());
+}
+
+#[test]
+fn failed_step_after_move_in_returns_success_with_committed_receipt() {
+    let (_tmp, paths) = home();
+    write_tree(&paths.agents_dir().join("alpha"), "alpha", "1.0.0", "old");
+    inject_fault(Fault::FailAfterRename("in alpha".into()));
+    let (settled, digest) = update_with_receipt(&paths).unwrap();
+    clear_fault();
+    let receipt = ops::read(&paths, "swap-test").unwrap().unwrap();
+    assert_eq!(receipt.outcome, ops::Outcome::Committed);
+    assert_eq!(receipt.digest, Some(digest));
+    assert_eq!(receipt.generation, settled.generation("alpha").unwrap());
+    assert!(txn_dirs(&paths).is_empty());
+}
+
+#[test]
+fn receipt_write_failure_leaves_the_decided_intent_for_doctor() {
+    use sha2::{Digest, Sha256};
+
+    let (_tmp, paths) = home();
+    write_tree(&paths.agents_dir().join("alpha"), "alpha", "1.0.0", "old");
+    let key = format!("{:x}", Sha256::digest("swap-test"));
+    let blocked = paths
+        .aware_home
+        .join("agent-ops")
+        .join(format!("{key}.json"));
+    std::fs::create_dir_all(&blocked).unwrap();
+    let error = update_with_receipt(&paths).unwrap_err();
+    assert_eq!(
+        crate::envelope::code_in(&error),
+        Some("E_AGENT_OP_UNSETTLED")
+    );
+    assert_eq!(ops::generation(&paths, "alpha").unwrap(), 1);
+    let pending = transactions(&paths).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].has(COMMIT));
+    assert!(!pending[0].settled());
+
+    std::fs::remove_dir(blocked).unwrap();
+    let guard = crate::agent_store::open(&paths).unwrap();
+    assert_eq!(recover_all(&paths, &guard).unwrap()[0].outcome, "recovered");
+    let receipt = ops::read(&paths, "swap-test").unwrap().unwrap();
+    assert_eq!(receipt.outcome, ops::Outcome::Committed);
+    assert_eq!(receipt.generation, 1);
+    assert_eq!(ops::generation(&paths, "alpha").unwrap(), 1);
+    assert!(txn_dirs(&paths).is_empty());
+}
+
+#[test]
+fn legacy_intent_recovers_without_advancing_a_generation() {
+    let (_tmp, paths) = home();
+    write_tree(&paths.agents_dir().join("alpha"), "alpha", "1.0.0", "old");
+    ops::advance(&paths, "alpha", 4).unwrap();
+    inject_fault(Fault::CrashAfter("done in alpha".into()));
+    assert!(update(&paths, "alpha", "alpha", "new").is_err());
+    clear_fault();
+
+    let intent = txn_dirs(&paths).pop().unwrap().join(INTENT_FILE);
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&intent).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("effects");
+    std::fs::write(&intent, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let guard = crate::agent_store::open(&paths).unwrap();
+    assert_eq!(recover_all(&paths, &guard).unwrap()[0].outcome, "recovered");
+    assert_eq!(ops::generation(&paths, "alpha").unwrap(), 4);
+    assert!(txn_dirs(&paths).is_empty());
 }
 
 /// Review #627-a (minor): `aware doctor` that meets a swap still being run by

@@ -320,7 +320,11 @@ pub fn remove_root(paths: &Paths, guard: &RefGuard, dir: &Path) -> Result<bool, 
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Reference {
     /// The working copy `agents/<id>` has exactly these bytes.
-    Current { path: String },
+    Current {
+        path: String,
+        #[serde(rename = "installGeneration")]
+        install_generation: u64,
+    },
     /// The working copy could not be hashed: every package of the agent is kept.
     #[serde(rename_all = "kebab-case")]
     CurrentUnhashable { path: String, problem: String },
@@ -1296,14 +1300,22 @@ fn current_copies(c: &mut Collector, paths: &Paths, guard: &RefGuard, remembered
                     crate::install::integrity::tree_digest_cached(paths, &path)
                 } else {
                     crate::install::integrity::tree_digest(&path)
-                }
-                .map(Some);
+                }?;
+                let generation = crate::install::ops::generation(paths, &id)?;
                 drop(held);
-                digest
+                Ok(Some((digest, generation)))
             });
         match digest {
             Ok(None) => {}
-            Ok(Some(digest)) => c.keep(&id, &digest, Reference::Current { path: shown }, None),
+            Ok(Some((digest, generation))) => c.keep(
+                &id,
+                &digest,
+                Reference::Current {
+                    path: shown,
+                    install_generation: generation,
+                },
+                None,
+            ),
             Err(error) => c.found.push(Found {
                 scope: Scope::Agent(id),
                 reference: Reference::CurrentUnhashable {

@@ -68,7 +68,13 @@ fn the_report_describes_the_agents_that_were_discovered() {
     // An empty `<main>` is the failure mode that still exits 0 and still looks
     // like a valid document, so assert the substrate actually reached the page.
     let home = common::aware_home();
-    let installed = std::fs::read_dir(home.join("agents")).unwrap().count();
+    // Describe and other recovery-aware readers can create the swap lock
+    // directory in the shared fixture. Only entries with manifests are agents.
+    let installed = std::fs::read_dir(home.join("agents"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|root| root.join("manifest.yaml").is_file())
+        .count();
     assert!(installed > 0, "fixture has no agents; test proves nothing");
 
     let tmp = tempfile::tempdir().unwrap();

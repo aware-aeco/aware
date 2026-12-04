@@ -102,6 +102,22 @@ pub fn assess_against_index(
     manifest_version: &str,
     trusted_index: Option<&crate::registry::Index>,
 ) -> BundleProvenance {
+    assess_captured(
+        read(agent_dir),
+        manifest_agent,
+        manifest_version,
+        trusted_index,
+        || super::integrity::tree_digest(agent_dir),
+    )
+}
+
+pub(crate) fn assess_captured(
+    source: Option<InstallSource>,
+    manifest_agent: &str,
+    manifest_version: &str,
+    trusted_index: Option<&crate::registry::Index>,
+    digest: impl FnOnce() -> Result<String, crate::error::AwareError>,
+) -> BundleProvenance {
     let mut result = BundleProvenance {
         verified: false,
         reason: "missing or legacy installation receipt".into(),
@@ -122,9 +138,9 @@ pub fn assess_against_index(
         entry_digest,
         installed_digest,
         official_source,
-    }) = read(agent_dir)
+    }) = source
     else {
-        result.reason = if matches!(read(agent_dir), Some(InstallSource::Local { .. })) {
+        result.reason = if matches!(source, Some(InstallSource::Local { .. })) {
             "locally installed bundle".into()
         } else {
             result.reason
@@ -197,7 +213,7 @@ pub fn assess_against_index(
         result.reason = "receipt digest does not match the fresh official registry release".into();
         return result;
     }
-    match super::integrity::tree_digest(agent_dir) {
+    match digest() {
         Ok(actual) if actual == expected && actual == recorded => {
             result.verified = true;
             result.reason = "official registry bundle digest matches installed content".into();
@@ -235,13 +251,17 @@ pub fn receipt_digest_pin(
 }
 
 pub fn claims_official(agent_dir: &Path) -> bool {
-    matches!(read(agent_dir), Some(InstallSource::Registry {
+    source_claims_official(read(agent_dir).as_ref())
+}
+
+pub(crate) fn source_claims_official(source: Option<&InstallSource>) -> bool {
+    matches!(source, Some(InstallSource::Registry {
         official_source: true, key, version,
         manifest_agent: Some(_), manifest_version: Some(_),
         entry_digest: Some(entry), installed_digest: Some(installed),
     }) if !key.is_empty() && !version.is_empty()
-        && crate::registry::index::is_bundle_digest(&entry)
-        && crate::registry::index::is_bundle_digest(&installed))
+        && crate::registry::index::is_bundle_digest(entry)
+        && crate::registry::index::is_bundle_digest(installed))
 }
 
 /// Where this agent came from, or `None` when nothing says.

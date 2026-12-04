@@ -11,6 +11,9 @@ use crate::manifest::loader::{load_agent, load_app};
 use crate::paths::Paths;
 use crate::validate::{error_summary, validate_agent_on_disk, validate_app};
 
+use super::ops;
+use super::provenance::{self, InstallSource};
+
 // `copy_dir_recursive` used to live in this module. It moved to `crate::fs`
 // when three modules turned out to be running near-identical walks (one with a
 // subtle missing `create_dir_all(dst)`). Re-exported here so `install::rename`
@@ -18,20 +21,56 @@ use crate::validate::{error_summary, validate_agent_on_disk, validate_app};
 // `super::local::copy_dir_recursive` — don't have to update their imports.
 pub(crate) use crate::fs::copy_dir_recursive;
 
-/// Install an agent folder. `src` must contain `manifest.yaml`.
-/// Destination is `<paths.agents_dir>/<agent-id>/`. Existing agents are
-/// rejected (use `aware agent update` to refresh).
-///
-/// `source` is recorded beside the agent (#370). This function is the funnel for BOTH install
-/// routes — the registry path stages into a scratch dir and hands it here — so it cannot tell
-/// from `src` alone whether it is looking at a user's folder or a downloaded payload. Only the
-/// caller knows, so only the caller can say.
-pub fn install_agent_from_path(
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InstallExpect<'a> {
+    pub agent: Option<&'a str>,
+    pub digest: Option<&'a str>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InstallOutcome {
+    pub agent: String,
+    pub version: String,
+    pub digest: String,
+    pub generation: u64,
+    pub receipt_key: String,
+    pub effective_source: Option<InstallSource>,
+    pub op_id: Option<String>,
+    pub replayed: bool,
+}
+
+impl InstallOutcome {
+    pub fn replay(receipt: &ops::Receipt) -> Result<Self, AwareError> {
+        let missing = || {
+            AwareError::Internal(format!(
+                "[E_AGENT_OP_STATE_UNREADABLE] install receipt {} is missing its package identity",
+                receipt.op_id
+            ))
+        };
+        Ok(Self {
+            agent: receipt.agent.clone(),
+            version: receipt.version.clone().ok_or_else(missing)?,
+            digest: receipt.digest.clone().ok_or_else(missing)?,
+            generation: receipt.generation,
+            receipt_key: receipt.receipt_key.clone().ok_or_else(missing)?,
+            effective_source: receipt.effective_source.clone(),
+            op_id: Some(receipt.op_id.clone()),
+            replayed: true,
+        })
+    }
+}
+
+/// Install an agent folder. The validated staged manifest chooses its
+/// destination under `agents/`, and an existing working copy is refused.
+pub(crate) fn install_agent_from_path(
     src: &Path,
     paths: &Paths,
     source: &crate::install::provenance::InstallSource,
     guard: &RefGuard,
-) -> Result<String, AwareError> {
+    expect: InstallExpect<'_>,
+    mut receipt: Option<&mut ops::Receipt>,
+) -> Result<InstallOutcome, AwareError> {
     let manifest_path = src.join("manifest.yaml");
     if !manifest_path.is_file() {
         return Err(AwareError::Validation(format!(
@@ -39,18 +78,23 @@ pub fn install_agent_from_path(
             src.display()
         )));
     }
-    let agent = load_agent(&manifest_path)?;
-    let issues = validate_agent_on_disk(&agent, src);
-    if let Some(summary) = error_summary(&issues) {
-        return Err(AwareError::Validation(summary));
-    }
-
-    let dst = paths.agents_dir().join(&agent.agent);
-    if dst.exists() {
-        return Err(AwareError::Conflict(format!(
-            "agent {} already installed; use `aware agent update {}` to refresh",
-            agent.agent, agent.agent
-        )));
+    if expect.agent.is_some() || expect.digest.is_some() || receipt.is_some() {
+        // The exact-byte path and validate --json accept the same tree types.
+        // The copied tree is still authoritative if the source changes.
+        super::integrity::tree_digest(src)?;
+    } else {
+        // Keep the legacy preflight for an ordinary install. The staged
+        // manifest still gets the final say after the copy.
+        let agent = load_agent(&manifest_path)?;
+        let issues = validate_agent_on_disk(&agent, src);
+        if let Some(summary) = error_summary(&issues) {
+            return Err(AwareError::Validation(summary));
+        }
+        if paths.agents_dir().join(&agent.agent).exists()
+            && !swap::has_pending(paths, &agent.agent)?
+        {
+            return Err(already_installed(&agent.agent));
+        }
     }
     // Staged, then promoted by one journaled swap (#626, #627): the staged tree
     // — receipt included — is snapshotted into the immutable store BEFORE
@@ -60,6 +104,7 @@ pub fn install_agent_from_path(
     // removed on any failure.
     let staged = swap::Staged::new(paths)?;
     let staging = staged.incoming();
+    swap::pause_before_local_copy()?;
     copy_dir_recursive(src, &staging)?;
     // AFTER the copy: if `src` is itself an installed agent directory it carries a marker
     // of its own, and that one describes where IT came from, not where this copy did. A
@@ -69,26 +114,96 @@ pub fn install_agent_from_path(
     // `source: registry` marker would survive and say the opposite of the truth about a
     // LOCAL install — a silent failure in the destructive direction. Absent degrades to
     // "unknown", which the guard judges conservatively; wrong does not.
-    let _ = std::fs::remove_file(staging.join(crate::install::provenance::FILE));
-    let _ = std::fs::remove_file(staging.join(crate::agent_store::PACKAGE_FILE));
-    crate::install::provenance::write(&staging, source);
+    for name in [provenance::FILE, crate::agent_store::PACKAGE_FILE] {
+        match std::fs::remove_file(staging.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    provenance::write(&staging, source);
+    let agent = load_agent(&staging.join("manifest.yaml"))?;
+    if let Some(receipt) = receipt.as_deref_mut() {
+        receipt.agent.clone_from(&agent.agent);
+    }
+    let issues = validate_agent_on_disk(&agent, &staging);
+    if let Some(summary) = error_summary(&issues) {
+        return Err(AwareError::Validation(summary));
+    }
+    crate::fs::sync_tree(&staging)?;
+    let staged_digest = super::integrity::tree_digest(&staging)?;
+    let staged_key = crate::agent_store::receipt_key(&staging)?;
     let package = crate::agent_store::snapshot(paths, &staging, guard)?;
-    let txn = swap::begin(paths, guard, &[agent.agent.as_str()], Some(staged))?;
-    // Re-checked under the lock: a concurrent install of the same id may have
-    // finished while this one staged.
-    if crate::agent_store::probe(&dst)?.is_some() {
+    let mut txn = swap::begin(paths, guard, &[agent.agent.as_str()], Some(staged))?;
+    if let Some(receipt) = receipt.as_deref_mut() {
+        receipt.generation = ops::generation(paths, &agent.agent)?;
+    }
+    let digest = super::integrity::tree_digest(&staging)?;
+    let key = crate::agent_store::receipt_key(&staging)?;
+    let staged_agent = load_agent(&staging.join("manifest.yaml"))?;
+    if package.agent != agent.agent
+        || staged_agent.agent != agent.agent
+        || digest != staged_digest
+        || key != staged_key
+        || package.digest != digest
+        || package.receipt_key != key
+    {
+        return Err(AwareError::Conflict(
+            "[E_AGENT_DIGEST_MISMATCH] staged agent identity changed while preparing the install"
+                .into(),
+        ));
+    }
+    if let Some(expected) = expect.agent
+        && expected != agent.agent
+    {
         return Err(AwareError::Conflict(format!(
-            "agent {} already installed; use `aware agent update {}` to refresh",
-            agent.agent, agent.agent
+            "[E_AGENT_ID_MISMATCH] expected agent {expected}, staged agent is {}",
+            agent.agent
         )));
     }
-    txn.execute(
+    if let Some(expected) = expect.digest
+        && expected != digest
+    {
+        return Err(AwareError::Conflict(format!(
+            "[E_AGENT_DIGEST_MISMATCH] expected {expected}, staged tree hashes to {digest}"
+        )));
+    }
+    // Re-checked under the lock: a concurrent install of the same id may have
+    // finished while this one staged.
+    if crate::agent_store::probe(&paths.agents_dir().join(&agent.agent))?.is_some() {
+        return Err(already_installed(&agent.agent));
+    }
+    let effective_source = provenance::read(&package.root);
+    if let Some(receipt) = receipt.as_deref_mut() {
+        receipt.version = Some(package.version.clone());
+        receipt.digest = Some(digest.clone());
+        receipt.receipt_key = Some(key.clone());
+        receipt.effective_source = effective_source.clone();
+    }
+    let op_id = receipt.as_ref().map(|r| r.op_id.clone());
+    txn.set_receipt(receipt.cloned());
+    let settled = txn.execute(
         swap::Op::Install,
         Some(&agent.agent),
-        Some(package.digest),
+        Some(digest.clone()),
         Vec::new(),
     )?;
-    Ok(agent.agent)
+    Ok(InstallOutcome {
+        generation: settled.generation(&agent.agent)?,
+        agent: agent.agent,
+        version: package.version,
+        digest,
+        receipt_key: key,
+        effective_source,
+        op_id,
+        replayed: false,
+    })
+}
+
+fn already_installed(id: &str) -> AwareError {
+    AwareError::Conflict(format!(
+        "[E_AGENT_ALREADY_INSTALLED] agent {id} already installed; use `aware agent update {id}` to refresh"
+    ))
 }
 
 /// Install an app folder. `src` must contain exactly one `.flo` or `.app` file
@@ -235,7 +350,24 @@ pub(crate) fn write_synthesized_agent(
     } else {
         (swap::Op::Install, Vec::new())
     };
-    txn.execute(op, Some(&app.app), Some(digest), outgoing)
+    match txn.execute(op, Some(&app.app), Some(digest.clone()), outgoing) {
+        Ok(_) => Ok(()),
+        // The swap physically committed but its generation effects could not
+        // be written yet: the new agent IS in place, and recovery finishes the
+        // effects. Reporting a failure here would make the caller remove the
+        // backing app the committed agent points at.
+        Err(error)
+            if crate::envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED")
+                && crate::install::integrity::tree_digest(&agent_dir).ok() == Some(digest) =>
+        {
+            eprintln!(
+                "\u{26a0} agent {} is in place, but its install record is not written yet ({error}); the next aware command finishes it",
+                app.app
+            );
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Remove the synthesized agent at `agents/<id>/` — only while it is still
@@ -343,9 +475,11 @@ mod tests {
                 path: "fixture".into(),
             },
             &crate::agent_store::open(&paths).unwrap(),
+            InstallExpect::default(),
+            None,
         )
         .unwrap();
-        assert_eq!(installed, "tekla");
+        assert_eq!(installed.agent, "tekla");
         assert!(tmp.path().join("agents/tekla/manifest.yaml").is_file());
         assert!(
             tmp.path()
@@ -368,6 +502,8 @@ mod tests {
                 path: "fixture".into(),
             },
             &crate::agent_store::open(&paths).unwrap(),
+            InstallExpect::default(),
+            None,
         )
         .unwrap();
         let err = install_agent_from_path(
@@ -377,6 +513,8 @@ mod tests {
                 path: "fixture".into(),
             },
             &crate::agent_store::open(&paths).unwrap(),
+            InstallExpect::default(),
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, AwareError::Conflict(_)));
@@ -405,6 +543,8 @@ mod tests {
                 path: "fixture".into(),
             },
             &crate::agent_store::open(&paths).unwrap(),
+            InstallExpect::default(),
+            None,
         )
         .unwrap_err();
         assert!(err.to_string().contains("E_AGENT_RUNTIME_TOO_OLD"), "{err}");
@@ -723,6 +863,8 @@ requires: []
             &paths,
             &source,
             &crate::agent_store::open(&paths).unwrap(),
+            InstallExpect::default(),
+            None,
         );
         crate::agent_store::clear_fault();
         assert!(refused.is_err());
@@ -740,6 +882,8 @@ requires: []
             &paths,
             &source,
             &crate::agent_store::open(&paths).unwrap(),
+            InstallExpect::default(),
+            None,
         )
         .unwrap();
         let installed = paths.agents_dir().join("loc");

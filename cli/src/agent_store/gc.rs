@@ -361,7 +361,7 @@ fn describe(reference: &Reference) -> String {
         }
     };
     match reference {
-        Reference::Current { path } => format!("it is the installed copy ({path})"),
+        Reference::Current { path, .. } => format!("it is the installed copy ({path})"),
         Reference::CurrentUnhashable { path, .. } => {
             format!("the installed copy at {path} cannot be read, so every stored version is kept")
         }

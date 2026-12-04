@@ -121,7 +121,10 @@ fn options(alias: Option<&str>, allow_origin: Option<&str>) -> ProbeOptions {
         allow_origin: allow_origin.map(str::to_string),
         expect_generation: None,
         expect_manifest: None,
-        timeout: Duration::from_secs(10),
+        expect_digest: None,
+        // Most cases check response semantics using a loopback fixture. The
+        // deadline test supplies its own short, explicit budget.
+        timeout: Duration::from_secs(30),
     }
 }
 
@@ -661,7 +664,7 @@ fn pid_alive(pid: u32) -> bool {
 async fn run_script(script: String, timeout: Duration) -> Result<BoundedOutput, BoundedFailure> {
     let (program, args) = shell(script);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_bounded(&program, &refs, b"{}".to_vec(), timeout, OUTPUT_CAP).await
+    run_bounded(&program, &refs, b"{}".to_vec(), timeout, OUTPUT_CAP, None).await
 }
 
 #[tokio::test]

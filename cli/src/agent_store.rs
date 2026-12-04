@@ -792,7 +792,51 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), AwareError> {
             .create_new(true)
             .open(&to)?;
         std::io::copy(&mut source, &mut destination)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A package can carry an executable addressed relative to its
+            // root. Keep its execute bits without copying read-only modes or
+            // privileged bits into the store.
+            let executable = source.metadata()?.permissions().mode() & 0o111;
+            if executable != 0 {
+                let mut permissions = destination.metadata()?.permissions();
+                permissions.set_mode(permissions.mode() | executable);
+                destination.set_permissions(permissions)?;
+            }
+        }
         destination.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Packages stored before snapshots kept execute bits (#919) hold the right
+/// bytes without them, so a package-relative executable cannot start. Copy
+/// the execute bits of a digest-identical working copy onto `package` — a
+/// private copy of the stored package, never the store itself.
+#[cfg(unix)]
+pub(crate) fn restore_execute_bits(working: &Path, package: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(working)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let to = package.join(entry.file_name());
+        if kind.is_dir() {
+            restore_execute_bits(&entry.path(), &to)?;
+        } else if kind.is_file() {
+            let executable = entry.metadata()?.permissions().mode() & 0o111;
+            if executable == 0 {
+                continue;
+            }
+            let Ok(metadata) = std::fs::symlink_metadata(&to) else {
+                continue;
+            };
+            let mut permissions = metadata.permissions();
+            if metadata.is_file() && permissions.mode() & executable != executable {
+                permissions.set_mode(permissions.mode() | executable);
+                std::fs::set_permissions(&to, permissions)?;
+            }
+        }
     }
     Ok(())
 }

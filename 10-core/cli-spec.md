@@ -18,6 +18,8 @@ aware
 │   ├── skill <agent> <skill-name>      print a skill's content
 │   ├── install <agent>[@version]       fetch from registry or local path
 │   ├── uninstall <agent>
+│   ├── op <opId>                       recover and read an operation receipt
+│   ├── probe <agent>                   run the agent's declared connection probe
 │   ├── update <agent>                  re-pull latest matching version
 │   ├── validate <path>                 schema + structure checks
 │   └── publish <path>                  open a PR to the GitHub registry
@@ -302,6 +304,7 @@ An official bundle is `verified` only when its fresh registry binding, installat
 ├── agent-store-v2/<id>/<hex>/<key>/    # immutable stored versions (#626/#627); the only store GC touches
 ├── agent-store/                        # the store of AWARE 0.149-0.151; read once, never written (#627-b)
 ├── agent-store-control/                # store.flock, leases/<run-id>.lease, refs/<id>/<hex>.last-needed, legacy-import.json, roots.yaml
+├── agent-ops/                          # <hash>.json receipts, .locks/, .generations/
 ├── apps/
 │   └── <app-id>/                       # installed app
 │       ├── <app-id>.<ext>              # app source; <ext> is .app (recommended), .flo, etc.
@@ -389,6 +392,26 @@ An agent may return a bounded structured failure with `code`, `phase`, `retryabl
 | 8 | Conflict (already installed, name collision) |
 | 64+ | Reserved for future use |
 
+### Agent working-copy and operation error codes (#919)
+
+| Code | Exit | Meaning |
+|---|---|---|
+| `E_AGENT_INVALID` | 1 or 3 | Validation failed. The details contain the issues and the tree digest, when available. |
+| `E_AGENT_TREE_UNREADABLE` | — | Validation issue when the tree cannot be hashed. |
+| `E_AGENT_EXPECT_LOCAL_ONLY` | 3 | Install expectations and operation IDs require a local folder install. |
+| `E_AGENT_OP_ID_INVALID` | 3 | The operation ID is outside the permitted length or alphabet. |
+| `E_AGENT_OP_CONFLICT` | 8 | The operation ID already identifies a different request. |
+| `E_AGENT_OP_NOT_FOUND` | 7 | There is no receipt for the operation after recovery. |
+| `E_AGENT_OP_UNSETTLED` | 1 | The swap reached a decision and its durable effects still need recovery. Query the operation ID to reconcile the outcome. |
+| `E_AGENT_OP_STATE_UNREADABLE` | 1 | The receipt or generation counter could not be read or was invalid, or the counter is exhausted. |
+| `E_AGENT_ID_MISMATCH` | 8 | The staged manifest declares a different agent. |
+| `E_AGENT_DIGEST_MISMATCH` | 8 | The staged tree or the working copy differs from the expected bytes. |
+| `E_AGENT_GENERATION_MISMATCH` | 8 | The working copy is at a different install generation. |
+| `E_AGENT_ALREADY_INSTALLED` | 8 | A working copy already exists. |
+| `E_AGENT_NOT_INSTALLED` | 7 | There is no working copy to remove or probe. |
+| `E_AGENT_SWAP_ROLLED_BACK` | 1 | The receipt records a failed swap that was rolled back. Replaying the request returns this code. |
+| `E_AGENT_INSTALL_FAILED`, `E_AGENT_UNINSTALL_FAILED`, `E_AGENT_OP_FAILED` | underlying status | The command failed without a more specific machine code. |
+
 ## Command details
 
 ### `aware agent list`
@@ -434,6 +457,102 @@ cannot be read or parsed is set aside, never allowed to fail the walk of `agents
   --json`, `search --agent <id> --json` and `app explain --json` return it as an `ok: false`
   envelope carrying that code. `app run` was already per-agent and is unchanged.
 
+### `aware agent validate <folder>`
+
+Checks the manifest and on-disk agent structure. With `--json`, success returns
+`data { agent, version, treeDigest, valid: true, issues: [{ severity, code, message }] }`.
+Warnings may appear on success. A failure returns `E_AGENT_INVALID` with that
+same shape in `error.details`, `valid: false`, and the ordinary nonzero exit
+status. An unreadable manifest or tree yields `treeDigest: null`.
+
+The tree digest hashes file paths and bytes, excluding the installation and
+store metadata files `.aware-install.yaml` and `.aware-package.yaml` at the
+root. The digest is written as `sha256:<64 lowercase hex characters>`.
+The hash walk refuses symlinks and reparse points. Local installs using an
+expectation or operation ID apply the same check to the source before copying,
+so a host can take the digest from validation and pin the install to it.
+
+### `aware agent install <folder>` (#919)
+
+```
+aware agent install <folder> [--expect-agent <id>] [--expect-digest sha256:<hex>]
+                            [--op-id <opId>] [--json]
+```
+
+AWARE copies the folder to a private staging directory and validates the
+staged manifest. That manifest picks the destination and its swap lock. Under
+the lock, AWARE checks the staged ID, tree digest and provenance key against
+the verified store package, then compares any supplied expectations. A
+mismatch leaves the working copy untouched. A snapshot of the refused staged
+bytes may remain in the store until GC collects it.
+
+For a local install without `--op-id`, the success envelope has
+`data { agent, version, digest, generation, receiptKey, effectiveSource, opId: null, replayed }`.
+With `--op-id`, `data` is the operation's `aware.agent-op/v1` receipt plus
+`replayed` (see `aware agent op`), which carries the same fields.
+`effectiveSource` is the provenance object read from the verified package,
+or `null` if no provenance was recorded. Expectations and operation IDs are
+available for local folders. Applying them to a registry spec, bundle or
+`--store-only` returns `E_AGENT_EXPECT_LOCAL_ONLY` before fetching.
+
+### `aware agent uninstall <agent>` (#919)
+
+```
+aware agent uninstall <agent> [--expect-digest sha256:<hex>] [--expect-generation <u64>]
+                              [--op-id <opId>] [--json]
+```
+
+Removes the physical working copy. AWARE compares the supplied digest and
+generation under the swap lock before moving the copy aside. A mismatch
+leaves the copy installed. Successful JSON output has
+`data { agent, previousDigest, generation, opId: null, replayed }`; with
+`--op-id`, `data` is the operation's receipt plus `replayed`. Without a
+digest expectation, an unhashable outgoing copy can be removed and its
+`previousDigest` is `null`. Active runs keep using their leased packages.
+
+A home install generation starts at zero and advances for every committed
+working-copy swap, including updates, uninstalls, synthesized-agent swaps and
+new-format swaps recovered after a crash. It survives removal. Reinstalling
+identical bytes therefore yields a new generation. Case variants share the
+case-folded counter even on a case-sensitive filesystem, so swapping a second
+case variant can make an older generation check refuse.
+
+### `aware agent op <opId> [--json]` (#919)
+
+Recovers any unfinished swap for this operation and answers exactly as a
+retry of the original command would. A committed receipt is the success
+`data`, plus `replayed: true`. A refused or failed receipt is the recorded
+error: same `code` and exit status, with the receipt (plus `replayed`) as
+`error.details`. An op-id `install` / `uninstall` returns the same object as
+`data` on success and as `error.details` on a recorded refusal, so one parser
+reads all three. An operation still being settled returns
+`E_AGENT_OP_UNSETTLED`; ask again with the same ID. An unknown ID returns
+`E_AGENT_OP_NOT_FOUND`.
+
+IDs are case-sensitive and use `[A-Za-z0-9._-]{1,128}`. AWARE hashes the
+exact spelling for the receipt filename in `AWARE_HOME/agent-ops/` and saves
+the original `opId` in the receipt. The `aware.agent-op/v1` JSON receipt
+includes `opId`, `op`, `agent`, `outcome` (`committed`, `refused`, or
+`failed`), `digest`, `generation`, `args` (the request fingerprint) and
+`at`. It includes `previousDigest`, `version`, `receiptKey` and
+`effectiveSource` when available, and `code`, `message` and `exitCode` for
+a recorded error.
+
+A retry with the same ID and arguments returns the original outcome and exit
+status. A replay sets `replayed: true`.
+Replays work even if the local source folder has since disappeared. Use a
+new ID for a fresh attempt. Reusing an ID with different arguments results in
+`E_AGENT_OP_CONFLICT`. Read `describe` or `refs` for current state.
+
+The physical swap decides the outcome. Moving the staged tree into place, or
+moving the last outgoing tree aside on uninstall, commits the operation.
+Recovery can therefore commit forward even if the process died before
+writing its `commit` journal line. The swap journal remains until the
+generation and receipt are durable and its `effects-done` marker has been
+written. Rolling back leaves the generation unchanged and records
+`E_AGENT_SWAP_ROLLED_BACK` when the intent carried an operation ID. A crash
+before the intent was recorded may leave no receipt.
+
 ### `aware agent install <agent>@<version> --store-only` (#645)
 
 Puts exactly that registry release into the agent store **without making it the installed copy**, so `agents/<agent>/` — and so what every later `aware app compile` resolves — is left exactly as it is. It is how an approved app whose pinned version is no longer stored (`aware app check` → `pin-not-installed`, for example after `aware agent gc` removed it) gets its bytes back: when the fetched release has the pinned digest, `app check` says `stored` again and the run uses it. Success means the release is stored, not that a given approval is satisfied: a registry that serves other bytes under the same version (only the official registry binds a version to a `bundle-digest`) leaves the pin `pin-not-installed`, so a front door compares the reported `digest` with the pin. The release is fetched and verified by the same code as `agent install` (release binding, full validation, the official registry's `bundle-digest`, the install receipt), staged in a private temp directory, and published by the store's snapshot; no swap lock or swap transaction is taken and nothing under `agents/` is read or written. After the index is read (as for install), the store reference lock is held shared from the tarball fetch through the snapshot and the stamp, so GC cannot interleave. The package's last-needed stamp is set to now, so even a package no lock AWARE can find pins is kept for the recovery window (register the folder of such a lock with `aware agent refs roots add` to keep it for as long as the lock pins it). If that stamp cannot be written, a package this command just published still has a fresh window (its `snapshotted-at`; `stamped: false` and a warning), while for an already-stored package the command fails with `E_AGENT_STORE_STAMP` — the package is stored and verified, but its window was not restarted. Idempotent: an already-stored package is reused and only its stamp moves.
@@ -469,6 +588,9 @@ Every stored tool version (`agent-store-v2/`) and what still needs it — the re
 
 `aware agent refs roots add <dir> [--label <who>]` / `roots remove <dir>` / `roots list` — the folders searched for locks besides `AWARE_HOME/apps/`, kept in `agent-store-control/roots.yaml` (`aware.agent-store-roots/v1`). A front door that keeps its workflows elsewhere registers its folder so their locks keep the versions they pin. `add` needs an existing directory, records its real path and is idempotent (the same folder spelled with a trailing separator or, on Windows, in another case is the same root; a new `--label` replaces the old); `remove` works on a folder that no longer exists, given as `roots list` prints it, which is how a person clears its blocker.
 
+A `current` reference carries `installGeneration`, read under the same lock
+as the working-copy digest.
+
 ### `aware agent describe <agent>`
 
 Print the agent's manifest summary + skill index + command list.
@@ -502,6 +624,11 @@ In installed-agent JSON output, each entry in `data.commands` may include
 handler for that command. The field is omitted when the effective handler
 advertises none. The builtin IFC writer advertises `ifc.write.typed-property-sets/1`
 and `ifc.write.member-label-name/1` under the command named `write`.
+
+The installed home copy also reports `installGeneration` and, when its tree
+can be hashed, `treeDigest`. The manifest and tree identities are captured
+under the same swap lock as the generation. Overlay and catalog descriptions
+omit these home-copy fields.
 
 ### `aware agent invoke <agent> <command>` (#215, #711)
 
@@ -555,6 +682,7 @@ real** — never a dry run — and report a bounded receipt (#617).
 ```
 aware agent probe <agent> [--as <alias>] [--allow-origin <origin>]
                           [--expect-generation <g>] [--expect-manifest <sha256>]
+                          [--expect-digest sha256:<hex>]
                           [--timeout-ms <1000..60000>] --json
 ```
 
@@ -589,7 +717,8 @@ token. Codes, with their exit status:
 | `E_PROBE_UNDECLARED` | 3 | The agent declares no probe. |
 | `E_PROBE_INVALID` | 3 | The probe block breaks a rule (`details.reason`). |
 | `E_PROBE_ORIGIN_NOT_ALLOWED` | 3 | The request would leave its pinned origin, or the credential may not go there (`details.reason`; `token-endpoint-overridden` when a BYO profile moves a registered integration's token endpoint, #668). |
-| `E_PROBE_CHANGED` | 3 | `--expect-manifest` does not match the installed manifest's SHA-256; nothing ran. |
+| `E_PROBE_CHANGED` | 3 | The manifest or working-copy tree differs from the requested hash. Tree mismatches carry `details.reason: "tree-changed"`. |
+| `E_PROBE_PACKAGE` | 3 | AWARE could not resolve, verify or lease the requested store package. |
 | `E_PROBE_ALIAS_CONFLICT` | 3 | `--as` conflicts with an alias already in the manifest, is malformed, or names a slot on a probe that uses no credential. |
 | `E_CREDENTIAL_MISSING` | 6 | The exact slot holds no usable credential. |
 | `E_CREDENTIAL_EXPIRED` | 6 | The credential expired and could not be refreshed. |
@@ -655,6 +784,23 @@ request is sent, no credential is read or refreshed. On a match the probe is pla
 same hashed bytes, so the check cannot be raced. A host detects support from
 `aware agent probe --help`, which lists `--expect-manifest <SHA256>`; an older CLI rejects the
 flag as a usage error (exit 2, `unexpected argument '--expect-manifest'`).
+
+**Pin the agent tree (#919).** `--expect-digest` binds to the physical home
+working copy, even when an invocation overlay is configured. AWARE checks its
+tree digest under the swap lock and verifies the store package with the same
+agent, digest and provenance key. If that package is absent, AWARE can snapshot
+the matching working copy. An existing package that fails verification
+refuses the probe. AWARE acquires a run lease before releasing the locks, then
+reads the probe manifest from the package. A successful pinned probe includes
+`digest` in its receipt. A tree mismatch refuses before any transport runs.
+
+An explicitly package-relative CLI executable such as `./bin/probe` is
+resolved inside the verified package and runs with that directory tree as its
+working directory (the package root). External bridges in `AWARE_HOME/bridges`,
+executables beside the CLI, absolute executable paths and PATH resolutions
+remain outside the agent tree and its digest guarantee. GC can build its
+reference table during the probe and refuses targeted removal of its leased
+package with `E_AGENT_GC_REFERENCED`.
 
 **Bounded.** `--timeout-ms` bounds the whole probe — credential resolution and refresh, the
 call, and the `reviewed` registry lookup (which, if it cannot finish in the time left, leaves

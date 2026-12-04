@@ -220,6 +220,50 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> 
     copy_dir_tracked(src, dst, &dst_root, &mut ancestry)
 }
 
+/// Flush a staged tree bottom-up before its directory is published by a swap.
+pub(crate) fn sync_tree(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if is_plain_dir(&metadata) {
+            sync_tree(&path)?;
+        } else if is_plain_file(&metadata) {
+            // FlushFileBuffers needs a write handle on Windows.
+            #[cfg(windows)]
+            let file = {
+                // fs::copy carries the read-only attribute over (ordinary for
+                // Perforce checkouts). Restore it before publishing the copy.
+                let original = metadata.permissions();
+                if original.readonly() {
+                    // This is the Windows read-only attribute, not Unix mode bits.
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    fn make_writable(permissions: &mut std::fs::Permissions) {
+                        permissions.set_readonly(false);
+                    }
+                    let mut writable = original.clone();
+                    make_writable(&mut writable);
+                    std::fs::set_permissions(&path, writable)?;
+                }
+                let opened = std::fs::OpenOptions::new().write(true).open(&path);
+                if original.readonly() {
+                    std::fs::set_permissions(&path, original)?;
+                }
+                opened?
+            };
+            #[cfg(not(windows))]
+            let file = std::fs::File::open(path)?;
+            file.sync_all()?;
+        } else {
+            return Err(std::io::Error::other(format!(
+                "cannot sync non-plain staged entry {}",
+                path.display()
+            )));
+        }
+    }
+    sync_dir(dir)
+}
+
 /// `ancestry` holds the canonical path of every directory currently open on the
 /// recursion stack — the walk's active path, not every directory it has seen.
 /// A sibling subtree reached twice by two different links is fine and copies

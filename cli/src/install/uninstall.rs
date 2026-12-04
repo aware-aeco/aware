@@ -4,6 +4,46 @@ use crate::agent_store::RefGuard;
 use crate::error::AwareError;
 use crate::paths::Paths;
 
+use super::{ops, swap};
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UninstallOutcome {
+    pub agent: String,
+    pub previous_digest: Option<String>,
+    pub generation: u64,
+    pub op_id: Option<String>,
+    pub replayed: bool,
+}
+
+impl UninstallOutcome {
+    pub fn replay(receipt: &ops::Receipt) -> Self {
+        Self {
+            agent: receipt.agent.clone(),
+            previous_digest: receipt.previous_digest.clone(),
+            generation: receipt.generation,
+            op_id: Some(receipt.op_id.clone()),
+            replayed: true,
+        }
+    }
+}
+
+/// Whether `agents/` lists a folder under `id` itself (case-folded), rather
+/// than `id` reaching it only as a filesystem alias.
+fn names_installed_folder(paths: &Paths, id: &str) -> Result<bool, AwareError> {
+    let key = swap::lock_key(id);
+    for entry in std::fs::read_dir(paths.agents_dir())? {
+        if entry?
+            .file_name()
+            .to_str()
+            .is_some_and(|name| swap::lock_key(name) == key)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Remove `agents/<id>/`. The immutable agent store (`agent-store/<id>/`) is
 /// deliberately left alone (#626): its packages are unreachable once the
 /// working copy is gone (a run then refuses with the missing-agent error), and
@@ -13,16 +53,32 @@ use crate::paths::Paths;
 /// agent's swap lock, then deleted — a reader never sees a partially deleted
 /// agent, and an interrupted uninstall is finished or rolled back by the next
 /// command that touches the agent.
-pub fn uninstall_agent(id: &str, paths: &Paths, guard: &RefGuard) -> Result<(), AwareError> {
+pub(crate) fn uninstall_agent(
+    id: &str,
+    paths: &Paths,
+    guard: &RefGuard,
+    expect_digest: Option<&str>,
+    expect_generation: Option<u64>,
+    mut receipt: Option<&mut ops::Receipt>,
+) -> Result<UninstallOutcome, AwareError> {
+    let missing = || {
+        AwareError::NotFound(format!(
+            "[E_AGENT_NOT_INSTALLED] agent {id} is not installed"
+        ))
+    };
     // Fenced like every other agent-id join (#365): `id` is typed by a person
     // and must never name a directory outside `agents/` — nor the swap area.
     if !crate::manifest::loader::is_safe_segment(id) || crate::install::swap::is_swap_area(id) {
-        return Err(AwareError::NotFound(format!("agent {id} is not installed")));
+        return Err(missing());
     }
-    let txn = crate::install::swap::begin(paths, guard, &[id], None)?;
+    let mut txn = swap::begin(paths, guard, &[id], None)?;
+    let generation = ops::generation(paths, id)?;
+    if let Some(receipt) = receipt.as_deref_mut() {
+        receipt.generation = generation;
+    }
     let dir = paths.agents_dir().join(id);
     match crate::agent_store::probe(&dir)? {
-        None => return Err(AwareError::NotFound(format!("agent {id} is not installed"))),
+        None => return Err(missing()),
         // Only an installed agent is a directory; a stray file (or a link) at
         // that name is not ours to delete, so leave it and say what is there.
         Some(meta) if !meta.is_dir() => {
@@ -32,15 +88,53 @@ pub fn uninstall_agent(id: &str, paths: &Paths, guard: &RefGuard) -> Result<(), 
         }
         Some(_) => {}
     }
-    txn.execute(
-        crate::install::swap::Op::Uninstall,
+    // The swap lock and the generation counter are keyed by the name typed.
+    // A filesystem alias of the installed folder (a Windows 8.3 short name)
+    // reaches the same directory under a different key, so it would check a
+    // counter that never moved. Only the folder's own name (any case) counts.
+    if !names_installed_folder(paths, id)? {
+        return Err(missing());
+    }
+    let digest = crate::install::integrity::tree_digest(&dir);
+    let digest = if let Some(expected) = expect_digest {
+        let actual = digest?;
+        if actual != expected {
+            return Err(AwareError::Conflict(format!(
+                "[E_AGENT_DIGEST_MISMATCH] expected {expected}, working copy hashes to {actual}"
+            )));
+        }
+        Some(actual)
+    } else {
+        digest.ok()
+    };
+    if let Some(expected) = expect_generation
+        && expected != generation
+    {
+        return Err(AwareError::Conflict(format!(
+            "[E_AGENT_GENERATION_MISMATCH] expected generation {expected}, working copy is at {generation}"
+        )));
+    }
+    if let Some(receipt) = receipt.as_deref_mut() {
+        receipt.previous_digest = digest.clone();
+    }
+    let op_id = receipt.as_ref().map(|r| r.op_id.clone());
+    txn.set_receipt(receipt.cloned());
+    let settled = txn.execute(
+        swap::Op::Uninstall,
         None,
         None,
-        vec![crate::install::swap::Outgoing {
+        vec![swap::Outgoing {
             id: id.to_string(),
-            digest: crate::install::integrity::tree_digest(&dir).ok(),
+            digest: digest.clone(),
         }],
-    )
+    )?;
+    Ok(UninstallOutcome {
+        agent: id.into(),
+        previous_digest: digest,
+        generation: settled.generation(id)?,
+        op_id,
+        replayed: false,
+    })
 }
 
 pub fn uninstall_app(id: &str, paths: &Paths, guard: &RefGuard) -> Result<(), AwareError> {
@@ -79,7 +173,15 @@ mod tests {
         let dir = paths.agents_dir().join("tekla");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("manifest.yaml"), "agent: tekla\n").unwrap();
-        uninstall_agent("tekla", &paths, &crate::agent_store::open(&paths).unwrap()).unwrap();
+        uninstall_agent(
+            "tekla",
+            &paths,
+            &crate::agent_store::open(&paths).unwrap(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(!dir.exists());
     }
 
@@ -95,8 +197,15 @@ mod tests {
         std::fs::create_dir_all(paths.agents_dir()).unwrap();
         let file = paths.agents_dir().join("tekla");
         std::fs::write(&file, "not an agent").unwrap();
-        let err = uninstall_agent("tekla", &paths, &crate::agent_store::open(&paths).unwrap())
-            .unwrap_err();
+        let err = uninstall_agent(
+            "tekla",
+            &paths,
+            &crate::agent_store::open(&paths).unwrap(),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("not a folder"), "{err}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not an agent");
     }
@@ -118,7 +227,15 @@ mod tests {
         let package =
             crate::agent_store::snapshot(&paths, &dir, &crate::agent_store::open(&paths).unwrap())
                 .unwrap();
-        uninstall_agent("tekla", &paths, &crate::agent_store::open(&paths).unwrap()).unwrap();
+        uninstall_agent(
+            "tekla",
+            &paths,
+            &crate::agent_store::open(&paths).unwrap(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(!dir.exists());
         assert!(
             package.root.join("manifest.yaml").is_file(),
@@ -137,8 +254,15 @@ mod tests {
         std::fs::create_dir_all(&victim).unwrap();
         std::fs::create_dir_all(paths.agents_dir()).unwrap();
         for id in ["../victim", "..", "a/b", ""] {
-            let err = uninstall_agent(id, &paths, &crate::agent_store::open(&paths).unwrap())
-                .unwrap_err();
+            let err = uninstall_agent(
+                id,
+                &paths,
+                &crate::agent_store::open(&paths).unwrap(),
+                None,
+                None,
+                None,
+            )
+            .unwrap_err();
             assert!(matches!(err, AwareError::NotFound(_)), "{id:?}: {err:?}");
         }
         assert!(
@@ -153,8 +277,15 @@ mod tests {
         let paths = Paths {
             aware_home: tmp.path().to_path_buf(),
         };
-        let err = uninstall_agent("nope", &paths, &crate::agent_store::open(&paths).unwrap())
-            .unwrap_err();
+        let err = uninstall_agent(
+            "nope",
+            &paths,
+            &crate::agent_store::open(&paths).unwrap(),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
         assert!(matches!(err, AwareError::NotFound(_)));
     }
 
@@ -225,5 +356,18 @@ mod tests {
             agent_dir.exists(),
             "a real same-named agent must be preserved"
         );
+    }
+
+    #[test]
+    fn only_the_folders_own_name_identifies_an_installed_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            aware_home: tmp.path().to_owned(),
+        };
+        std::fs::create_dir_all(paths.agents_dir().join("real-agent")).unwrap();
+        assert!(names_installed_folder(&paths, "real-agent").unwrap());
+        assert!(names_installed_folder(&paths, "REAL-AGENT").unwrap());
+        // An alias (an 8.3 short name) is not listed by read_dir.
+        assert!(!names_installed_folder(&paths, "REAL-A~1").unwrap());
     }
 }
