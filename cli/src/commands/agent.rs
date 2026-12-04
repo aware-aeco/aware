@@ -1974,8 +1974,12 @@ fn validate_json(path: &std::path::Path) -> Result<(), AwareError> {
     let snapshot = tempfile::Builder::new()
         .prefix("aware-validate-")
         .tempdir()?;
-    if let Err(error) = crate::fs::copy_dir_recursive(path, snapshot.path()) {
-        let error = AwareError::from(error);
+    // Hash the source first: the tree rules refuse links, which a copy would
+    // silently dereference into ordinary files (and install would refuse).
+    let copied = crate::install::integrity::tree_digest(path).and_then(|_| {
+        crate::fs::copy_dir_recursive(path, snapshot.path()).map_err(AwareError::from)
+    });
+    if let Err(error) = copied {
         let data = serde_json::json!({
             "agent": null, "version": null, "treeDigest": null, "valid": false,
             "issues": [{
@@ -2612,6 +2616,41 @@ type CapturedDescription = (
     Result<String, AwareError>,
 );
 
+/// The lock files of a readable home the caller cannot write (a shared
+/// install) cannot be opened.
+fn is_unwritable_home(error: &AwareError) -> bool {
+    matches!(error, AwareError::Io(error) if matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ))
+}
+
+/// Describe without the lock-dependent identity fields (#924).
+fn describe_unlocked(
+    ctx: &Context,
+    id: &str,
+) -> Result<
+    Option<(
+        crate::manifest::loader::DiscoveredAgent,
+        Option<CapturedDescription>,
+    )>,
+    AwareError,
+> {
+    let Some(found) = discover_agents(&ctx.paths)?.require_one(id)? else {
+        return Ok(None);
+    };
+    let digest = crate::install::integrity::tree_digest(&found.root);
+    let identity = DescriptionIdentity {
+        manifest_sha256: std::fs::read(found.root.join("manifest.yaml"))
+            .ok()
+            .map(|bytes| crate::runtime::probe::manifest_sha256(&bytes)),
+        tree_digest: None,
+        generation: None,
+    };
+    let source = crate::install::provenance::read(&found.root);
+    Ok(Some((found, Some((identity, source, digest)))))
+}
+
 fn capture_description(
     ctx: &Context,
     id: &str,
@@ -2643,8 +2682,19 @@ fn capture_description(
         let source = crate::install::provenance::read(&found.root);
         return Ok(Some((found, Some((identity, source, digest)))));
     }
-    let guard = crate::agent_store::open_for_report(&ctx.paths)?;
-    let held = swap::read_lock(&ctx.paths, &guard, &[id])?;
+    // A readable home the caller cannot write (a shared install) cannot open
+    // the lock files: describe it without the lock-dependent identity fields
+    // rather than fail (#924).
+    let guard = match crate::agent_store::open_for_report(&ctx.paths) {
+        Ok(guard) => guard,
+        Err(error) if is_unwritable_home(&error) => return describe_unlocked(ctx, id),
+        Err(error) => return Err(error),
+    };
+    let held = match swap::read_lock(&ctx.paths, &guard, &[id]) {
+        Ok(held) => held,
+        Err(error) if is_unwritable_home(&error) => return describe_unlocked(ctx, id),
+        Err(error) => return Err(error),
+    };
     let Some(mut found) = discover_agents(&ctx.paths)?.require_one(id)? else {
         return Ok(None);
     };
