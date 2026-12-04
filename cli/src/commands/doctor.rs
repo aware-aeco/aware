@@ -27,6 +27,19 @@ fn recover_agent_swaps(ctx: &Context) -> Result<Vec<crate::install::swap::Doctor
     crate::install::swap::recover_all(&ctx.paths, &guard).map_err(|e| e.to_string())
 }
 
+fn quarantine(ctx: &Context) -> Result<Vec<crate::agent_store::repair::Repair>, String> {
+    use crate::agent_store::{self, repair};
+    if agent_store::probe(&ctx.paths.agent_store_dir())
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Ok(Vec::new());
+    }
+    repair::recover_pending(&ctx.paths).map_err(|e| e.to_string())?;
+    let _guard = agent_store::open_for_report(&ctx.paths).map_err(|e| e.to_string())?;
+    repair::list(&ctx.paths, None).map_err(|e| e.to_string())
+}
+
 fn run_json(ctx: &Context) -> Result<(), AwareError> {
     let aware_home = &ctx.paths.aware_home;
     let swaps = recover_agent_swaps(ctx);
@@ -152,6 +165,10 @@ fn run_json(ctx: &Context) -> Result<(), AwareError> {
             "issues": integrity_issues,
         },
         "running": running,
+        "agent_store_quarantine": match quarantine(ctx) {
+            Ok(packages) => serde_json::json!({ "ok": true, "count": packages.len(), "packages": packages }),
+            Err(error) => serde_json::json!({ "ok": false, "error": error }),
+        },
         "agent_swaps": match &swaps {
             Ok(findings) => serde_json::json!({ "ok": true, "transactions": findings }),
             Err(error) => serde_json::json!({ "ok": false, "error": error }),
@@ -203,6 +220,20 @@ fn run_text(ctx: &Context) -> Result<(), AwareError> {
     let app_discovery = discover_apps(&ctx.paths).unwrap_or_default();
     let apps = &app_discovery.apps;
 
+    match quarantine(ctx) {
+        Ok(packages) if !packages.is_empty() => {
+            println!("Quarantined agent packages ({})", packages.len());
+            for package in packages {
+                println!(
+                    "  {} ({})",
+                    package.quarantined_to.display(),
+                    package.reason
+                );
+            }
+        }
+        Err(error) => println!("Could not inspect the agent store quarantine ({error})"),
+        _ => {}
+    }
     match &swaps {
         Ok(findings) if findings.is_empty() => {}
         Ok(findings) => {

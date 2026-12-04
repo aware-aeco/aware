@@ -92,9 +92,10 @@ const SETTLED_PREFIX: &str = ".done-";
 #[serde(rename_all = "kebab-case")]
 pub enum Op {
     Install,
+    StoreOnly,
     Update,
     Uninstall,
-    /// A synthesized (app-backed) agent written over its previous copy.
+    /// A local or synthesized agent written over its previous copy.
     Replace,
 }
 
@@ -307,6 +308,7 @@ pub fn pending_ids(paths: &Paths) -> Result<Vec<String>, AwareError> {
 
 /// Whether an unfinished (crashed or in-flight) swap names agent `id` — for a
 /// reader that takes no lock to decide whether it must recover first.
+#[cfg(test)]
 pub fn has_pending(paths: &Paths, id: &str) -> Result<bool, AwareError> {
     Ok(!pending_naming(paths, &[lock_key(id)])?.is_empty())
 }
@@ -888,6 +890,10 @@ pub fn begin<'g, S: AsRef<str>>(
 }
 
 impl Transaction<'_> {
+    pub(crate) fn set_staged(&mut self, staged: Staged) {
+        self.staged = Some(staged);
+    }
+
     pub(crate) fn set_receipt(&mut self, receipt: Option<ops::Receipt>) {
         self.receipt = receipt;
     }
@@ -1007,6 +1013,7 @@ impl Transaction<'_> {
                     )
                 })?;
                 hooks::after_rename(&step)?;
+                hooks::after_line(&format!("renamed {step}"))?;
                 sync_dirs(&[&agents, &dir])?;
                 journal.line(&format!("done {step}"))?;
             }
@@ -1019,6 +1026,7 @@ impl Transaction<'_> {
                     swap_io(&format!("move the new copy into {}", to.display()), error)
                 })?;
                 hooks::after_rename(&step)?;
+                hooks::after_line(&format!("renamed {step}"))?;
                 sync_dirs(&[&agents, &dir])?;
                 journal.line(&format!("done {step}"))?;
             }

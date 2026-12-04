@@ -30,9 +30,14 @@ impl UninstallOutcome {
 
 /// Whether `agents/` lists a folder under `id` itself (case-folded), rather
 /// than `id` reaching it only as a filesystem alias.
-fn names_installed_folder(paths: &Paths, id: &str) -> Result<bool, AwareError> {
+pub(super) fn names_installed_folder(paths: &Paths, id: &str) -> Result<bool, AwareError> {
     let key = swap::lock_key(id);
-    for entry in std::fs::read_dir(paths.agents_dir())? {
+    let entries = match std::fs::read_dir(paths.agents_dir()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
         if entry?
             .file_name()
             .to_str()

@@ -523,10 +523,14 @@ pub fn collect_at(
     // so under the exclusive lock nothing live owns one — but another GC that
     // has just released the lock may still be deleting its own trash, and a
     // `.tmp-*` could be an older CLI's: only old ones go (review round 1).
+    let pending_repairs = super::repair::pending_paths(paths)?;
     let mut leftovers: Vec<PathBuf> = Vec::new();
     if housekeeping {
         for leftover in &table.leftovers {
             let path = PathBuf::from(&leftover.path);
+            if pending_repairs.contains(&path) {
+                continue;
+            }
             let age = match leftover.kind {
                 "trash" => TRASH_MIN_AGE,
                 "temp" => TEMP_MIN_AGE,
@@ -545,6 +549,13 @@ pub fn collect_at(
     let mut trash: Vec<PathBuf> = Vec::new();
     for gone in removable(&table, options) {
         let path = PathBuf::from(&gone.path);
+        if pending_repairs.contains(&path) {
+            out.skipped.push(Skipped {
+                path: gone.path,
+                reason: "an interrupted repair still needs this package".into(),
+            });
+            continue;
+        }
         let container = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let to = container.join(format!("{TRASH_PREFIX}{}", uuid::Uuid::new_v4().simple()));
         // The record first: a crash after the rename must not leave a package

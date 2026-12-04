@@ -4,9 +4,9 @@
 //! — a snapshot, an install / update / uninstall, a compile writing a lock, a
 //! migrate verb, an app install / rename / duplicate / uninstall, a run from
 //! the moment it reads its approval until its agents are resolved — holds this
-//! lock **shared** for as long as it does so. Only GC (#629) will ever take it
-//! **exclusive**, and only through a bounded try ([`RefGuard::exclusive_within`]),
-//! so an exclusive request never blocks a run.
+//! lock **shared** for as long as it does so. GC and install-time quarantine
+//! take it **exclusive** through a bounded try ([`RefGuard::exclusive_within`]).
+//! Legacy import also takes it exclusive before any shared guard is held.
 //!
 //! **Lock order, everywhere:** the store lock FIRST, then any per-agent swap
 //! locks (`install::swap`), sorted by id. The swap-lock API takes a
@@ -96,8 +96,7 @@ impl RefGuard {
 
     /// Try to take the store lock exclusive for up to `wait`; `Ok(None)` when it
     /// stayed busy. Never blocks unboundedly, so it can never deadlock a run.
-    /// Used by GC (#629); never called while this thread holds a shared guard.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Used by GC and quarantine. Never called while this thread holds a shared guard.
     pub fn exclusive_within(paths: &Paths, wait: Duration) -> Result<Option<Self>, AwareError> {
         debug_assert_eq!(
             SHARED_HELD.with(Cell::get),
@@ -140,7 +139,6 @@ impl RefGuard {
         &self.home
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_exclusive(&self) -> bool {
         self.exclusive
     }

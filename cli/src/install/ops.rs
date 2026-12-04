@@ -49,6 +49,10 @@ pub(crate) struct Receipt {
     pub receipt_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_source: Option<InstallSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repaired: Option<crate::agent_store::repair::Repair>,
     args: String,
     at: String,
 }
@@ -70,6 +74,8 @@ impl Receipt {
             generation: 0,
             receipt_key: None,
             effective_source: None,
+            replaced_source: None,
+            repaired: None,
             args: fingerprint(request)?,
             at: crate::time::now_iso(),
         })
@@ -78,9 +84,10 @@ impl Receipt {
     pub fn record_error(&mut self, error: &AwareError, fallback: &str) {
         self.exit_code = Some(error.exit_code());
         self.outcome = match error {
-            AwareError::Validation(_) | AwareError::Conflict(_) | AwareError::NotFound(_) => {
-                Outcome::Refused
-            }
+            AwareError::Validation(_)
+            | AwareError::Conflict(_)
+            | AwareError::NotFound(_)
+            | AwareError::StoreInvalid(_) => Outcome::Refused,
             _ => Outcome::Failed,
         };
         self.code = Some(crate::envelope::code_in(error).unwrap_or(fallback).into());
@@ -222,6 +229,193 @@ pub(crate) fn write(paths: &Paths, receipt: &Receipt) -> Result<(), AwareError> 
     write_json(&receipt_path(paths, &receipt.op_id)?, receipt)
 }
 
+impl Receipt {
+    pub fn repair_owner(&self) -> String {
+        format!("{}:{}", self.op_id, self.args)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoreIntent {
+    receipt: Receipt,
+    stage: String,
+}
+
+fn store_intent_path(paths: &Paths, id: &str) -> Result<PathBuf, AwareError> {
+    Ok(root(paths)
+        .join(".store-only")
+        .join(format!("{}.json", id_key(id)?)))
+}
+
+const STORE_STAGE_PREFIX: &str = ".stage-";
+
+pub(crate) fn store_stage(paths: &Paths) -> Result<tempfile::TempDir, AwareError> {
+    let dir = root(paths).join(".store-only");
+    create_dirs(&dir)?;
+    Ok(tempfile::Builder::new()
+        .prefix(STORE_STAGE_PREFIX)
+        .tempdir_in(dir)?)
+}
+
+/// Start a store-only publication under the op lock and reference guard.
+pub(crate) fn commit_store_only(
+    paths: &Paths,
+    guard: &RefGuard,
+    stage: tempfile::TempDir,
+    receipt: &Receipt,
+) -> Result<(), AwareError> {
+    let journal = store_intent_path(paths, &receipt.op_id)?;
+    let stage_path = stage.path();
+    let name = stage_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| state_error(stage_path, "invalid staged directory name"))?;
+    crate::fs::sync_dir(stage_path)?;
+    let intent = StoreIntent {
+        receipt: receipt.clone(),
+        stage: name.into(),
+    };
+    let written = write_json(&journal, &intent);
+    if written.is_err() && matches!(crate::agent_store::probe(&journal), Ok(None)) {
+        return written;
+    }
+    let _ = stage.keep();
+    written?;
+    settle_store_only(paths, guard, &journal, &intent)
+}
+
+pub(crate) fn pending_store_only(paths: &Paths, id: &str) -> Result<bool, AwareError> {
+    Ok(crate::agent_store::probe(&store_intent_path(paths, id)?)?.is_some())
+}
+
+pub(crate) fn recover_store_only(
+    paths: &Paths,
+    guard: &RefGuard,
+    id: &str,
+) -> Result<(), AwareError> {
+    let journal = store_intent_path(paths, id)?;
+    let Some(intent) = read_json::<StoreIntent>(&journal)? else {
+        return Ok(());
+    };
+    if intent.receipt.op_id != id {
+        return Err(state_error(&journal, "intent names a different operation"));
+    }
+    settle_store_only(paths, guard, &journal, &intent)
+}
+
+fn settle_store_only(
+    paths: &Paths,
+    guard: &RefGuard,
+    journal: &Path,
+    intent: &StoreIntent,
+) -> Result<(), AwareError> {
+    match finish_store_only(paths, guard, journal, intent) {
+        Err(error)
+            if matches!(
+                error,
+                AwareError::StoreInvalid(_) | AwareError::StoreRepairRestart
+            ) =>
+        {
+            Err(error)
+        }
+        // A pre-move refusal ends this request. A later fresh request can
+        // supply the same bytes with a new operation ID.
+        Err(error)
+            if matches!(
+                crate::envelope::code_in(&error),
+                Some("E_AGENT_STORE_BUSY" | "E_AGENT_STORE_INVALID")
+            ) =>
+        {
+            let mut receipt = intent.receipt.clone();
+            receipt.record_error(&error, "E_AGENT_INSTALL_FAILED");
+            write(paths, &receipt)?;
+            clean_store_intent(journal, &intent.stage)?;
+            Err(error)
+        }
+        Err(error) => Err(AwareError::Internal(format!(
+            "[E_AGENT_OP_UNSETTLED] store-only operation {} still needs recovery: {error}",
+            intent.receipt.op_id
+        ))),
+        Ok(()) => Ok(()),
+    }
+}
+
+fn finish_store_only(
+    paths: &Paths,
+    guard: &RefGuard,
+    journal: &Path,
+    intent: &StoreIntent,
+) -> Result<(), AwareError> {
+    let receipt = &intent.receipt;
+    if receipt.schema != SCHEMA
+        || receipt.op != swap::Op::StoreOnly
+        || !intent
+            .stage
+            .strip_prefix(STORE_STAGE_PREFIX)
+            .is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+    {
+        return Err(state_error(journal, "invalid store-only intent"));
+    }
+    let dir = crate::fs::containing_dir(journal);
+    let stage = dir.join(&intent.stage);
+    if read(paths, &receipt.op_id)?.is_none() {
+        let working = stage.join("package");
+        if !crate::agent_store::probe(&stage)?.is_some_and(|meta| crate::fs::is_plain_dir(&meta)) {
+            return Err(state_error(&stage, "missing or invalid store-only stage"));
+        }
+        let agent = crate::agent_store::package_manifest(&working)?;
+        let digest = super::integrity::tree_digest(&working)?;
+        let key = crate::agent_store::receipt_key(&working)?;
+        if agent.agent != receipt.agent
+            || receipt.version.as_deref() != Some(&agent.version)
+            || receipt.digest.as_deref() != Some(&digest)
+            || receipt.receipt_key.as_deref() != Some(&key)
+        {
+            return Err(state_error(
+                &stage,
+                "staged package no longer matches the intent",
+            ));
+        }
+        let owner = receipt.repair_owner();
+        let mut receipt = receipt.clone();
+        if let Some(report) = crate::agent_store::repair::list(paths, Some(&owner))?.pop() {
+            receipt.repaired = Some(report);
+        }
+        let package = crate::agent_store::repair::snapshot_for_install(
+            paths,
+            guard,
+            &working,
+            Some(&owner),
+            &mut receipt.repaired,
+        )?
+        .package;
+        if package.agent != receipt.agent || package.digest != digest || package.receipt_key != key
+        {
+            return Err(state_error(
+                &stage,
+                "published package differs from the intent",
+            ));
+        }
+        crate::agent_store::stamps::stamp(paths, &package.agent, &package.digest, None)?;
+        write(paths, &receipt)?;
+    }
+    clean_store_intent(journal, &intent.stage)
+}
+
+fn clean_store_intent(journal: &Path, stage: &str) -> Result<(), AwareError> {
+    let dir = crate::fs::containing_dir(journal);
+    match std::fs::remove_dir_all(dir.join(stage)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    std::fs::remove_file(journal)?;
+    crate::fs::sync_dir(dir)?;
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 struct Generation {
     agent: String,
@@ -319,6 +513,66 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), AwareError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_only_intent_recovers_with_or_without_a_published_snapshot() {
+        for published in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                aware_home: temp.path().join("home"),
+            };
+            let guard = crate::agent_store::open(&paths).unwrap();
+            let _op_lock = lock(&paths, &guard, "store-alpha").unwrap();
+            let stage = store_stage(&paths).unwrap();
+            let source = stage.path().join("package");
+            std::fs::create_dir(&source).unwrap();
+            std::fs::write(source.join("manifest.yaml"),
+                "agent: alpha\nversion: 1.0.0\ndescription: x\nstateful: false\nlicense: MIT\ntransport: { cli: { binary: alpha } }\ncommands: {}\n"
+            ).unwrap();
+            let digest = crate::install::integrity::tree_digest(&source).unwrap();
+            let mut receipt = Receipt::new(
+                "store-alpha",
+                &Request {
+                    op: swap::Op::StoreOnly,
+                    target: "source",
+                    store_only: true,
+                    expect_agent: Some("alpha"),
+                    expect_digest: Some(&digest),
+                    expect_generation: None,
+                    expect_previous: None,
+                },
+                "alpha",
+            )
+            .unwrap();
+            receipt.digest = Some(digest.clone());
+            receipt.receipt_key = Some(crate::agent_store::NO_RECEIPT.into());
+            receipt.version = Some("1.0.0".into());
+            receipt.generation = 4;
+            advance(&paths, "alpha", 4).unwrap();
+            let stage = stage.keep();
+            let journal = store_intent_path(&paths, &receipt.op_id).unwrap();
+            write_json(
+                &journal,
+                &StoreIntent {
+                    receipt,
+                    stage: stage.file_name().unwrap().to_str().unwrap().into(),
+                },
+            )
+            .unwrap();
+            if published {
+                crate::agent_store::snapshot(&paths, &source, &guard).unwrap();
+            }
+            recover_store_only(&paths, &guard, "store-alpha").unwrap();
+            recover_store_only(&paths, &guard, "store-alpha").unwrap();
+            let receipt = read(&paths, "store-alpha").unwrap().unwrap();
+            assert_eq!(receipt.outcome, Outcome::Committed);
+            assert_eq!(receipt.generation, 4);
+            assert_eq!(generation(&paths, "alpha").unwrap(), 4);
+            assert!(crate::agent_store::stamps::last_needed(&paths, "alpha", &digest).is_some());
+            assert!(!paths.agents_dir().exists());
+            assert!(!journal.exists());
+        }
+    }
 
     #[test]
     fn op_id_filename_preserves_full_grammar_and_case() {

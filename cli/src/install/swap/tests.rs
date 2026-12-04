@@ -1181,3 +1181,89 @@ fn doctor_does_not_claim_a_live_writers_swap_as_recovered() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn replace_in_rename_failure_restores_the_live_copy_and_keeps_generation() {
+    check_replace_window(Fault::FailRename("in alpha".into()), false);
+}
+
+#[test]
+fn replace_crash_after_in_rename_commits_when_the_reader_recovers() {
+    check_replace_window(Fault::CrashAfter("renamed in alpha".into()), true);
+}
+
+fn check_replace_window(fault: Fault, committed: bool) {
+    use crate::install::local::{InstallExpect, InstallMode, LocalStage, install_local};
+    let (tmp, paths) = home();
+    let working = paths.agents_dir().join("alpha");
+    let source = tmp.path().join("source");
+    write_tree(&working, "alpha", "1.0.0", "previous");
+    write_tree(&source, "alpha", "2.0.0", "replacement");
+    let previous = crate::install::integrity::tree_digest(&working).unwrap();
+    let next = crate::install::integrity::tree_digest(&source).unwrap();
+    ops::advance(&paths, "alpha", 1).unwrap();
+    let mode = InstallMode::Replace {
+        previous: &previous,
+        generation: Some(1),
+    };
+    let request = ops::Request {
+        op: Op::Replace,
+        target: "source",
+        expect_agent: Some("alpha"),
+        expect_digest: Some(&next),
+        expect_generation: Some(1),
+        expect_previous: Some(&previous),
+        store_only: false,
+    };
+    let mut receipt = ops::Receipt::new("replace", &request, "alpha").unwrap();
+    let guard = crate::agent_store::open(&paths).unwrap();
+    let mut staged = Some(
+        LocalStage::new(
+            &source,
+            &paths,
+            &crate::install::InstallSource::Local {
+                path: "source".into(),
+            },
+            mode,
+        )
+        .unwrap(),
+    );
+    inject_fault(fault);
+    let result = install_local(
+        &mut staged,
+        &paths,
+        &guard,
+        mode,
+        InstallExpect {
+            agent: Some("alpha"),
+            digest: Some(&next),
+        },
+        Some(&mut receipt),
+        &mut None,
+    );
+    clear_fault();
+    assert!(result.is_err());
+    if !committed {
+        assert_eq!(
+            crate::install::integrity::tree_digest(&working).unwrap(),
+            previous
+        );
+    }
+    let _locked_reader = read_lock(&paths, &guard, &["alpha"]).unwrap();
+    let recorded = ops::read(&paths, "replace").unwrap().unwrap();
+    assert_eq!(recorded.op, Op::Replace);
+    assert_eq!(recorded.previous_digest.as_deref(), Some(previous.as_str()));
+    assert_eq!(recorded.generation, if committed { 2 } else { 1 });
+    assert_eq!(
+        recorded.outcome,
+        if committed {
+            ops::Outcome::Committed
+        } else {
+            ops::Outcome::Failed
+        }
+    );
+    assert_eq!(
+        crate::install::integrity::tree_digest(&working).unwrap(),
+        if committed { next } else { previous }
+    );
+}

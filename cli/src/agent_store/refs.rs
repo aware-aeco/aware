@@ -1351,6 +1351,9 @@ fn store(
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string();
+        if super::repair::is_reserved(&id) {
+            continue;
+        }
         match is_dir(c, &id_dir) {
             None => continue,
             Some(true) if crate::manifest::loader::is_safe_segment(&id) => {}

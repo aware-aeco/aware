@@ -19,11 +19,11 @@
 //!   `no-receipt`. The same bytes installed from an official registry and from a
 //!   local folder are two snapshots with two provenances, never one directory
 //!   whose receipt depends on install order.
-//! * [`snapshot`] is the only writer. It copies into a temp directory **inside
+//! * [`snapshot`] publishes new packages. It copies into a temp directory **inside
 //!   the digest container**, re-checks the digest and receipt key, and publishes
-//!   with one same-directory rename. Nothing in AWARE renames, rewrites or
-//!   deletes a published package; repair and removal are GC's job (#629, which
-//!   will need #627's run leases).
+//!   with one same-directory rename. Installs can quarantine proven corruption
+//!   under the exclusive store lock when no run leases the package (#920).
+//!   GC removes eligible canonical packages (#629).
 //!
 //! Threat model: the store protects approved bytes from AWARE's *own* writers.
 //! A person hand-editing files under `agent-store/` is out of scope, exactly as
@@ -42,6 +42,7 @@ pub mod guard;
 pub mod import;
 pub mod lease;
 pub mod refs;
+pub(crate) mod repair;
 pub mod stamps;
 pub use guard::RefGuard;
 
@@ -227,6 +228,37 @@ pub fn digest_container(paths: &Paths, id: &str, digest: &str) -> Result<PathBuf
     Ok(container)
 }
 
+/// The canonical package a snapshot could not verify.
+#[derive(Debug)]
+pub struct InvalidPackage {
+    pub root: PathBuf,
+    pub agent: String,
+    pub digest: String,
+    pub receipt_key: String,
+    pub reason: String,
+}
+
+struct Verification {
+    reason: String,
+    corruption: bool,
+}
+
+impl Verification {
+    fn inconclusive(reason: String) -> Self {
+        Self {
+            reason,
+            corruption: false,
+        }
+    }
+
+    fn corrupt(reason: String) -> Self {
+        Self {
+            reason,
+            corruption: true,
+        }
+    }
+}
+
 /// Whether `path` exists, WITHOUT turning a failed look into "absent":
 /// `Ok(Some)` when it exists, `Ok(None)` only on `NotFound`, and any other error
 /// (permission denied, a sharing violation) as the real error naming the path.
@@ -297,6 +329,7 @@ pub fn verify_package(
     key: &str,
 ) -> Result<StoredPackage, String> {
     verify_package_with(dir, id, digest, key, crate::install::integrity::tree_digest)
+        .map_err(|error| error.reason)
 }
 
 /// [`verify_package`] for the reporting passes (`agent refs`, and GC planning
@@ -313,6 +346,7 @@ pub fn verify_package_cached(
     verify_package_with(dir, id, digest, key, |d| {
         crate::install::integrity::tree_digest_cached(paths, d)
     })
+    .map_err(|error| error.reason)
 }
 
 fn verify_package_with(
@@ -321,45 +355,54 @@ fn verify_package_with(
     digest: &str,
     key: &str,
     measure: impl FnOnce(&Path) -> Result<String, crate::error::AwareError>,
-) -> Result<StoredPackage, String> {
+) -> Result<StoredPackage, Verification> {
     let metadata = std::fs::symlink_metadata(dir)
-        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        .map_err(|e| Verification::inconclusive(format!("cannot read {}: {e}", dir.display())))?;
     if !crate::fs::is_plain_dir(&metadata) {
-        return Err(format!("{} is not a plain directory", dir.display()));
+        return Err(Verification::inconclusive(format!(
+            "{} is not a plain directory",
+            dir.display()
+        )));
     }
-    let actual = measure(dir).map_err(|e| format!("cannot hash {}: {e}", dir.display()))?;
+    let actual = measure(dir)
+        .map_err(|e| Verification::inconclusive(format!("cannot hash {}: {e}", dir.display())))?;
     if actual != digest {
-        return Err(format!(
+        return Err(Verification::corrupt(format!(
             "its files hash to {actual}, not {digest} — they were changed after the snapshot"
-        ));
+        )));
     }
-    let actual_key = receipt_key(dir).map_err(|e| e.to_string())?;
+    let actual_key = receipt_key(dir).map_err(|e| Verification::inconclusive(e.to_string()))?;
     if actual_key != key {
-        return Err(format!(
+        return Err(Verification::corrupt(format!(
             "its install receipt hashes to {actual_key}, not {key}"
-        ));
+        )));
     }
     let manifest = crate::manifest::loader::load_agent(&dir.join("manifest.yaml"))
-        .map_err(|e| format!("its manifest does not load: {e}"))?;
+        .map_err(|e| Verification::inconclusive(format!("its manifest does not load: {e}")))?;
     if manifest.agent != id {
-        return Err(format!(
+        return Err(Verification::corrupt(format!(
             "its manifest names agent {:?}, not {id:?}",
             manifest.agent
-        ));
+        )));
     }
     let record_path = dir.join(PACKAGE_FILE);
-    let record: PackageMetadata = std::fs::read_to_string(&record_path)
-        .map_err(|e| format!("cannot read {}: {e}", record_path.display()))
-        .and_then(|text| {
-            serde_yaml::from_str(&text)
-                .map_err(|e| format!("{} is malformed: {e}", record_path.display()))
-        })?;
+    let record_bytes = std::fs::read(&record_path).map_err(|e| {
+        let reason = format!("cannot read {}: {e}", record_path.display());
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Verification::corrupt(reason)
+        } else {
+            Verification::inconclusive(reason)
+        }
+    })?;
+    let record: PackageMetadata = serde_yaml::from_slice(&record_bytes).map_err(|e| {
+        Verification::corrupt(format!("{} is malformed: {e}", record_path.display()))
+    })?;
     if record.agent != manifest.agent
         || record.version != manifest.version
         || record.digest != digest
         || record.receipt_key != key
     {
-        return Err(format!(
+        return Err(Verification::corrupt(format!(
             "its {PACKAGE_FILE} ({} {} {} {}) disagrees with the package ({} {} {digest} {key})",
             record.agent,
             record.version,
@@ -367,7 +410,7 @@ fn verify_package_with(
             record.receipt_key,
             manifest.agent,
             manifest.version
-        ));
+        )));
     }
     Ok(StoredPackage {
         root: dir.to_path_buf(),
@@ -639,6 +682,19 @@ pub fn snapshot(
     current_root: &Path,
     guard: &RefGuard,
 ) -> Result<StoredPackage, AwareError> {
+    snapshot_publication(paths, current_root, guard).map(|result| result.package)
+}
+
+pub(crate) struct SnapshotPublication {
+    pub package: StoredPackage,
+    pub published: bool,
+}
+
+pub(crate) fn snapshot_publication(
+    paths: &Paths,
+    current_root: &Path,
+    guard: &RefGuard,
+) -> Result<SnapshotPublication, AwareError> {
     guard::require_home(guard, paths)?;
     let call = next_call();
     let mut last_change = String::new();
@@ -656,7 +712,7 @@ pub fn snapshot(
 }
 
 enum Attempt {
-    Done(StoredPackage),
+    Done(SnapshotPublication),
     Changed(String),
 }
 
@@ -676,46 +732,27 @@ fn snapshot_once(paths: &Paths, current_root: &Path, call: u32) -> Result<Attemp
     // Absent only on NotFound: a package that cannot be LOOKED AT is an error,
     // never a reason to snapshot over it (review #626 round 4).
     if probe(&package)?.is_some() {
-        return verify_existing(&package, &id, &digest, &key).map(Attempt::Done);
+        return verify_existing(&package, &id, &digest, &key).map(|package| {
+            Attempt::Done(SnapshotPublication {
+                package,
+                published: false,
+            })
+        });
+    }
+
+    if repair::pending_for(paths, &id, &digest, &key)? {
+        return Err(AwareError::StoreInvalid(Box::new(InvalidPackage {
+            root: package,
+            agent: id,
+            digest,
+            receipt_key: key,
+            reason: "a quarantined replacement is pending recovery".into(),
+        })));
     }
 
     std::fs::create_dir_all(&container)?;
     let temp = container.join(format!("{TEMP_PREFIX}{}", uuid::Uuid::new_v4().simple()));
-    before_copy();
-    let staged = (|| -> Result<Result<PackageMetadata, String>, AwareError> {
-        copy_tree(current_root, &temp)?;
-        fault_at(call, FaultStep::Copy)?;
-        // Step 4, before the record is written: the copy must be exactly the
-        // bytes D and receipt K were computed from.
-        let copied_digest = crate::install::integrity::tree_digest(&temp)?;
-        let copied_key = receipt_key(&temp)?;
-        fault_at(call, FaultStep::Recheck)?;
-        if copied_digest != digest || copied_key != key {
-            return Ok(Err(format!(
-                "digest {digest} / receipt {key} became {copied_digest} / {copied_key}"
-            )));
-        }
-        let copied = crate::manifest::loader::load_agent(&temp.join("manifest.yaml"))?;
-        if copied.agent != id {
-            return Ok(Err(format!(
-                "its manifest id changed from {id:?} to {:?}",
-                copied.agent
-            )));
-        }
-        let record = PackageMetadata {
-            agent: copied.agent,
-            version: copied.version,
-            digest: digest.clone(),
-            receipt_key: key.clone(),
-            snapshotted_at: chrono::Utc::now().to_rfc3339(),
-        };
-        write_synced(
-            &temp.join(PACKAGE_FILE),
-            serde_yaml::to_string(&record)?.as_bytes(),
-        )?;
-        Ok(Ok(record))
-    })();
-    let record = match staged {
+    let record = match stage_package(current_root, &temp, &id, &digest, &key, call) {
         Ok(Ok(record)) => record,
         Ok(Err(reason)) => {
             let _ = std::fs::remove_dir_all(&temp);
@@ -734,32 +771,84 @@ fn snapshot_once(paths: &Paths, current_root: &Path, call: u32) -> Result<Attemp
         // Lost a race to an identical snapshot: use theirs, verified. If the
         // name cannot even be looked at, that error is the one to report.
         if probe(&package)?.is_some() {
-            return verify_existing(&package, &id, &digest, &key).map(Attempt::Done);
+            return verify_existing(&package, &id, &digest, &key).map(|package| {
+                Attempt::Done(SnapshotPublication {
+                    package,
+                    published: false,
+                })
+            });
         }
         return Err(error);
     }
     sync_parents(&package, &container)?;
-    Ok(Attempt::Done(StoredPackage {
-        root: package,
-        agent: record.agent,
-        version: record.version,
-        digest,
-        receipt_key: key,
+    Ok(Attempt::Done(SnapshotPublication {
+        package: StoredPackage {
+            root: package,
+            agent: record.agent,
+            version: record.version,
+            digest,
+            receipt_key: key,
+        },
+        published: true,
     }))
 }
 
-fn verify_existing(
+fn stage_package(
+    source: &Path,
+    temp: &Path,
+    id: &str,
+    digest: &str,
+    key: &str,
+    call: u32,
+) -> Result<Result<PackageMetadata, String>, AwareError> {
+    before_copy();
+    copy_tree(source, temp)?;
+    fault_at(call, FaultStep::Copy)?;
+    // Step 4, before the record is written: the copy must be exactly the
+    // bytes D and receipt K were computed from.
+    let copied_digest = crate::install::integrity::tree_digest(temp)?;
+    let copied_key = receipt_key(temp)?;
+    fault_at(call, FaultStep::Recheck)?;
+    if copied_digest != digest || copied_key != key {
+        return Ok(Err(format!(
+            "digest {digest} / receipt {key} became {copied_digest} / {copied_key}"
+        )));
+    }
+    let copied = crate::manifest::loader::load_agent(&temp.join("manifest.yaml"))?;
+    if copied.agent != id {
+        return Ok(Err(format!(
+            "its manifest id changed from {id:?} to {:?}",
+            copied.agent
+        )));
+    }
+    let record = PackageMetadata {
+        agent: copied.agent,
+        version: copied.version,
+        digest: digest.to_owned(),
+        receipt_key: key.to_owned(),
+        snapshotted_at: chrono::Utc::now().to_rfc3339(),
+    };
+    write_synced(
+        &temp.join(PACKAGE_FILE),
+        serde_yaml::to_string(&record)?.as_bytes(),
+    )?;
+    Ok(Ok(record))
+}
+
+pub(crate) fn verify_existing(
     package: &Path,
     id: &str,
     digest: &str,
     key: &str,
 ) -> Result<StoredPackage, AwareError> {
     verify_package(package, id, digest, key).map_err(|reason| {
-        AwareError::Validation(format!(
-            "[E_AGENT_STORE_INVALID] the stored package {} does not verify: {reason}. \
-             AWARE never repairs or replaces a stored package; move it aside by hand to let a fresh snapshot be taken",
-            package.display()
-        ))
+        AwareError::StoreInvalid(Box::new(InvalidPackage {
+            root: package.to_owned(),
+            agent: id.to_owned(),
+            digest: digest.to_owned(),
+            receipt_key: key.to_owned(),
+            reason,
+        }))
     })
 }
 
@@ -974,22 +1063,51 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_existing_package_makes_the_snapshot_refuse_and_is_left_untouched() {
+    fn a_corrupt_existing_package_refuses_a_snapshot_but_install_can_quarantine_it() {
         let (_tmp, paths) = home();
         let current = paths.agents_dir().join("alpha");
         write_agent(&current, "alpha", "1.0.0");
-        let package = snapshot(&paths, &current, &open(&paths).unwrap()).unwrap();
-        std::fs::write(package.root.join("skills").join("a.md"), "tampered").unwrap();
+        let store = open(&paths).unwrap();
+        let package = snapshot(&paths, &current, &store).unwrap();
+        let damaged = package.root.join("skills/a.md");
+        std::fs::write(&damaged, "tampered").unwrap();
 
-        let error = snapshot(&paths, &current, &open(&paths).unwrap())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("E_AGENT_STORE_INVALID"), "{error}");
-        assert!(error.contains("does not verify"), "{error}");
+        let AwareError::StoreInvalid(target) = snapshot(&paths, &current, &store).unwrap_err()
+        else {
+            panic!("expected typed store corruption");
+        };
+        assert_eq!(std::fs::read_to_string(&damaged).unwrap(), "tampered");
+        drop(store);
+        let exclusive = repair::exclusive(&paths).unwrap();
+        let repaired = repair::repair_package(&paths, &exclusive, &current, &target, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            std::fs::read_to_string(package.root.join("skills").join("a.md")).unwrap(),
-            "tampered",
-            "the store package must never be repaired or replaced"
+            std::fs::read_to_string(repaired.quarantined_to.join("skills/a.md")).unwrap(),
+            "tampered"
+        );
+        assert!(
+            repaired
+                .quarantined_to
+                .parent()
+                .unwrap()
+                .join("quarantine.json")
+                .is_file()
+        );
+        assert_eq!(
+            verify_existing(
+                &package.root,
+                "alpha",
+                &package.digest,
+                &package.receipt_key
+            )
+            .unwrap(),
+            package
+        );
+        assert!(
+            repair::repair_package(&paths, &exclusive, &current, &target, None)
+                .unwrap()
+                .is_none()
         );
     }
 

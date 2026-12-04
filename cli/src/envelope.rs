@@ -93,6 +93,7 @@ pub fn print_error(
 pub fn code_in(error: &AwareError) -> Option<&str> {
     let message = match error {
         AwareError::Recorded { code, .. } => return Some(code),
+        AwareError::StoreInvalid(_) => return Some("E_AGENT_STORE_INVALID"),
         AwareError::Validation(s)
         | AwareError::Conflict(s)
         | AwareError::NotFound(s)

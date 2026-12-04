@@ -391,7 +391,7 @@ fn import_one(
         return match super::verify_package(&dest, id, &digest, key) {
             Ok(_) => Ok(Outcome::AlreadyPresent),
             Err(reason) => Err(AwareError::Validation(format!(
-                "[E_AGENT_STORE_INVALID] the stored package {} does not verify: {reason}. AWARE never repairs or replaces a stored package; move it aside by hand",
+                "[E_AGENT_STORE_INVALID] the stored package {} does not verify: {reason}. legacy import keeps the existing entry in place",
                 dest.display()
             ))),
         };
