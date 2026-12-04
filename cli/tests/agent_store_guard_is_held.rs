@@ -254,7 +254,19 @@ const WRITERS: &[(&str, &str, &str)] = &[
     // Every migrate verb: before any verb reads an approval.
     ("commands/app_migrate.rs", "dispatch", "_cmd("),
     ("commands/agent.rs", "uninstall", "uninstall_agent("),
-    ("commands/agent.rs", "install", "install_agent_from_path("),
+    ("commands/agent.rs", "install", "install_local("),
+    ("commands/agent.rs", "op_cmd", "ops::lock("),
+    (
+        "install/registry.rs",
+        "install_registry_with_repair",
+        "promote_registry_install(",
+    ),
+    (
+        "install/store_only.rs",
+        "store_agent_from_registry",
+        "store_with_guard(",
+    ),
+    ("agent_store/repair.rs", "with_repair_retry", "run(&guard)"),
     (
         "commands/agent.rs",
         "update_one",
@@ -272,7 +284,15 @@ const OPEN: &str = "agent_store::open(";
 
 /// Findings for one writer: the guard must be taken, before `read`.
 fn writer_findings(label: &str, body: &str, read: &str) -> Vec<String> {
-    let Some(open) = body.find(OPEN) else {
+    let guard = [
+        OPEN,
+        "repair::with_install_guard(",
+        "repair::with_repair_retry(",
+    ]
+    .into_iter()
+    .filter_map(|call| body.find(call))
+    .min();
+    let Some(open) = guard else {
         return vec![format!(
             "{label}: never takes the store reference lock (`{OPEN}`)"
         )];
@@ -316,9 +336,9 @@ const GUARDED_SIGNATURES: &[(&str, &str)] = &[
     ("agent_resolution.rs", "resolve_agents"),
     ("app_lock.rs", "compile_to_disk"),
     ("app_lock.rs", "compile_to_disk_with_lock"),
-    ("install/registry.rs", "install_agent_from_registry"),
+    ("install/registry.rs", "promote_registry_install"),
     ("install/registry.rs", "update_agent_from_registry"),
-    ("install/local.rs", "install_agent_from_path"),
+    ("install/local.rs", "install_local"),
     ("install/local.rs", "install_app_from_path"),
     ("install/local.rs", "write_synthesized_agent"),
     ("install/local.rs", "remove_synthesized_agent"),
@@ -326,7 +346,8 @@ const GUARDED_SIGNATURES: &[(&str, &str)] = &[
     ("install/uninstall.rs", "uninstall_app"),
     ("install/rename.rs", "rename_app"),
     ("install/rename.rs", "duplicate_app"),
-    ("install/bundle.rs", "install_bundle"),
+    ("install/ops.rs", "commit_store_only"),
+    ("agent_store/repair.rs", "repair_package"),
     // Migrate's planner hashes working copies to propose targets.
     ("migration/plan.rs", "evaluate"),
     ("migration/plan.rs", "plan_rows"),

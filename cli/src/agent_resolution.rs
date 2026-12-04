@@ -620,7 +620,7 @@ enum Mode<'a> {
     /// store reference lock, under which the working copy is read with its
     /// swap lock held shared (#627).
     Run(Selection<'a>, &'a agent_store::RefGuard),
-    /// `aware app check`: read-only, writes nothing (except finishing an
+    /// `aware app check`: reporting only (except finishing an
     /// interrupted swap). Holds the store reference lock, so the approval,
     /// its archives and the store packages it judges are one consistent view.
     Check(&'a agent_store::RefGuard),
@@ -678,28 +678,17 @@ fn assess_agent(
     // #627: a run reads the working copy only under its swap lock, shared —
     // after recovering any interrupted swap of it — so it hashes and snapshots
     // a complete old or a complete new tree, never one being replaced.
-    // `aware app check` (read-only, writes nothing) takes no lock.
-    let _swap_read = match mode {
-        Mode::Run(_, guard)
-            if crate::manifest::loader::is_safe_segment(id)
-                && !crate::install::swap::is_swap_area(id) =>
-        {
-            Some(crate::install::swap::read_lock(paths, guard, &[id])?)
+    // Check keeps the same read lock through inspection, including across
+    // the two rename steps of an active replace.
+    let _swap_read = if crate::manifest::loader::is_safe_segment(id)
+        && !crate::install::swap::is_swap_area(id)
+    {
+        match mode {
+            Mode::Run(_, guard) => Some(crate::install::swap::read_lock(paths, guard, &[id])?),
+            Mode::Check(guard) => crate::install::swap::check_read_lock(paths, guard, id)?,
         }
-        // `aware app check` takes no lock and writes nothing — except here:
-        // an interrupted swap of this agent (an update killed between its two
-        // renames) is finished first, exactly as the run's own preflight would
-        // finish it, so the check answers what the run would do rather than
-        // "not installed" for as long as nobody runs the app (review #627-a).
-        Mode::Check(guard)
-            if crate::manifest::loader::is_safe_segment(id)
-                && !crate::install::swap::is_swap_area(id)
-                && crate::install::swap::has_pending(paths, id)? =>
-        {
-            drop(crate::install::swap::read_lock(paths, guard, &[id])?);
-            None
-        }
-        _ => None,
+    } else {
+        None
     };
 
     // The current working copy. "Uninstalled" means there is no `agents/<id>/`
@@ -834,9 +823,12 @@ fn assess_agent(
                 let package = agent_store::digest_container(paths, id, &required)?.join(&key);
                 // Absent only on NotFound; any other failure to look is the
                 // check failing, never "not stored yet" (review #626 round 4).
-                if agent_store::probe(&package)?.is_none()
-                    || agent_store::verify_package(&package, id, &required, &key).is_ok()
-                {
+                let usable = if agent_store::probe(&package)?.is_some() {
+                    agent_store::verify_package(&package, id, &required, &key).is_ok()
+                } else {
+                    !agent_store::repair::pending_for(paths, id, &required, &key)?
+                };
+                if usable {
                     own_is_approved_in_check = true;
                 } else {
                     notes.push(format!(
@@ -1085,9 +1077,14 @@ fn legacy_version_only(
             };
             let key = agent_store::receipt_key(current_root)?;
             let package = agent_store::digest_container(paths, id, &digest)?.join(&key);
-            if agent_store::probe(&package)?.is_some()
-                && let Err(reason) = agent_store::verify_package(&package, id, &digest, &key)
-            {
+            let unavailable = if agent_store::probe(&package)?.is_some() {
+                agent_store::verify_package(&package, id, &digest, &key).err()
+            } else if agent_store::repair::pending_for(paths, id, &digest, &key)? {
+                Some("a quarantined replacement is pending recovery".into())
+            } else {
+                None
+            };
+            if let Some(reason) = unavailable {
                 outcome.resolution = Resolution::DigestMismatch;
                 outcome.detail = format!(
                     "the stored snapshot of the installed {id} at {} does not verify: {reason}",

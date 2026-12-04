@@ -71,7 +71,7 @@ pub fn parse_only(text: &str) -> Result<(String, String), AwareError> {
         ))
     };
     let (agent, digest) = text.split_once('@').ok_or_else(invalid)?;
-    if !crate::manifest::loader::is_safe_segment(agent) || super::digest_hex(digest).is_none() {
+    if !super::is_store_agent_id(agent) || super::digest_hex(digest).is_none() {
         return Err(invalid());
     }
     Ok((agent.to_string(), digest.to_string()))
@@ -523,10 +523,19 @@ pub fn collect_at(
     // so under the exclusive lock nothing live owns one — but another GC that
     // has just released the lock may still be deleting its own trash, and a
     // `.tmp-*` could be an older CLI's: only old ones go (review round 1).
+    let pending_repairs = super::repair::pending_identities(paths)?;
+    let needed_for_repair = |path: &Path| -> Result<bool, AwareError> {
+        Ok(!pending_repairs.is_empty()
+            && crate::fs::entry_identity_if_exists(path)?
+                .is_some_and(|identity| pending_repairs.contains(&identity)))
+    };
     let mut leftovers: Vec<PathBuf> = Vec::new();
     if housekeeping {
         for leftover in &table.leftovers {
             let path = PathBuf::from(&leftover.path);
+            if needed_for_repair(&path)? {
+                continue;
+            }
             let age = match leftover.kind {
                 "trash" => TRASH_MIN_AGE,
                 "temp" => TEMP_MIN_AGE,
@@ -545,6 +554,13 @@ pub fn collect_at(
     let mut trash: Vec<PathBuf> = Vec::new();
     for gone in removable(&table, options) {
         let path = PathBuf::from(&gone.path);
+        if needed_for_repair(&path)? {
+            out.skipped.push(Skipped {
+                path: gone.path,
+                reason: "an interrupted repair still needs this package".into(),
+            });
+            continue;
+        }
         let container = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let to = container.join(format!("{TRASH_PREFIX}{}", uuid::Uuid::new_v4().simple()));
         // The record first: a crash after the rename must not leave a package

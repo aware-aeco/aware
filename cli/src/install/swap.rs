@@ -92,9 +92,10 @@ const SETTLED_PREFIX: &str = ".done-";
 #[serde(rename_all = "kebab-case")]
 pub enum Op {
     Install,
+    StoreOnly,
     Update,
     Uninstall,
-    /// A synthesized (app-backed) agent written over its previous copy.
+    /// A local or synthesized agent written over its previous copy.
     Replace,
 }
 
@@ -236,13 +237,21 @@ fn acquire<'g, S: AsRef<str>>(
     let mut files = Vec::with_capacity(ids.len());
     for id in &ids {
         let path = lock_path(paths, id);
-        let file = std::fs::OpenOptions::new()
+        let opened = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)
-            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            .open(&path);
+        let file = match opened {
+            Err(error) if !exclusive && write_denied(&error) => {
+                // An existing lock can still synchronize a read-only client.
+                // Keep the original error if no readable lock file exists.
+                std::fs::File::open(&path).map_err(|_| error)
+            }
+            result => result,
+        }
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         let locked = if exclusive {
             file.lock_exclusive()
         } else {
@@ -261,6 +270,31 @@ fn acquire<'g, S: AsRef<str>>(
         ids,
         _guard: PhantomData,
     })
+}
+
+fn write_denied(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+/// Checks can still inspect an approval on a read-only agents tree, provided
+/// there is no pending swap touching the working copy they need to inspect.
+pub(crate) fn check_read_lock<'g>(
+    paths: &Paths,
+    guard: &'g RefGuard,
+    id: &str,
+) -> Result<Option<SwapLocks<'g>>, AwareError> {
+    match read_lock(paths, guard, &[id]) {
+        Ok(locks) => Ok(Some(locks)),
+        Err(AwareError::Io(error))
+            if write_denied(&error) && pending_naming(paths, &[lock_key(id)])?.is_empty() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// For a reader of the current copies of `ids` (a run's preflight, compile's
@@ -307,6 +341,7 @@ pub fn pending_ids(paths: &Paths) -> Result<Vec<String>, AwareError> {
 
 /// Whether an unfinished (crashed or in-flight) swap names agent `id` — for a
 /// reader that takes no lock to decide whether it must recover first.
+#[cfg(test)]
 pub fn has_pending(paths: &Paths, id: &str) -> Result<bool, AwareError> {
     Ok(!pending_naming(paths, &[lock_key(id)])?.is_empty())
 }
@@ -888,6 +923,10 @@ pub fn begin<'g, S: AsRef<str>>(
 }
 
 impl Transaction<'_> {
+    pub(crate) fn set_staged(&mut self, staged: Staged) {
+        self.staged = Some(staged);
+    }
+
     pub(crate) fn set_receipt(&mut self, receipt: Option<ops::Receipt>) {
         self.receipt = receipt;
     }
@@ -1007,6 +1046,7 @@ impl Transaction<'_> {
                     )
                 })?;
                 hooks::after_rename(&step)?;
+                hooks::after_line(&format!("renamed {step}"))?;
                 sync_dirs(&[&agents, &dir])?;
                 journal.line(&format!("done {step}"))?;
             }
@@ -1019,6 +1059,7 @@ impl Transaction<'_> {
                     swap_io(&format!("move the new copy into {}", to.display()), error)
                 })?;
                 hooks::after_rename(&step)?;
+                hooks::after_line(&format!("renamed {step}"))?;
                 sync_dirs(&[&agents, &dir])?;
                 journal.line(&format!("done {step}"))?;
             }

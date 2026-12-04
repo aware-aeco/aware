@@ -301,7 +301,8 @@ An official bundle is `verified` only when its fresh registry binding, installat
 ├── command-policy.json.lock            # held by `aware policy` writers
 ├── agents/
 │   └── <agent-id>/                     # installed agent (manifest + skills + commands)
-├── agent-store-v2/<id>/<hex>/<key>/    # immutable stored versions (#626/#627); the only store GC touches
+├── agent-store-v2/<id>/<hex>/<key>/    # verified stored versions (#626/#627)
+├── agent-store-v2/.quarantine/        # preserved corrupt packages and repair records (#920)
 ├── agent-store/                        # the store of AWARE 0.149-0.151; read once, never written (#627-b)
 ├── agent-store-control/                # store.flock, leases/<run-id>.lease, refs/<id>/<hex>.last-needed, legacy-import.json, roots.yaml
 ├── agent-ops/                          # <hash>.json receipts, .locks/, .generations/
@@ -405,10 +406,13 @@ An agent may return a bounded structured failure with `code`, `phase`, `retryabl
 | `E_AGENT_OP_UNSETTLED` | 1 | The swap reached a decision and its durable effects still need recovery. Query the operation ID to reconcile the outcome. |
 | `E_AGENT_OP_STATE_UNREADABLE` | 1 | The receipt or generation counter could not be read or was invalid, or the counter is exhausted. |
 | `E_AGENT_ID_MISMATCH` | 8 | The staged manifest declares a different agent. |
+| `E_AGENT_PREVIOUS_CHANGED` | 8 | The installed digest differs from the replace expectation. |
+| `E_AGENT_STORE_INVALID` | 3 | The existing package failed verification. |
+| `E_AGENT_STORE_BUSY` | 8 | The exclusive store lock was busy or a run lease prevented repair. |
 | `E_AGENT_DIGEST_MISMATCH` | 8 | The staged tree or the working copy differs from the expected bytes. |
 | `E_AGENT_GENERATION_MISMATCH` | 8 | The working copy is at a different install generation. |
 | `E_AGENT_ALREADY_INSTALLED` | 8 | A working copy already exists. |
-| `E_AGENT_NOT_INSTALLED` | 7 | There is no working copy to remove or probe. |
+| `E_AGENT_NOT_INSTALLED` | 7 | There is no working copy to replace, remove or probe. |
 | `E_AGENT_SWAP_ROLLED_BACK` | 1 | The receipt records a failed swap that was rolled back. Replaying the request returns this code. |
 | `E_AGENT_INSTALL_FAILED`, `E_AGENT_UNINSTALL_FAILED`, `E_AGENT_OP_FAILED` | underlying status | The command failed without a more specific machine code. |
 
@@ -481,10 +485,9 @@ aware agent install <folder> [--expect-agent <id>] [--expect-digest sha256:<hex>
 
 AWARE copies the folder to a private staging directory and validates the
 staged manifest. That manifest picks the destination and its swap lock. Under
-the lock, AWARE checks the staged ID, tree digest and provenance key against
-the verified store package, then compares any supplied expectations. A
-mismatch leaves the working copy untouched. A snapshot of the refused staged
-bytes may remain in the store until GC collects it.
+the lock, AWARE checks the staged ID, tree digest and provenance key and
+compares any supplied expectations before publishing a store snapshot or
+making the copy live.
 
 For a local install without `--op-id`, the success envelope has
 `data { agent, version, digest, generation, receiptKey, effectiveSource, opId: null, replayed }`.
@@ -492,8 +495,93 @@ With `--op-id`, `data` is the operation's `aware.agent-op/v1` receipt plus
 `replayed` (see `aware agent op`), which carries the same fields.
 `effectiveSource` is the provenance object read from the verified package,
 or `null` if no provenance was recorded. Expectations and operation IDs are
-available for local folders. Applying them to a registry spec, bundle or
-`--store-only` returns `E_AGENT_EXPECT_LOCAL_ONLY` before fetching.
+available for local folders, including with `--store-only`. Applying them to
+a registry spec or bundle returns `E_AGENT_EXPECT_LOCAL_ONLY` before fetching.
+
+### `aware agent install <folder> --replace` (#920)
+
+```
+aware agent install <folder> --replace --expect-previous sha256:<old>
+                            [--expect-generation <u64>] [--expect-digest sha256:<new>]
+                            [--expect-agent <id>] [--op-id <opId>] [--json]
+```
+
+Replaces the installed agent named by the staged manifest. The previous digest
+is required. Under that agent's swap lock, AWARE recovers interrupted swaps
+and checks the installed tree's digest, the optional generation, and the staged
+identity and expectations before publishing or repairing a snapshot. Missing
+installs return `E_AGENT_NOT_INSTALLED` and mismatches leave the working copy
+unchanged. The outgoing copy is verified in the store and stamped last-needed
+when the swap runs. Existing byte pins and run leases continue to refer to
+their packages. Fresh compiles resolve the new working copy.
+
+A committed replacement advances the generation and records local provenance
+for the new folder. The JSON result adds `previousDigest` and, when a registry
+installation was replaced, `replacedSource: "registry"`. With `--op-id` the
+usual receipt has `op: "replace"`. A locked reader sees either complete copy.
+Recovery rolls back until the incoming rename succeeds, then commits forward.
+`--replace` and `--store-only` are mutually exclusive.
+
+### `aware agent install <folder> --store-only` (#920)
+
+```
+aware agent install <folder> --store-only [--expect-agent <id>]
+                            [--expect-digest sha256:<hex>] [--op-id <opId>] [--json]
+```
+
+Stages and validates the folder, discards any inherited install receipt, and
+stores a verified snapshot with local provenance. Expectations apply before
+publication. The working copy and its generation stay unchanged. AWARE stamps
+the package last-needed under the store reference lock. With `--op-id`, a
+durable intent lets a retry or `aware agent op` finish the publication and the
+`op: "store-only"` receipt even if the source folder has been removed.
+Before committing the receipt and discarding the stage, AWARE makes the
+publication durable, including when it reuses a snapshot already renamed into
+place by an earlier attempt.
+When no folder store-only install is staging, the next one removes abandoned
+stages from `agent-ops/.store-only/` and keeps stages named by an intent.
+
+A compatible local copy can restore normal execution of a digest-pinned
+approval. A different receipt key creates a separate store variant of the
+same bytes. Strict `--require-verified-agents` still requires trusted
+provenance and refuses a local-only copy.
+
+### Agent store repair by quarantine (#920)
+
+An install, replacement, or store-only install can repair a corrupt package
+when it has verified replacement bytes for the same agent, digest and
+receipt key. When a snapshot finds a damaged entry, AWARE releases its shared
+store guard and any operation and swap locks. It acquires the store reference
+lock exclusively and repeats its checks before moving anything.
+An inconclusive filesystem error leaves the entry in place. If a live run
+leases that physical package, `E_AGENT_STORE_BUSY` identifies the run. An
+unreadable potentially live lease also prevents repair.
+A directory in place of `.aware-package.yaml` is corruption. A permission
+error inspecting or reading the record is inconclusive.
+
+AWARE durably stages and verifies the replacement before writing a repair
+intent and moving the original. The preserved package and its
+`quarantine.json` audit record live in
+`agent-store-v2/.quarantine/<id>/<hex>/<key>-<timestamp>-<uuid8>/`. The
+replacement is published and verified under the same exclusive lock. A
+subsequent install or `aware doctor` completes an interrupted repair. Doctor
+reports the count and paths in `agent_store_quarantine`. Recovery and reporting
+recognize case aliases for agent directories that resolve to the same entry
+on the filesystem. Each event keeps the original directory as `package/`
+alongside its audit record. The
+`.quarantine` namespace is reserved within the agent store and excluded from
+store discovery and GC. Delete quarantined copies by hand after inspection if
+desired.
+
+Repairs print a warning to stderr and add
+`repaired: { quarantinedTo, reason }` to JSON install results and operation
+receipts. If the swap later refuses, the reported quarantine still happened
+and the working copy is unchanged. Runs, compiles, checks, refs and GC do
+not repair packages. An app check reports a corrupt candidate as unusable
+and gives it a stored resolution only when a canonical candidate verifies.
+It takes shared swap locks when available. If the swap-lock area cannot be
+written and no relevant swap is pending, the check can inspect the approval
+without a swap lock.
 
 ### `aware agent uninstall <agent>` (#919)
 
@@ -519,15 +607,17 @@ case variant can make an older generation check refuse.
 
 ### `aware agent op <opId> [--json]` (#919)
 
-Recovers any unfinished swap for this operation and answers exactly as a
-retry of the original command would. A committed receipt is the success
-`data`, plus `replayed: true`. A refused or failed receipt is the recorded
+Recovers any unfinished swap or folder store-only publication for this
+operation, including store repair from its staged copy when needed, and
+answers exactly as a retry of the original command would. A committed receipt
+is the success `data`, plus `replayed: true`. A refused or failed receipt is the recorded
 error: same `code` and exit status, with the receipt (plus `replayed`) as
 `error.details`. An op-id `install` / `uninstall` returns the same object as
 `data` on success and as `error.details` on a recorded refusal, so one parser
 reads all three. An operation still being settled returns
-`E_AGENT_OP_UNSETTLED`; ask again with the same ID. An unknown ID returns
-`E_AGENT_OP_NOT_FOUND`.
+`E_AGENT_OP_UNSETTLED`; ask again with the same ID. An intent that may have
+been published before a durability error also returns `E_AGENT_OP_UNSETTLED`.
+An unknown ID returns `E_AGENT_OP_NOT_FOUND`.
 
 IDs are case-sensitive and use `[A-Za-z0-9._-]{1,128}`. AWARE hashes the
 exact spelling for the receipt filename in `AWARE_HOME/agent-ops/` and saves
@@ -557,7 +647,7 @@ before the intent was recorded may leave no receipt.
 
 Puts exactly that registry release into the agent store **without making it the installed copy**, so `agents/<agent>/` — and so what every later `aware app compile` resolves — is left exactly as it is. It is how an approved app whose pinned version is no longer stored (`aware app check` → `pin-not-installed`, for example after `aware agent gc` removed it) gets its bytes back: when the fetched release has the pinned digest, `app check` says `stored` again and the run uses it. Success means the release is stored, not that a given approval is satisfied: a registry that serves other bytes under the same version (only the official registry binds a version to a `bundle-digest`) leaves the pin `pin-not-installed`, so a front door compares the reported `digest` with the pin. The release is fetched and verified by the same code as `agent install` (release binding, full validation, the official registry's `bundle-digest`, the install receipt), staged in a private temp directory, and published by the store's snapshot; no swap lock or swap transaction is taken and nothing under `agents/` is read or written. After the index is read (as for install), the store reference lock is held shared from the tarball fetch through the snapshot and the stamp, so GC cannot interleave. The package's last-needed stamp is set to now, so even a package no lock AWARE can find pins is kept for the recovery window (register the folder of such a lock with `aware agent refs roots add` to keep it for as long as the lock pins it). If that stamp cannot be written, a package this command just published still has a fresh window (its `snapshotted-at`; `stamped: false` and a warning), while for an already-stored package the command fails with `E_AGENT_STORE_STAMP` — the package is stored and verified, but its window was not restarted. Idempotent: an already-stored package is reused and only its stamp moves.
 
-Needs an exact `<agent>@<version>` (the **registry** version, as `agent describe <agent> --available` lists it); a name without `@<version>` (agent or bundle) fails with `E_AGENT_STORE_ONLY_NEEDS_VERSION` before anything is fetched, a local folder or a `<bundle>@…` with `E_AGENT_STORE_ONLY_REGISTRY` (exit 3); a version the registry does not have exits 7. Host plugins are not regenerated (nothing installed changed).
+Needs an exact `<agent>@<version>` (the **registry** version, as `agent describe <agent> --available` lists it); a name without `@<version>` (agent or bundle) fails with `E_AGENT_STORE_ONLY_NEEDS_VERSION` before anything is fetched, a `<bundle>@…` with `E_AGENT_STORE_ONLY_REGISTRY` (exit 3); a version the registry does not have exits 7. Host plugins are not regenerated (nothing installed changed).
 
 `--json` data: `{ "store-only": true, "agent", "version", "registry-key", "registry-version", "digest", "receipt-key", "path", "official-source", "already-stored", "stamped" }`. `stamped: false` (with a warning on stderr) means a newly published package is stored and verified but its last-needed time could not be recorded.
 

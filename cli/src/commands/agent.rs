@@ -4,6 +4,7 @@
 //! Phase v0.2 (install + validate): `install`, `uninstall`, `update`,
 //!   `validate`, `publish`.
 
+use crate::install::local::{InstallMode, InstallOutcome, LocalStage};
 use std::time::Instant;
 
 use clap::Subcommand;
@@ -47,14 +48,18 @@ pub enum AgentCommand {
     Install {
         /// Agent spec (`<name>[@version]`) or a local folder path.
         spec: String,
-        /// Put exactly `<name>@<version>` into the agent store WITHOUT making it
-        /// the installed copy (#645): the registry release is fetched and
-        /// verified as an install would, stored, and `agents/<name>` is left
-        /// alone — so an approved app pinning that version runs again
-        /// (`aware app check` → `stored`) while every later compile still
-        /// resolves the installed version. Registry releases only.
+        /// Store a local folder or exact registry release without installing it.
         #[arg(long)]
         store_only: bool,
+        /// Replace the installed copy of this local agent atomically.
+        #[arg(long, requires = "expect_previous", conflicts_with = "store_only")]
+        replace: bool,
+        /// Replace only a working copy with this tree digest.
+        #[arg(long, requires = "replace", value_parser = parse_tree_digest)]
+        expect_previous: Option<String>,
+        /// Replace only this home install generation.
+        #[arg(long, requires = "replace")]
+        expect_generation: Option<u64>,
         /// Require this agent id in the staged local manifest.
         #[arg(long)]
         expect_agent: Option<String>,
@@ -350,13 +355,25 @@ pub async fn dispatch(cmd: AgentCommand, ctx: &Context) -> Result<(), AwareError
         AgentCommand::Install {
             spec,
             store_only,
+            replace: _,
+            expect_previous,
+            expect_generation,
             expect_agent,
             expect_digest,
             op_id,
         } => install(
             ctx,
             &spec,
-            store_only,
+            if let Some(previous) = expect_previous.as_deref() {
+                InstallMode::Replace {
+                    previous,
+                    generation: expect_generation,
+                }
+            } else if store_only {
+                InstallMode::StoreOnly
+            } else {
+                InstallMode::Install
+            },
             InstallExpect {
                 agent: expect_agent.as_deref(),
                 digest: expect_digest.as_deref(),
@@ -1326,10 +1343,11 @@ fn receipt_data(receipt: &ops::Receipt, replayed: bool) -> Result<serde_json::Va
 #[derive(Default)]
 struct OpTrace {
     id: Option<String>,
-    /// The request this command made; `None` for `agent op`, which only reads.
+    /// The new request this command made, if any.
     draft: Option<ops::Receipt>,
     /// The answer came from a receipt recorded before this command ran.
     replayed: bool,
+    repaired: Option<crate::agent_store::repair::Repair>,
 }
 
 impl OpTrace {
@@ -1338,6 +1356,7 @@ impl OpTrace {
             id: Some(id.into()),
             draft: None,
             replayed: true,
+            ..Self::default()
         }
     }
 }
@@ -1346,8 +1365,14 @@ impl OpTrace {
 /// when one was recorded, so a refusal carries the same object `agent op`
 /// returns. A receipt of a different request (an op-id conflict) is not it.
 fn op_details(paths: &crate::paths::Paths, trace: &OpTrace) -> serde_json::Value {
+    let repair_details = || {
+        trace.repaired.as_ref().map_or(
+            serde_json::Value::Null,
+            |repair| serde_json::json!({ "repaired": repair }),
+        )
+    };
     let Some(id) = trace.id.as_deref() else {
-        return serde_json::Value::Null;
+        return repair_details();
     };
     match ops::read(paths, id) {
         Ok(Some(receipt))
@@ -1358,7 +1383,7 @@ fn op_details(paths: &crate::paths::Paths, trace: &OpTrace) -> serde_json::Value
         {
             receipt_data(&receipt, trace.replayed).unwrap_or(serde_json::Value::Null)
         }
-        _ => serde_json::Value::Null,
+        _ => repair_details(),
     }
 }
 
@@ -1395,18 +1420,36 @@ fn run_agent_op<T>(
     trace.draft = Some(draft.clone());
     let _lock = ops::lock(paths, guard, &draft.op_id)?;
     swap::recover_op(paths, guard, &draft.op_id)?;
+    ops::recover_store_only(paths, guard, &draft.op_id)?;
     if let Some(receipt) = ops::replay(paths, &draft)? {
         trace.replayed = true;
         receipt.result()?;
         return replay(&receipt);
     }
+    if draft.op != swap::Op::Uninstall {
+        draft.repaired =
+            crate::agent_store::repair::list(paths, Some(&draft.repair_owner()))?.pop();
+    }
     match run(&mut draft) {
         Err(error) => {
-            if envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED")
+            if matches!(error, AwareError::StoreRepairRestart)
+                || (matches!(error, AwareError::StoreInvalid(_)) && !guard.is_exclusive())
+                || ops::pending_store_only(paths, &draft.op_id)?
                 || swap::has_pending_op(paths, &draft.op_id)?
             {
                 return Err(error);
             }
+            // Unsettled work that this operation id does not own (a store
+            // repair interrupted before any swap or store-only intent named
+            // the op): the working copy never changed, so the op itself is a
+            // terminal failure. Recovery of the repair is the store's business.
+            let error = if envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED") {
+                AwareError::Internal(format!(
+                    "[{fallback}] the store repair this operation needed did not finish, and the installed copy was not changed; retry with a new operation id ({error})"
+                ))
+            } else {
+                error
+            };
             if let Some(receipt) = ops::read(paths, &draft.op_id)? {
                 // A live rollback already recorded the same terminal outcome
                 // that a recovery of this swap would have recorded.
@@ -1424,81 +1467,130 @@ fn run_agent_op<T>(
 fn install(
     ctx: &Context,
     spec: &str,
-    store_only: bool,
+    mode: InstallMode<'_>,
     expect: InstallExpect<'_>,
     op_id: Option<&str>,
 ) -> Result<(), AwareError> {
+    use crate::agent_store::repair;
+
     const COMMAND: &str = "agent install";
     const FALLBACK: &str = "E_AGENT_INSTALL_FAILED";
     let started = Instant::now();
     let path = std::path::Path::new(spec);
-    let local_options = expect.agent.is_some() || expect.digest.is_some() || op_id.is_some();
-    if !local_options && (store_only || !path.is_dir()) {
-        return if store_only {
+    let local_options = expect.agent.is_some()
+        || expect.digest.is_some()
+        || op_id.is_some()
+        || matches!(mode, InstallMode::Replace { .. });
+    if !local_options && !path.is_dir() {
+        return if matches!(mode, InstallMode::StoreOnly) {
             install_store_only(ctx, spec)
         } else {
             install_registry(ctx, spec)
         };
     }
+
     let mut trace = OpTrace::default();
-    let result = (|| {
-        // #627: an install creates a store reference (its snapshot) and swaps
-        // `agents/<id>` — the store reference lock first, swap locks inside.
-        let guard = crate::agent_store::open(&ctx.paths)?;
-        let run = |receipt: Option<&mut ops::Receipt>| {
-            if store_only || !path.is_dir() {
-                return Err(AwareError::Validation(
-                    "[E_AGENT_EXPECT_LOCAL_ONLY] agent expectations and operation ids require a local folder install; --store-only does not support them yet".into(),
-                ));
+    let mut repaired = None;
+    let mut stage = None;
+    let mut started_store_intent = false;
+    let result = repair::with_install_guard(&ctx.paths, |guard| {
+        let mut run = |mut receipt: Option<&mut ops::Receipt>| {
+            if let Some(report) = receipt.as_ref().and_then(|r| r.repaired.clone()) {
+                repaired = Some(report);
             }
-            crate::install::install_agent_from_path(
-                path,
-                &ctx.paths,
-                &crate::install::InstallSource::Local {
+            if stage.is_none() {
+                if !path.is_dir() {
+                    return Err(AwareError::Validation(
+                                "[E_AGENT_EXPECT_LOCAL_ONLY] agent expectations, replace and operation ids require a local folder install".into(),
+                            ));
+                }
+                let source = crate::install::InstallSource::Local {
                     path: path.display().to_string(),
-                },
-                &guard,
+                };
+                stage = Some(LocalStage::new(path, &ctx.paths, &source, mode)?);
+            }
+            let result = crate::install::local::install_local(
+                &mut stage,
+                &ctx.paths,
+                guard,
+                mode,
                 expect,
-                receipt,
-            )
+                receipt.as_deref_mut(),
+                &mut repaired,
+            );
+            if let Some(receipt) = receipt {
+                receipt.repaired = repaired.clone();
+            }
+            result
         };
-        if let Some(id) = op_id {
-            // Do not canonicalize: a successful retry may arrive after the
-            // caller removed the source folder.
+        let result = if let Some(id) = op_id {
             let absolute = std::path::absolute(path)?;
+            let (expect_previous, expect_generation) = match mode {
+                InstallMode::Replace {
+                    previous,
+                    generation,
+                } => (Some(previous), generation),
+                _ => (None, None),
+            };
             let request = ops::Request {
-                op: swap::Op::Install,
+                op: mode.op(),
                 target: &absolute.to_string_lossy(),
                 expect_agent: expect.agent,
                 expect_digest: expect.digest,
-                expect_generation: None,
-                expect_previous: None,
-                store_only,
+                expect_generation,
+                expect_previous,
+                store_only: matches!(mode, InstallMode::StoreOnly),
             };
             let draft = ops::Receipt::new(id, &request, expect.agent.unwrap_or(spec))?;
             run_agent_op(
                 &ctx.paths,
-                &guard,
+                guard,
                 &mut trace,
                 draft,
                 FALLBACK,
-                crate::install::local::InstallOutcome::replay,
+                |r| InstallOutcome::from_receipt(r, true),
                 |draft| run(Some(draft)),
             )
         } else {
             run(None)
+        };
+        if op_id.is_some()
+            && matches!(mode, InstallMode::StoreOnly)
+            && stage.is_none()
+            && matches!(result, Err(AwareError::StoreRepairRestart))
+        {
+            started_store_intent = true;
         }
-    })();
+        result.map(|mut outcome| {
+            if started_store_intent {
+                outcome.replayed = false;
+            }
+            outcome
+        })
+    });
+    trace.repaired = repaired;
     let installed = mutation_result(ctx, COMMAND, FALLBACK, started, &trace, result)?;
     if ctx.json {
         match op_id {
             Some(id) => print_op_receipt(ctx, COMMAND, id, installed.replayed, started)?,
             None => envelope::print_ok(COMMAND, &installed, started)?,
         }
+    } else if installed.store_only {
+        println!(
+            "✓ stored {} {} ({})",
+            installed.agent, installed.version, installed.digest
+        );
+    } else if installed.replaced_source.as_deref() == Some("registry") {
+        println!(
+            "✓ replaced the registry-installed {} with a local folder",
+            installed.agent
+        );
+    } else if installed.previous_digest.is_some() {
+        println!("✓ replaced {} from {}", installed.agent, path.display());
     } else {
         println!("✓ installed {} from {}", installed.agent, path.display());
     }
-    if !installed.replayed {
+    if !installed.replayed && !installed.store_only {
         let _ = auto_regenerate_plugins(ctx, Refresh::Missing);
         let _ = crate::commands::diagram::auto_regenerate(ctx);
     }
@@ -1507,10 +1599,29 @@ fn install(
 
 fn install_registry(ctx: &Context, spec: &str) -> Result<(), AwareError> {
     let index = crate::registry::fetch::fetch_index_for_install(&ctx.paths.cache_dir())?;
-    let guard = crate::agent_store::open(&ctx.paths)?;
+    let started = Instant::now();
+    let mut repaired = None;
+    let mut install = |id: &str, version: Option<&str>| {
+        crate::install::registry::install_registry_with_repair(
+            id,
+            version,
+            &ctx.paths,
+            &index,
+            &mut repaired,
+        )
+    };
     if index.bundles.contains_key(spec) {
-        let report = crate::install::install_bundle(spec, &ctx.paths, &index, &guard)?;
-        drop(guard);
+        let report = crate::install::bundle::install_bundle_with(spec, &index, install)?;
+        if ctx.json {
+            let mut data = serde_json::json!({ "bundle": report.bundle, "installed": report.installed, "failed": report.failed });
+            if let Some(repair) = repaired {
+                data["repaired"] = serde_json::to_value(repair)?;
+            }
+            envelope::print_ok("agent install", data, started)?;
+            let _ = auto_regenerate_plugins(ctx, Refresh::Missing);
+            let _ = crate::commands::diagram::auto_regenerate(ctx);
+            return Ok(());
+        }
         println!(
             "✓ bundle {}: {} installed, {} failed",
             report.bundle,
@@ -1535,14 +1646,32 @@ fn install_registry(ctx: &Context, spec: &str) -> Result<(), AwareError> {
         Some((i, v)) => (i, Some(v)),
         None => (spec, None),
     };
-    let outcome =
-        crate::install::install_agent_from_registry(id, version_pin, &ctx.paths, &index, &guard)?;
-    drop(guard);
-    println!(
-        "✓ installed {}{}",
-        outcome.agent,
-        held_back_suffix(&outcome)
-    );
+    let outcome = install(id, version_pin);
+    let trace = OpTrace {
+        repaired,
+        ..OpTrace::default()
+    };
+    let outcome = mutation_result(
+        ctx,
+        "agent install",
+        "E_AGENT_INSTALL_FAILED",
+        started,
+        &trace,
+        outcome,
+    )?;
+    if ctx.json {
+        let mut data = serde_json::json!({ "agent": outcome.agent, "registryVersion": outcome.registry_version });
+        if let Some(repair) = trace.repaired {
+            data["repaired"] = serde_json::to_value(repair)?;
+        }
+        envelope::print_ok("agent install", data, started)?;
+    } else {
+        println!(
+            "✓ installed {}{}",
+            outcome.agent,
+            held_back_suffix(&outcome)
+        );
+    }
     // Auto-regenerate host plugins (best-effort — failures don't tear down the install)
     let _ = auto_regenerate_plugins(ctx, Refresh::Missing);
     let _ = crate::commands::diagram::auto_regenerate(ctx);
@@ -1630,10 +1759,10 @@ fn uninstall(
 fn op_cmd(ctx: &Context, id: &str) -> Result<(), AwareError> {
     const COMMAND: &str = "agent op";
     let started = Instant::now();
-    let result = (|| {
-        let guard = crate::agent_store::open(&ctx.paths)?;
-        let _lock = ops::lock(&ctx.paths, &guard, id)?;
-        swap::recover_op(&ctx.paths, &guard, id)?;
+    let result = crate::agent_store::repair::with_repair_retry(&ctx.paths, |guard| {
+        let _lock = ops::lock(&ctx.paths, guard, id)?;
+        swap::recover_op(&ctx.paths, guard, id)?;
+        ops::recover_store_only(&ctx.paths, guard, id)?;
         let receipt = ops::read(&ctx.paths, id)?.ok_or_else(|| {
             AwareError::NotFound(format!(
                 "[E_AGENT_OP_NOT_FOUND] no receipt for operation {id}"
@@ -1643,7 +1772,14 @@ fn op_cmd(ctx: &Context, id: &str) -> Result<(), AwareError> {
         // recorded error, with the receipt as the error details.
         receipt.result()?;
         Ok(receipt)
-    })();
+    })
+    .map_err(|error| {
+        if matches!(error, AwareError::StoreInvalid(_)) {
+            ops::store_only_unsettled(id, error)
+        } else {
+            error
+        }
+    });
     let receipt = mutation_result(
         ctx,
         COMMAND,
@@ -1704,23 +1840,23 @@ fn install_store_only(ctx: &Context, spec: &str) -> Result<(), AwareError> {
         );
     }
     if ctx.json {
-        envelope::print_ok(
-            "agent install",
-            serde_json::json!({
-                "store-only": true,
-                "agent": stored.package.agent,
-                "version": stored.package.version,
-                "registry-key": stored.registry_key,
-                "registry-version": stored.registry_version,
-                "digest": stored.package.digest,
-                "receipt-key": stored.package.receipt_key,
-                "path": stored.package.root.display().to_string(),
-                "official-source": stored.official_source,
-                "already-stored": stored.already_stored,
-                "stamped": stored.stamp_warning.is_none(),
-            }),
-            started,
-        )?;
+        let mut data = serde_json::json!({
+            "store-only": true,
+            "agent": stored.package.agent,
+            "version": stored.package.version,
+            "registry-key": stored.registry_key,
+            "registry-version": stored.registry_version,
+            "digest": stored.package.digest,
+            "receipt-key": stored.package.receipt_key,
+            "path": stored.package.root.display().to_string(),
+            "official-source": stored.official_source,
+            "already-stored": stored.already_stored,
+            "stamped": stored.stamp_warning.is_none(),
+        });
+        if let Some(repair) = stored.repaired {
+            data["repaired"] = serde_json::to_value(repair)?;
+        }
+        envelope::print_ok("agent install", data, started)?;
     } else {
         println!(
             "\u{2713} {} {} {} ({}) from {}@{}; the installed copy was not changed",
@@ -4764,5 +4900,53 @@ mod catalog_check_tests {
             !catalog_content_eq(a, "not json"),
             "unparseable on-disk catalog → stale"
         );
+    }
+}
+
+#[cfg(test)]
+mod agent_op_tests {
+    use super::{OpTrace, ops, run_agent_op, swap};
+    use crate::error::AwareError;
+
+    #[test]
+    fn unsettled_work_the_op_does_not_own_records_a_terminal_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            aware_home: tmp.path().to_owned(),
+        };
+        let guard = crate::agent_store::open(&paths).unwrap();
+        let request = ops::Request {
+            op: swap::Op::Install,
+            target: "folder",
+            expect_agent: None,
+            expect_digest: None,
+            expect_generation: None,
+            expect_previous: None,
+            store_only: false,
+        };
+        let draft = ops::Receipt::new("repair-cut", &request, "agent").unwrap();
+        // A store repair interrupted before any swap or store-only intent
+        // named this op: nothing is pending for the op id.
+        let error = run_agent_op::<()>(
+            &paths,
+            &guard,
+            &mut OpTrace::default(),
+            draft,
+            "E_AGENT_INSTALL_FAILED",
+            |_| Ok(()),
+            |_| {
+                Err(AwareError::Internal(
+                    "[E_AGENT_OP_UNSETTLED] repair journal is pending".into(),
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::envelope::code_in(&error),
+            Some("E_AGENT_INSTALL_FAILED")
+        );
+        let receipt = ops::read(&paths, "repair-cut").unwrap().unwrap();
+        assert_eq!(receipt.outcome, ops::Outcome::Failed);
+        assert_eq!(receipt.code.as_deref(), Some("E_AGENT_INSTALL_FAILED"));
     }
 }

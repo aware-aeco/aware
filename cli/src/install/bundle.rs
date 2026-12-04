@@ -3,7 +3,8 @@
 //! Consumed by Task 11 (aware agent install <bundle>).
 
 use crate::error::AwareError;
-use crate::install::registry::{RegistryOutcome, install_agent_from_registry};
+use crate::install::registry::RegistryOutcome;
+#[cfg(test)]
 use crate::paths::Paths;
 use crate::registry::Index;
 
@@ -17,11 +18,22 @@ pub struct BundleReport {
     pub held_back: Vec<(String, RegistryOutcome)>,
 }
 
+#[cfg(test)]
 pub fn install_bundle(
     name: &str,
     paths: &Paths,
     index: &Index,
     guard: &crate::agent_store::RefGuard,
+) -> Result<BundleReport, AwareError> {
+    install_bundle_with(name, index, |id, version| {
+        crate::install::registry::install_agent_from_registry(id, version, paths, index, guard)
+    })
+}
+
+pub(crate) fn install_bundle_with(
+    name: &str,
+    index: &Index,
+    mut install: impl FnMut(&str, Option<&str>) -> Result<RegistryOutcome, AwareError>,
 ) -> Result<BundleReport, AwareError> {
     let bundle = index
         .bundles
@@ -37,7 +49,7 @@ pub fn install_bundle(
             Some((i, v)) => (i, Some(v)),
             None => (spec.as_str(), None),
         };
-        match install_agent_from_registry(id, version_pin, paths, index, guard) {
+        match install(id, version_pin) {
             Ok(outcome) => {
                 installed.push(spec.clone());
                 if outcome.held_back.is_some() {

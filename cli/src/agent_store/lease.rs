@@ -258,14 +258,35 @@ pub fn list(paths: &Paths) -> Result<Leases, AwareError> {
             );
         }
     };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == LEASE_EXT))
-        .collect();
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(LEASE_EXT))
+        {
+            files.push(path);
+        }
+    }
     files.sort();
     let mut out = Leases::default();
     for path in files {
+        match super::probe(&path) {
+            Ok(Some(meta)) if crate::fs::is_plain_file(&meta) => {}
+            Ok(None) => continue, // a completed run removed its lease
+            result => {
+                let problem = match result {
+                    Err(error) => error.to_string(),
+                    _ => "its lease is not a plain file".into(),
+                };
+                out.unreadable.push(UnreadableLease {
+                    path: path.display().to_string(),
+                    live: None,
+                    problem,
+                });
+                continue;
+            }
+        }
         let live = is_live(&path);
         let record = std::fs::read(&path)
             .map_err(|e| e.to_string())

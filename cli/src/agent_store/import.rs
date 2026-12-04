@@ -131,7 +131,7 @@ pub fn legacy_listing(paths: &Paths) -> Result<BTreeSet<String>, AwareError> {
         let Some(id_name) = id.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if !crate::manifest::loader::is_safe_segment(&id_name) || !id.path().is_dir() {
+        if !super::is_store_agent_id(&id_name) || !id.path().is_dir() {
             continue;
         }
         for (hex, hex_path) in names(&id.path())? {
@@ -391,7 +391,7 @@ fn import_one(
         return match super::verify_package(&dest, id, &digest, key) {
             Ok(_) => Ok(Outcome::AlreadyPresent),
             Err(reason) => Err(AwareError::Validation(format!(
-                "[E_AGENT_STORE_INVALID] the stored package {} does not verify: {reason}. AWARE never repairs or replaces a stored package; move it aside by hand",
+                "[E_AGENT_STORE_INVALID] the stored package {} does not verify: {reason}. legacy import keeps the existing entry in place",
                 dest.display()
             ))),
         };
@@ -430,7 +430,7 @@ fn import_one(
             std::io::Error::new(error.kind(), format!("{}: {error}", dest.display())).into(),
         );
     }
-    super::sync_parents(&dest, &container)?;
+    super::sync_to_store(paths, &dest)?;
     Ok(Outcome::Copied)
 }
 

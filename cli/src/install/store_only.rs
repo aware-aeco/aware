@@ -38,6 +38,7 @@ pub struct StoreOnly {
     /// be written: its window still counts from its fresh `snapshotted-at`.
     /// (For an already-stored package a failed stamp is an error.)
     pub stamp_warning: Option<String>,
+    pub(crate) repaired: Option<crate::agent_store::repair::Repair>,
 }
 
 /// Fetch, verify and store `id@version` from the registry. `agents/` is never
@@ -50,10 +51,17 @@ pub fn store_agent_from_registry(
     paths: &Paths,
     index: &Index,
 ) -> Result<StoreOnly, AwareError> {
-    let guard = crate::agent_store::open(paths)?;
-    let stored = store_with_guard(id, version, paths, index, &guard);
-    drop(guard);
-    stored
+    let mut repaired = None;
+    let mut prepared = None;
+    crate::agent_store::repair::with_install_guard(paths, |guard| {
+        if prepared.is_none() {
+            prepared = Some(stage_store_only(id, version, paths, index)?);
+        }
+        let stage = prepared
+            .as_ref()
+            .ok_or_else(|| AwareError::Internal("missing registry stage".into()))?;
+        store_with_guard(paths, guard, stage, &mut repaired)
+    })
 }
 
 /// Where a test can look in on a store-only fetch.
@@ -85,14 +93,23 @@ fn checkpoint(point: Point) {
 #[cfg(not(test))]
 fn checkpoint(_point: Point) {}
 
-fn store_with_guard(
+struct StoreStage {
+    _scratch: tempfile::TempDir,
+    root: std::path::PathBuf,
+    agent: String,
+    digest: String,
+    key: String,
+    registry_key: String,
+    registry_version: String,
+    official_source: bool,
+}
+
+fn stage_store_only(
     id: &str,
     version: &str,
     paths: &Paths,
     index: &Index,
-    guard: &RefGuard,
-) -> Result<StoreOnly, AwareError> {
-    crate::agent_store::guard::require_home(guard, paths)?;
+) -> Result<StoreStage, AwareError> {
     let index_entry = index
         .agents
         .get(id)
@@ -115,15 +132,45 @@ fn store_with_guard(
     let staging = scratch.path().join("staged");
     let digest = check.stage_receipted(&subdir, &agent, &staging)?;
     let key = crate::agent_store::receipt_key(&staging)?;
-    let already_stored = crate::agent_store::probe(
-        &crate::agent_store::digest_container(paths, &agent.agent, &digest)?.join(&key),
-    )?
-    .is_some();
-    let package = crate::agent_store::snapshot(paths, &staging, guard)?;
-    if package.digest != digest || package.receipt_key != key {
+    Ok(StoreStage {
+        _scratch: scratch,
+        root: staging,
+        agent: agent.agent,
+        digest,
+        key,
+        registry_key: id.into(),
+        registry_version: resolved.clone(),
+        official_source: index.trust == crate::registry::RegistryTrust::FreshOfficial,
+    })
+}
+
+fn store_with_guard(
+    paths: &Paths,
+    guard: &RefGuard,
+    stage: &StoreStage,
+    repaired: &mut Option<crate::agent_store::repair::Repair>,
+) -> Result<StoreOnly, AwareError> {
+    let publication = crate::agent_store::repair::snapshot_for_install(
+        paths,
+        guard,
+        &stage.root,
+        None,
+        repaired,
+    )?;
+    let already_stored = !publication.published && repaired.is_none();
+    let package = publication.package;
+    if package.agent != stage.agent
+        || package.digest != stage.digest
+        || package.receipt_key != stage.key
+    {
         return Err(AwareError::Internal(format!(
-            "store-only fetch of {id}@{resolved}: staged {digest} / {key} but stored {} / {}",
-            package.digest, package.receipt_key
+            "store-only fetch of {}@{}: staged {} / {} but stored {} / {}",
+            stage.registry_key,
+            stage.registry_version,
+            stage.digest,
+            stage.key,
+            package.digest,
+            package.receipt_key
         )));
     }
     // A fresh recovery window from now: an already-stored package keeps its
@@ -151,11 +198,12 @@ fn store_with_guard(
     };
     Ok(StoreOnly {
         package,
-        registry_key: id.to_string(),
-        registry_version: resolved.clone(),
-        official_source: index.trust == crate::registry::RegistryTrust::FreshOfficial,
+        registry_key: stage.registry_key.clone(),
+        registry_version: stage.registry_version.clone(),
+        official_source: stage.official_source,
         already_stored,
         stamp_warning,
+        repaired: repaired.clone(),
     })
 }
 

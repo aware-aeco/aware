@@ -32,6 +32,12 @@ pub enum AwareError {
     #[error("validation failed: {0}")]
     Validation(String),
 
+    #[error("validation failed: [E_AGENT_STORE_INVALID] the stored package {} does not verify: {}", .0.root.display(), .0.reason)]
+    StoreInvalid(Box<crate::agent_store::InvalidPackage>),
+
+    #[error("the repaired agent store package is ready for an install retry")]
+    StoreRepairRestart,
+
     #[error("network error: {0}")]
     Network(String),
 
@@ -126,7 +132,7 @@ impl AwareError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::NotYetImplemented(_) => 1,
-            Self::Validation(_) => 3,
+            Self::Validation(_) | Self::StoreInvalid(_) => 3,
             // A command-policy refusal is a permission refusal on every path,
             // carried structured so a run record keeps its code and rule.
             Self::AgentStructured { code, .. }
@@ -140,7 +146,11 @@ impl AwareError {
             Self::NotFound(_) => 7,
             Self::Conflict(_) => 8,
             Self::Recorded { exit_code, .. } => *exit_code,
-            Self::Io(_) | Self::Yaml(_) | Self::Json(_) | Self::Internal(_) => 1,
+            Self::Io(_)
+            | Self::Yaml(_)
+            | Self::Json(_)
+            | Self::Internal(_)
+            | Self::StoreRepairRestart => 1,
         }
     }
 }

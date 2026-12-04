@@ -54,6 +54,7 @@ pub struct RegistryOutcome {
     pub held_back: Option<HeldBack>,
 }
 
+#[cfg(test)]
 pub fn install_agent_from_registry(
     id: &str,
     version_pin: Option<&str>,
@@ -61,29 +62,108 @@ pub fn install_agent_from_registry(
     index: &Index,
     guard: &RefGuard,
 ) -> Result<RegistryOutcome, AwareError> {
-    // `id` is used as the key directly, exactly as before — resolving it through
-    // `resolve_key` here would quietly make `install <suffixed-id>` succeed where it has
-    // always errored, which is a behaviour change that does not belong in a bug fix.
+    let mut prepared = prepare_registry_install(id, version_pin, paths, index)?;
+    promote_registry_install(paths, guard, &mut prepared, &mut None)
+}
+
+pub(crate) fn install_registry_with_repair(
+    id: &str,
+    version_pin: Option<&str>,
+    paths: &Paths,
+    index: &Index,
+    repaired: &mut Option<crate::agent_store::repair::Repair>,
+) -> Result<RegistryOutcome, AwareError> {
+    let mut prepared = None;
+    crate::agent_store::repair::with_install_guard(paths, |guard| {
+        if prepared.is_none() {
+            prepared = Some(prepare_registry_install(id, version_pin, paths, index)?);
+        }
+        let stage = prepared
+            .as_mut()
+            .ok_or_else(|| AwareError::Internal("missing registry stage".into()))?;
+        promote_registry_install(paths, guard, stage, repaired)
+    })
+}
+
+struct RegistryStage {
+    incoming: Option<swap::Staged>,
+    digest: String,
+    outcome: RegistryOutcome,
+}
+
+fn prepare_registry_install(
+    id: &str,
+    version_pin: Option<&str>,
+    paths: &Paths,
+    index: &Index,
+) -> Result<RegistryStage, AwareError> {
     let index_entry = index
         .agents
         .get(id)
         .ok_or_else(|| AwareError::NotFound(format!("agent {id} not in registry")))?;
-    let staged = stage_release(id, version_pin, paths, index)?;
-    let agent = install_staged_registry(
-        &staged.subdir,
-        paths,
-        index.trust,
-        id,
-        staged.version,
+    let release = stage_release(id, version_pin, paths, index)?;
+    let check = ReleaseCheck {
+        trust: index.trust,
+        key: id,
+        registry_version: release.version,
         index_entry,
-        staged.release,
-        guard,
-    )?;
-    Ok(RegistryOutcome {
-        agent,
-        registry_version: staged.version.to_owned(),
-        held_back: staged.held_back,
+        release: release.release,
+    };
+    let (incoming, digest, agent) = stage_registry_tree(&release.subdir, paths, &check)?;
+    Ok(RegistryStage {
+        incoming: Some(incoming),
+        digest,
+        outcome: RegistryOutcome {
+            agent,
+            registry_version: release.version.to_owned(),
+            held_back: release.held_back,
+        },
     })
+}
+
+fn promote_registry_install(
+    paths: &Paths,
+    guard: &RefGuard,
+    stage: &mut RegistryStage,
+    repaired: &mut Option<crate::agent_store::repair::Repair>,
+) -> Result<RegistryOutcome, AwareError> {
+    let id = stage.outcome.agent.as_str();
+    let mut txn = swap::begin(paths, guard, &[id], None)?;
+    if crate::agent_store::probe(&paths.agents_dir().join(id))?.is_some() {
+        return Err(registry_already_installed(id));
+    }
+    let incoming = stage
+        .incoming
+        .as_ref()
+        .ok_or_else(|| AwareError::Internal("missing registry stage".into()))?
+        .incoming();
+    let package =
+        crate::agent_store::repair::snapshot_for_install(paths, guard, &incoming, None, repaired)?
+            .package;
+    if package.agent != id || package.digest != stage.digest {
+        return Err(AwareError::Conflict(
+            "[E_AGENT_DIGEST_MISMATCH] the staged registry bundle changed".into(),
+        ));
+    }
+    txn.set_staged(
+        stage
+            .incoming
+            .take()
+            .ok_or_else(|| AwareError::Internal("missing registry stage".into()))?,
+    );
+    txn.execute(
+        swap::Op::Install,
+        Some(id),
+        Some(stage.digest.clone()),
+        Vec::new(),
+    )?;
+    Ok(stage.outcome.clone())
+}
+
+fn registry_already_installed(id: &str) -> AwareError {
+    AwareError::Conflict(format!(
+        "agent {id} already installed; use `aware agent update {id}` to refresh"
+    ))
 }
 
 /// A registry release fetched, extracted and checked into scratch, ready for the install or
@@ -347,61 +427,19 @@ impl ReleaseCheck<'_> {
     }
 }
 
-// The registry entry's four views (key, version, entry, release) travel
-// separately because the tests drive each one; plus paths, trust and guard.
-#[allow(clippy::too_many_arguments)]
-fn install_staged_registry(
+fn stage_registry_tree(
     src: &Path,
     paths: &Paths,
-    trust: RegistryTrust,
-    key: &str,
-    registry_version: &str,
-    index_entry: &crate::registry::IndexEntry,
-    release: &crate::registry::VersionEntry,
-    guard: &RefGuard,
-) -> Result<String, AwareError> {
-    let release_check = ReleaseCheck {
-        trust,
-        key,
-        registry_version,
-        index_entry,
-        release,
-    };
-    let agent = release_check.validated_manifest(src)?;
+    check: &ReleaseCheck<'_>,
+) -> Result<(swap::Staged, String, String), AwareError> {
+    let agent = check.validated_manifest(src)?;
     let dst = paths.agents_dir().join(&agent.agent);
     if dst.exists() {
-        return Err(AwareError::Conflict(format!(
-            "agent {} already installed; use `aware agent update {}` to refresh",
-            agent.agent, agent.agent
-        )));
+        return Err(registry_already_installed(&agent.agent));
     }
-    // #627: staged inside the swap area (same volume as `agents/`, a fresh
-    // directory per install, so two installs never share or delete each
-    // other's staging), digest-checked, receipted and snapshotted BEFORE any
-    // lock is taken; then moved in by one journaled swap under the agent's
-    // swap lock. A failure anywhere installs nothing; the staging is removed.
     let staged = swap::Staged::new(paths)?;
-    let staging = staged.incoming();
-    let digest = release_check.stage_receipted(src, &agent, &staging)?;
-    // #626: snapshot the staged tree BEFORE promotion, so a snapshot failure
-    // refuses the install with nothing installed.
-    crate::agent_store::snapshot(paths, &staging, guard)?;
-    let txn = swap::begin(paths, guard, &[agent.agent.as_str()], Some(staged))?;
-    // Re-checked under the lock: a concurrent install of the same id may have
-    // finished while this one staged.
-    if crate::agent_store::probe(&dst)?.is_some() {
-        return Err(AwareError::Conflict(format!(
-            "agent {} already installed; use `aware agent update {}` to refresh",
-            agent.agent, agent.agent
-        )));
-    }
-    txn.execute(
-        swap::Op::Install,
-        Some(&agent.agent),
-        Some(digest),
-        Vec::new(),
-    )?;
-    Ok(agent.agent)
+    let digest = check.stage_receipted(src, &agent, &staged.incoming())?;
+    Ok((staged, digest, agent.agent))
 }
 
 /// Resolve `<key>[@version]`, fetch the tarball (cache → `file://` → network),
@@ -1235,15 +1273,16 @@ mod tests {
             bundle_digest: None,
         };
 
-        let error = install_staged_registry(
+        let error = stage_registry_tree(
             &src,
             &paths,
-            RegistryTrust::Unverified,
-            "probe",
-            "1.0.0",
-            &entry,
-            &release,
-            &crate::agent_store::open(&paths).unwrap(),
+            &ReleaseCheck {
+                trust: RegistryTrust::Unverified,
+                key: "probe",
+                registry_version: "1.0.0",
+                index_entry: &entry,
+                release: &release,
+            },
         )
         .unwrap_err();
 
@@ -1277,15 +1316,16 @@ mod tests {
             bundle_digest: None,
         };
 
-        let error = install_staged_registry(
+        let error = stage_registry_tree(
             &src,
             &paths,
-            RegistryTrust::Unverified,
-            "future-agent",
-            "1.0.0",
-            &entry,
-            &release,
-            &crate::agent_store::open(&paths).unwrap(),
+            &ReleaseCheck {
+                trust: RegistryTrust::Unverified,
+                key: "future-agent",
+                registry_version: "1.0.0",
+                index_entry: &entry,
+                release: &release,
+            },
         )
         .unwrap_err();
 

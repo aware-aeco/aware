@@ -23,7 +23,7 @@ use crate::paths::Paths;
 const STAMP_EXT: &str = "last-needed";
 
 fn refs_dir(paths: &Paths, id: &str) -> Result<PathBuf, AwareError> {
-    if !crate::manifest::loader::is_safe_segment(id) {
+    if !super::is_store_agent_id(id) {
         return Err(AwareError::Validation(format!(
             "[E_AGENT_STORE_INVALID] agent id {id:?} is not a plain name"
         )));

@@ -453,7 +453,7 @@ fn store_only_refuses_anything_but_an_exact_registry_release() {
     std::fs::create_dir_all(&folder).unwrap();
     let (code, error) = fx.fails(&["agent", "install", folder.to_str().unwrap(), "--store-only"]);
     assert_eq!(code, 3, "{error}");
-    assert!(error.contains("E_AGENT_STORE_ONLY_REGISTRY"), "{error}");
+    assert!(error.contains("no manifest.yaml"), "{error}");
 
     // A bundle is refused by name once the index says it is one.
     let (code, error) = fx.fails(&["agent", "install", "verbots@1", "--store-only"]);
