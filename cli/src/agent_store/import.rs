@@ -430,7 +430,7 @@ fn import_one(
             std::io::Error::new(error.kind(), format!("{}: {error}", dest.display())).into(),
         );
     }
-    super::sync_parents(&dest, &container)?;
+    super::sync_to_store(paths, &dest)?;
     Ok(Outcome::Copied)
 }
 

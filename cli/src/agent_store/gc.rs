@@ -523,12 +523,17 @@ pub fn collect_at(
     // so under the exclusive lock nothing live owns one — but another GC that
     // has just released the lock may still be deleting its own trash, and a
     // `.tmp-*` could be an older CLI's: only old ones go (review round 1).
-    let pending_repairs = super::repair::pending_paths(paths)?;
+    let pending_repairs = super::repair::pending_identities(paths)?;
+    let needed_for_repair = |path: &Path| -> Result<bool, AwareError> {
+        Ok(!pending_repairs.is_empty()
+            && crate::fs::entry_identity_if_exists(path)?
+                .is_some_and(|identity| pending_repairs.contains(&identity)))
+    };
     let mut leftovers: Vec<PathBuf> = Vec::new();
     if housekeeping {
         for leftover in &table.leftovers {
             let path = PathBuf::from(&leftover.path);
-            if pending_repairs.contains(&path) {
+            if needed_for_repair(&path)? {
                 continue;
             }
             let age = match leftover.kind {
@@ -549,7 +554,7 @@ pub fn collect_at(
     let mut trash: Vec<PathBuf> = Vec::new();
     for gone in removable(&table, options) {
         let path = PathBuf::from(&gone.path);
-        if pending_repairs.contains(&path) {
+        if needed_for_repair(&path)? {
             out.skipped.push(Skipped {
                 path: gone.path,
                 reason: "an interrupted repair still needs this package".into(),

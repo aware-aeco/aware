@@ -390,6 +390,21 @@ fn verify_package_with(
         )));
     }
     let record_path = dir.join(PACKAGE_FILE);
+    match probe(&record_path).map_err(|error| Verification::inconclusive(error.to_string()))? {
+        Some(meta) if crate::fs::is_plain_file(&meta) => {}
+        Some(_) => {
+            return Err(Verification::corrupt(format!(
+                "{} is not a plain file",
+                record_path.display()
+            )));
+        }
+        None => {
+            return Err(Verification::corrupt(format!(
+                "{} is missing",
+                record_path.display()
+            )));
+        }
+    }
     let record_bytes = std::fs::read(&record_path).map_err(|e| {
         let reason = format!("cannot read {}: {e}", record_path.display());
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -676,8 +691,8 @@ fn next_call() -> u32 {
 ///    working copy changed during the copy — retry once, then refuse;
 /// 5. one rename publishes it; if the name appeared concurrently, that package
 ///    is verified and used instead, and only our temp dir is removed;
-/// 6. durability: Unix fsyncs the package, digest and id directories; Windows
-///    renames with `MoveFileExW(MOVEFILE_WRITE_THROUGH)`.
+/// 6. durability: Unix fsyncs the package and its parents through the store
+///    root; Windows renames with `MoveFileExW(MOVEFILE_WRITE_THROUGH)`.
 ///
 /// Requires the store reference lock (`guard`, #627): a snapshot creates the
 /// store reference a lock or a run is about to rely on.
@@ -779,7 +794,7 @@ fn snapshot_once(paths: &Paths, current_root: &Path, call: u32) -> Result<Attemp
         }
         return Err(error);
     }
-    sync_parents(&package, &container)?;
+    sync_to_store(paths, &package)?;
     Ok(Attempt::Done(SnapshotPublication {
         package: StoredPackage {
             root: package,
@@ -940,25 +955,16 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), AwareError> {
     Ok(())
 }
 
-/// Make the rename durable before anything is promoted on top of it — a
-/// failure is an error, not a skipped step, because promotion relies on it.
-/// Directory handles cannot be flushed portably on Windows, where the
-/// write-through move above carries this instead.
-#[cfg(unix)]
-fn sync_parents(package: &Path, container: &Path) -> Result<(), AwareError> {
-    for dir in [Some(package), Some(container), container.parent()]
-        .into_iter()
-        .flatten()
-    {
-        std::fs::File::open(dir)
-            .and_then(|handle| handle.sync_all())
-            .map_err(|e| std::io::Error::new(e.kind(), format!("fsync {}: {e}", dir.display())))?;
+/// Flush a publication and its directory entries up through the store root.
+/// On Windows, the write-through rename provides the durability instead.
+pub(crate) fn sync_to_store(paths: &Paths, dir: &Path) -> Result<(), AwareError> {
+    let root = paths.agent_store_dir();
+    for parent in dir.ancestors() {
+        crate::fs::sync_dir(parent)?;
+        if parent == root {
+            break;
+        }
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn sync_parents(_package: &Path, _container: &Path) -> Result<(), AwareError> {
     Ok(())
 }
 
@@ -1073,6 +1079,31 @@ mod tests {
         assert_ne!(receipted.receipt_key, NO_RECEIPT);
         assert_eq!(receipt_rank(&receipted.root), 2);
         assert_eq!(receipt_rank(&local.root), 3);
+    }
+
+    #[test]
+    fn denied_package_metadata_inspection_is_inconclusive() {
+        let (_tmp, paths) = home();
+        let source = paths.agents_dir().join("alpha");
+        write_agent(&source, "alpha", "1.0.0");
+        let store = open(&paths).unwrap();
+        let package = snapshot(&paths, &source, &store).unwrap();
+
+        inject_stat_error(
+            &package.root.join(PACKAGE_FILE),
+            std::io::ErrorKind::PermissionDenied,
+        );
+        let result = verify_package_with(
+            &package.root,
+            &package.agent,
+            &package.digest,
+            &package.receipt_key,
+            crate::install::integrity::tree_digest,
+        );
+        clear_stat_error();
+        let error = result.expect_err("metadata inspection must fail");
+        assert!(!error.corruption);
+        assert!(error.reason.contains(PACKAGE_FILE));
     }
 
     #[test]

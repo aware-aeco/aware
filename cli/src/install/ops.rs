@@ -445,20 +445,25 @@ fn finish_store_only(
         if let Some(report) = crate::agent_store::repair::list(paths, Some(&owner))?.pop() {
             receipt.repaired = Some(report);
         }
-        let package = crate::agent_store::repair::snapshot_for_install(
+        let publication = crate::agent_store::repair::snapshot_for_install(
             paths,
             guard,
             &working,
             Some(&owner),
             &mut receipt.repaired,
-        )?
-        .package;
+        )?;
+        let package = publication.package;
         if package.agent != receipt.agent || package.digest != digest || package.receipt_key != key
         {
             return Err(state_error(
                 &stage,
                 "published package differs from the intent",
             ));
+        }
+        // A previous attempt may have renamed the package before its
+        // directory sync completed. Keep the intent and stage on failure.
+        if !publication.published {
+            crate::agent_store::sync_to_store(paths, &package.root)?;
         }
         crate::agent_store::stamps::stamp(paths, &package.agent, &package.digest, None)?;
         write(paths, &receipt)?;
@@ -701,6 +706,53 @@ mod tests {
             assert!(!paths.agents_dir().exists());
             assert!(!journal.exists());
         }
+    }
+
+    #[test]
+    fn store_only_recovery_retries_publication_sync_before_committing() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            aware_home: temp.path().join("home"),
+        };
+        let guard = crate::agent_store::open(&paths).unwrap();
+        let (stage, receipt) = stage_alpha(&paths);
+        let _op_lock = lock(&paths, &guard, &receipt.op_id).unwrap();
+        let staged_path = stage.path().to_path_buf();
+        let container = crate::agent_store::digest_container(
+            &paths,
+            "alpha",
+            receipt.digest.as_deref().unwrap(),
+        )
+        .unwrap();
+        let package = container.join(crate::agent_store::NO_RECEIPT);
+
+        crate::fs::inject_dir_sync_failure(&package);
+        let error = commit_store_only(&paths, &guard, stage, &receipt).unwrap_err();
+        assert_eq!(
+            crate::envelope::code_in(&error),
+            Some("E_AGENT_OP_UNSETTLED")
+        );
+        assert!(package.is_dir());
+
+        for dir in [&package, &container, &paths.agent_store_dir()] {
+            crate::fs::inject_dir_sync_failure(dir);
+            let error = recover_store_only(&paths, &guard, &receipt.op_id).unwrap_err();
+            assert_eq!(
+                crate::envelope::code_in(&error),
+                Some("E_AGENT_OP_UNSETTLED")
+            );
+            assert!(pending_store_only(&paths, &receipt.op_id).unwrap());
+            assert!(staged_path.is_dir());
+            assert!(read(&paths, &receipt.op_id).unwrap().is_none());
+        }
+
+        recover_store_only(&paths, &guard, &receipt.op_id).unwrap();
+        assert_eq!(
+            read(&paths, &receipt.op_id).unwrap().unwrap().outcome,
+            Outcome::Committed
+        );
+        assert!(!pending_store_only(&paths, &receipt.op_id).unwrap());
+        assert!(!staged_path.exists());
     }
 
     #[test]

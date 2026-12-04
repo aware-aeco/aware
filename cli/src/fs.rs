@@ -526,6 +526,14 @@ pub(crate) fn entry_identity(path: &Path) -> std::io::Result<(u64, u64, u64)> {
     ))
 }
 
+pub(crate) fn entry_identity_if_exists(path: &Path) -> std::io::Result<Option<(u64, u64, u64)>> {
+    match entry_identity(path) {
+        Ok(identity) => Ok(Some(identity)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Run `op`, retrying for up to two seconds while Windows reports the target
 /// as transiently held: `ERROR_ACCESS_DENIED` (5, also what a file in a
 /// delete-pending state or a directory with an open child returns) or
@@ -613,10 +621,28 @@ pub(crate) fn rename_dir_no_replace(source: &Path, destination: &Path) -> std::i
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static DIR_SYNC_FAULT: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn inject_dir_sync_failure(dir: &Path) {
+    DIR_SYNC_FAULT.with(|fault| *fault.borrow_mut() = Some(dir.to_path_buf()));
+}
+
 /// Make a directory's entries durable (Unix: fsync the directory). A no-op on
 /// Windows, where directory handles cannot be flushed portably and the
 /// write-through moves above carry durability instead.
 pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if DIR_SYNC_FAULT.with(|fault| fault.borrow_mut().take_if(|path| path == dir).is_some()) {
+        return Err(std::io::Error::other(format!(
+            "injected directory sync failure at {}",
+            dir.display()
+        )));
+    }
     #[cfg(unix)]
     {
         std::fs::File::open(dir)

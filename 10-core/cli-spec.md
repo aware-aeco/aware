@@ -535,6 +535,9 @@ publication. The working copy and its generation stay unchanged. AWARE stamps
 the package last-needed under the store reference lock. With `--op-id`, a
 durable intent lets a retry or `aware agent op` finish the publication and the
 `op: "store-only"` receipt even if the source folder has been removed.
+Before committing the receipt and discarding the stage, AWARE makes the
+publication durable, including when it reuses a snapshot already renamed into
+place by an earlier attempt.
 When no folder store-only install is staging, the next one removes abandoned
 stages from `agent-ops/.store-only/` and keeps stages named by an intent.
 
@@ -553,6 +556,8 @@ lock exclusively and repeats its checks before moving anything.
 An inconclusive filesystem error leaves the entry in place. If a live run
 leases that physical package, `E_AGENT_STORE_BUSY` identifies the run. An
 unreadable potentially live lease also prevents repair.
+A directory in place of `.aware-package.yaml` is corruption. A permission
+error inspecting or reading the record is inconclusive.
 
 AWARE durably stages and verifies the replacement before writing a repair
 intent and moving the original. The preserved package and its
@@ -560,8 +565,10 @@ intent and moving the original. The preserved package and its
 `agent-store-v2/.quarantine/<id>/<hex>/<key>-<timestamp>-<uuid8>/`. The
 replacement is published and verified under the same exclusive lock. A
 subsequent install or `aware doctor` completes an interrupted repair. Doctor
-reports the count and paths in `agent_store_quarantine`. Each event keeps the
-original directory as `package/` alongside its audit record. The
+reports the count and paths in `agent_store_quarantine`. Recovery and reporting
+recognize case aliases for agent directories that resolve to the same entry
+on the filesystem. Each event keeps the original directory as `package/`
+alongside its audit record. The
 `.quarantine` namespace is reserved within the agent store and excluded from
 store discovery and GC. Delete quarantined copies by hand after inspection if
 desired.

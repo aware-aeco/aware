@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -186,12 +187,21 @@ fn intent_path(event: &Path, intent: &Intent) -> PathBuf {
     crate::fs::containing_dir(event).join(format!("{}{INTENT_SUFFIX}", intent.event))
 }
 
-fn sync_to_store(paths: &Paths, dir: &Path) -> Result<(), AwareError> {
-    for parent in dir.ancestors() {
-        crate::fs::sync_dir(parent)?;
-        if parent == paths.agent_store_dir() {
-            break;
-        }
+fn validate_journal_path(event: &Path, intent: &Intent, journal: &Path) -> Result<(), AwareError> {
+    let expected = intent_path(event, intent);
+    // The leaf name is generated from the event. Compare its containing
+    // directory physically so case aliases work without accepting hard links
+    // to the journal under a different name or directory.
+    if expected.file_name() != journal.file_name()
+        || crate::fs::entry_identity_if_exists(crate::fs::containing_dir(&expected))?
+            != Some(crate::fs::entry_identity(crate::fs::containing_dir(
+                journal,
+            ))?)
+    {
+        return Err(invalid(
+            journal,
+            "repair intent is filed under a different identity",
+        ));
     }
     Ok(())
 }
@@ -262,7 +272,7 @@ pub(crate) fn repair_package(
     let event = event_dir(paths, &intent)?;
     let parent = crate::fs::containing_dir(&event);
     std::fs::create_dir_all(parent)?;
-    sync_to_store(paths, parent)?;
+    super::sync_to_store(paths, parent)?;
     let stage = container.join(stage_name(&intent.event));
     let journal = intent_path(&event, &intent);
     if super::probe(&event)?.is_some()
@@ -283,7 +293,7 @@ pub(crate) fn repair_package(
         .map_err(|reason| invalid(source, reason))?;
         super::verify_existing(&stage, &intent.agent, &intent.digest, &intent.receipt_key)?;
         crate::fs::sync_tree(&stage)?;
-        sync_to_store(paths, &container)?;
+        super::sync_to_store(paths, &container)?;
         write_record(&journal, &intent)
     })();
     if let Err(error) = prepare {
@@ -330,12 +340,7 @@ fn checkpoint(step: &str) -> Result<(), AwareError> {
 
 fn finish(paths: &Paths, journal: &Path, intent: &Intent) -> Result<Option<Repair>, AwareError> {
     let event = event_dir(paths, intent)?;
-    if intent_path(&event, intent) != journal {
-        return Err(invalid(
-            journal,
-            "repair intent is filed under a different identity",
-        ));
-    }
+    validate_journal_path(&event, intent, journal)?;
     let container = super::digest_container(paths, &intent.agent, &intent.digest)?;
     let canonical = container.join(&intent.receipt_key);
     let stage = container.join(stage_name(&intent.event));
@@ -368,7 +373,7 @@ fn finish(paths: &Paths, journal: &Path, intent: &Intent) -> Result<Option<Repai
         ensure_unleased(paths, &target)?;
         super::verify_existing(&stage, &intent.agent, &intent.digest, &intent.receipt_key)?;
         std::fs::create_dir_all(&event)?;
-        sync_to_store(paths, &event)?;
+        super::sync_to_store(paths, &event)?;
         crate::fs::rename_dir_no_replace(&canonical, &quarantine)?;
         checkpoint("quarantine rename")?;
     }
@@ -392,7 +397,7 @@ fn finish(paths: &Paths, journal: &Path, intent: &Intent) -> Result<Option<Repai
         &intent.digest,
         &intent.receipt_key,
     )?;
-    super::sync_parents(&canonical, &container)?;
+    super::sync_to_store(paths, &canonical)?;
     clean_intent(&stage, journal)?;
     Ok(Some(Repair {
         quarantined_to: quarantine,
@@ -443,20 +448,19 @@ fn pending(paths: &Paths) -> Result<Vec<PathBuf>, AwareError> {
         .collect())
 }
 
-/// Paths a GC apply must retain until interrupted repairs finish.
-pub(crate) fn pending_paths(paths: &Paths) -> Result<Vec<PathBuf>, AwareError> {
-    let mut protected = Vec::new();
+/// Existing entries a GC apply must retain until interrupted repairs finish.
+pub(crate) fn pending_identities(paths: &Paths) -> Result<HashSet<(u64, u64, u64)>, AwareError> {
+    let mut protected = HashSet::new();
     for journal in pending(paths)? {
         let intent = read_record(&journal)?;
-        if intent_path(&event_dir(paths, &intent)?, &intent) != journal {
-            return Err(invalid(
-                &journal,
-                "repair intent is filed under a different identity",
-            ));
-        }
+        validate_journal_path(&event_dir(paths, &intent)?, &intent, &journal)?;
         let container = super::digest_container(paths, &intent.agent, &intent.digest)?;
-        protected.push(container.join(&intent.receipt_key));
-        protected.push(container.join(stage_name(&intent.event)));
+        for path in [
+            container.join(&intent.receipt_key),
+            container.join(stage_name(&intent.event)),
+        ] {
+            protected.extend(crate::fs::entry_identity_if_exists(&path)?);
+        }
     }
     Ok(protected)
 }
@@ -526,7 +530,9 @@ pub(crate) fn list(paths: &Paths, operation: Option<&str>) -> Result<Vec<Repair>
             continue;
         }
         let intent = read_record(&record)?;
-        if event_dir(paths, &intent)? != entry {
+        if crate::fs::entry_identity_if_exists(&event_dir(paths, &intent)?)?
+            != Some(crate::fs::entry_identity(&entry)?)
+        {
             return Err(invalid(
                 &entry,
                 "quarantine record is filed under a different identity",
@@ -601,6 +607,57 @@ fn repair_and_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn case_aliased_quarantine_paths_support_recovery_and_reporting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            aware_home: tmp.path().join("home"),
+        };
+        for id in ["sample", "Sample"] {
+            let source = tmp.path().join("source");
+            super::super::tests::write_agent(&source, id, "1.0.0");
+            let shared = super::super::open(&paths).unwrap();
+            let package = super::super::snapshot(&paths, &source, &shared).unwrap();
+            std::fs::write(package.root.join("skills/a.md"), "corrupt").unwrap();
+            let AwareError::StoreInvalid(target) =
+                super::super::snapshot(&paths, &source, &shared).unwrap_err()
+            else {
+                panic!("expected typed invalid package");
+            };
+            drop(shared);
+
+            let guard = exclusive(&paths).unwrap();
+            if id == "sample" {
+                repair_package(&paths, &guard, &source, &target, Some(id))
+                    .unwrap()
+                    .unwrap();
+            } else {
+                INTERRUPT.with(|at| at.set(Some("intent")));
+                let result = repair_package(&paths, &guard, &source, &target, Some(id));
+                INTERRUPT.with(|at| at.set(None));
+                assert!(result.unwrap_err().to_string().contains("after intent"));
+                let journals = pending(&paths).unwrap();
+                assert_eq!(journals.len(), 1);
+                assert!(journals[0].starts_with(paths.agent_store_dir().join(ROOT).join("sample")));
+                let protected = pending_identities(&paths).unwrap();
+                let enumerated_package = paths
+                    .agent_store_dir()
+                    .join("sample")
+                    .join(super::super::digest_hex(&package.digest).unwrap())
+                    .join(&package.receipt_key);
+                assert!(
+                    protected.contains(&crate::fs::entry_identity(&enumerated_package).unwrap())
+                );
+                recover(&paths, &guard).unwrap();
+                assert!(pending(&paths).unwrap().is_empty());
+                assert!(verify(&target).is_ok());
+            }
+        }
+        assert_eq!(list(&paths, None).unwrap().len(), 2);
+        assert_eq!(list(&paths, Some("Sample")).unwrap().len(), 1);
+    }
 
     #[test]
     fn repair_intent_recovers_before_move_after_move_and_after_publish() {

@@ -582,6 +582,26 @@ fn op_query_repairs_a_corrupt_store_only_publication_from_its_intent() {
     assert_eq!(fx.json(&["agent", "op", op_id]), result);
 }
 
+#[test]
+fn store_only_quarantines_a_directory_in_place_of_package_metadata() {
+    let fx = Fixture::new(false);
+    let digest = fx.digest(&fx.sources[0]);
+    let seed = data(fx.store(0, &digest, "seed").output().unwrap());
+    let package = fx.package(&seed);
+    let metadata = package.join(".aware-package.yaml");
+    fs::remove_file(&metadata).unwrap();
+    fs::create_dir(&metadata).unwrap();
+    assert_eq!(fx.digest(&package), digest);
+
+    let repaired = data(fx.store(0, &digest, "repair-metadata").output().unwrap());
+    assert_eq!(repaired["outcome"], "committed");
+    assert_eq!(fx.package(&repaired), package);
+    let quarantine = Path::new(repaired["repaired"]["quarantinedTo"].as_str().unwrap());
+    assert!(quarantine.join(".aware-package.yaml").is_dir());
+    assert!(metadata.is_file());
+    assert_receipt(&fx, repaired, "repair-metadata");
+}
+
 #[cfg(windows)]
 #[test]
 fn app_check_reads_a_stored_approval_without_write_access_to_agents() {
