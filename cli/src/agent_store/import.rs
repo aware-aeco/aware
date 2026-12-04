@@ -131,7 +131,7 @@ pub fn legacy_listing(paths: &Paths) -> Result<BTreeSet<String>, AwareError> {
         let Some(id_name) = id.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if !crate::manifest::loader::is_safe_segment(&id_name) || !id.path().is_dir() {
+        if !super::is_store_agent_id(&id_name) || !id.path().is_dir() {
             continue;
         }
         for (hex, hex_path) in names(&id.path())? {

@@ -535,6 +535,8 @@ publication. The working copy and its generation stay unchanged. AWARE stamps
 the package last-needed under the store reference lock. With `--op-id`, a
 durable intent lets a retry or `aware agent op` finish the publication and the
 `op: "store-only"` receipt even if the source folder has been removed.
+When no folder store-only install is staging, the next one removes abandoned
+stages from `agent-ops/.store-only/` and keeps stages named by an intent.
 
 A compatible local copy can restore normal execution of a digest-pinned
 approval. A different receipt key creates a separate store variant of the
@@ -559,9 +561,10 @@ intent and moving the original. The preserved package and its
 replacement is published and verified under the same exclusive lock. A
 subsequent install or `aware doctor` completes an interrupted repair. Doctor
 reports the count and paths in `agent_store_quarantine`. Each event keeps the
-original directory as `package/` alongside its audit record. The reserved
-`.quarantine` namespace is excluded from discovery and GC. Delete quarantined
-copies by hand after inspection if desired.
+original directory as `package/` alongside its audit record. The
+`.quarantine` namespace is reserved within the agent store and excluded from
+store discovery and GC. Delete quarantined copies by hand after inspection if
+desired.
 
 Repairs print a warning to stderr and add
 `repaired: { quarantinedTo, reason }` to JSON install results and operation
@@ -569,6 +572,9 @@ receipts. If the swap later refuses, the reported quarantine still happened
 and the working copy is unchanged. Runs, compiles, checks, refs and GC do
 not repair packages. An app check reports a corrupt candidate as unusable
 and gives it a stored resolution only when a canonical candidate verifies.
+It takes shared swap locks when available. If the swap-lock area cannot be
+written and no relevant swap is pending, the check can inspect the approval
+without a swap lock.
 
 ### `aware agent uninstall <agent>` (#919)
 
@@ -594,15 +600,17 @@ case variant can make an older generation check refuse.
 
 ### `aware agent op <opId> [--json]` (#919)
 
-Recovers any unfinished swap or folder store-only publication for this operation and answers exactly as a
-retry of the original command would. A committed receipt is the success
-`data`, plus `replayed: true`. A refused or failed receipt is the recorded
+Recovers any unfinished swap or folder store-only publication for this
+operation, including store repair from its staged copy when needed, and
+answers exactly as a retry of the original command would. A committed receipt
+is the success `data`, plus `replayed: true`. A refused or failed receipt is the recorded
 error: same `code` and exit status, with the receipt (plus `replayed`) as
 `error.details`. An op-id `install` / `uninstall` returns the same object as
 `data` on success and as `error.details` on a recorded refusal, so one parser
 reads all three. An operation still being settled returns
-`E_AGENT_OP_UNSETTLED`; ask again with the same ID. An unknown ID returns
-`E_AGENT_OP_NOT_FOUND`.
+`E_AGENT_OP_UNSETTLED`; ask again with the same ID. An intent that may have
+been published before a durability error also returns `E_AGENT_OP_UNSETTLED`.
+An unknown ID returns `E_AGENT_OP_NOT_FOUND`.
 
 IDs are case-sensitive and use `[A-Za-z0-9._-]{1,128}`. AWARE hashes the
 exact spelling for the receipt filename in `AWARE_HOME/agent-ops/` and saves

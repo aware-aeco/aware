@@ -71,7 +71,7 @@ pub fn parse_only(text: &str) -> Result<(String, String), AwareError> {
         ))
     };
     let (agent, digest) = text.split_once('@').ok_or_else(invalid)?;
-    if !crate::manifest::loader::is_safe_segment(agent) || super::digest_hex(digest).is_none() {
+    if !super::is_store_agent_id(agent) || super::digest_hex(digest).is_none() {
         return Err(invalid());
     }
     Ok((agent.to_string(), digest.to_string()))

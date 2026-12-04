@@ -66,9 +66,16 @@ pub(crate) fn exclusive(paths: &Paths) -> Result<RefGuard, AwareError> {
 /// its inputs under the new guard before it asks to move a package.
 pub(crate) fn with_install_guard<T>(
     paths: &Paths,
-    mut run: impl FnMut(&RefGuard) -> Result<T, AwareError>,
+    run: impl FnMut(&RefGuard) -> Result<T, AwareError>,
 ) -> Result<T, AwareError> {
     recover_pending(paths)?;
+    with_repair_retry(paths, run)
+}
+
+pub(crate) fn with_repair_retry<T>(
+    paths: &Paths,
+    mut run: impl FnMut(&RefGuard) -> Result<T, AwareError>,
+) -> Result<T, AwareError> {
     let mut needs_exclusive = false;
     loop {
         let guard = if needs_exclusive {
@@ -158,7 +165,7 @@ fn event_dir(paths: &Paths, intent: &Intent) -> Result<PathBuf, AwareError> {
     let Some(hex) = hex.filter(|_| {
         valid_event
             && super::is_receipt_key(&intent.receipt_key)
-            && crate::manifest::loader::is_safe_segment(&intent.agent)
+            && super::is_store_agent_id(&intent.agent)
     }) else {
         return Err(invalid(
             &paths.agent_store_dir(),
@@ -484,8 +491,8 @@ fn read_record(path: &Path) -> Result<Intent, AwareError> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 
-/// Only an install or doctor enters recovery. Read-side commands use the
-/// canonical package namespace even if an interrupted repair left a gap.
+/// Proactive recovery for installs. Commands that inspect package references
+/// use the canonical namespace even if an interrupted repair left a gap.
 pub(crate) fn recover_pending(paths: &Paths) -> Result<(), AwareError> {
     super::prepare(paths)?;
     let shared = super::open_for_report(paths)?;

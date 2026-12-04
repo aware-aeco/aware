@@ -237,13 +237,21 @@ fn acquire<'g, S: AsRef<str>>(
     let mut files = Vec::with_capacity(ids.len());
     for id in &ids {
         let path = lock_path(paths, id);
-        let file = std::fs::OpenOptions::new()
+        let opened = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)
-            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            .open(&path);
+        let file = match opened {
+            Err(error) if !exclusive && write_denied(&error) => {
+                // An existing lock can still synchronize a read-only client.
+                // Keep the original error if no readable lock file exists.
+                std::fs::File::open(&path).map_err(|_| error)
+            }
+            result => result,
+        }
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         let locked = if exclusive {
             file.lock_exclusive()
         } else {
@@ -262,6 +270,31 @@ fn acquire<'g, S: AsRef<str>>(
         ids,
         _guard: PhantomData,
     })
+}
+
+fn write_denied(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+/// Checks can still inspect an approval on a read-only agents tree, provided
+/// there is no pending swap touching the working copy they need to inspect.
+pub(crate) fn check_read_lock<'g>(
+    paths: &Paths,
+    guard: &'g RefGuard,
+    id: &str,
+) -> Result<Option<SwapLocks<'g>>, AwareError> {
+    match read_lock(paths, guard, &[id]) {
+        Ok(locks) => Ok(Some(locks)),
+        Err(AwareError::Io(error))
+            if write_denied(&error) && pending_naming(paths, &[lock_key(id)])?.is_empty() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// For a reader of the current copies of `ids` (a run's preflight, compile's

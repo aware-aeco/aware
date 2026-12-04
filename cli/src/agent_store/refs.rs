@@ -1210,7 +1210,7 @@ fn prewarm_digests(paths: &Paths) {
     }
     for id_dir in subdirs(&paths.agent_store_dir()) {
         let Some(id) = name_of(&id_dir) else { continue };
-        if !crate::manifest::loader::is_safe_segment(&id) {
+        if !super::is_store_agent_id(&id) {
             continue;
         }
         for container in subdirs(&id_dir) {

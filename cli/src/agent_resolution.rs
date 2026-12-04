@@ -680,14 +680,15 @@ fn assess_agent(
     // a complete old or a complete new tree, never one being replaced.
     // Check keeps the same read lock through inspection, including across
     // the two rename steps of an active replace.
-    let _swap_read = match mode {
-        Mode::Run(_, guard) | Mode::Check(guard)
-            if crate::manifest::loader::is_safe_segment(id)
-                && !crate::install::swap::is_swap_area(id) =>
-        {
-            Some(crate::install::swap::read_lock(paths, guard, &[id])?)
+    let _swap_read = if crate::manifest::loader::is_safe_segment(id)
+        && !crate::install::swap::is_swap_area(id)
+    {
+        match mode {
+            Mode::Run(_, guard) => Some(crate::install::swap::read_lock(paths, guard, &[id])?),
+            Mode::Check(guard) => crate::install::swap::check_read_lock(paths, guard, id)?,
         }
-        _ => None,
+    } else {
+        None
     };
 
     // The current working copy. "Uninstalled" means there is no `agents/<id>/`

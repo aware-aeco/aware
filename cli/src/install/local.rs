@@ -96,7 +96,7 @@ impl InstallOutcome {
 
 enum Stage {
     Swap(swap::Staged),
-    Store(tempfile::TempDir),
+    Store(ops::StoreStage),
 }
 
 /// The copy persists across the shared and exclusive attempts, independent of

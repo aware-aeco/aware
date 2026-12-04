@@ -1343,7 +1343,7 @@ fn receipt_data(receipt: &ops::Receipt, replayed: bool) -> Result<serde_json::Va
 #[derive(Default)]
 struct OpTrace {
     id: Option<String>,
-    /// The request this command made; `None` for `agent op`, which only reads.
+    /// The new request this command made, if any.
     draft: Option<ops::Receipt>,
     /// The answer came from a receipt recorded before this command ran.
     replayed: bool,
@@ -1434,8 +1434,8 @@ fn run_agent_op<T>(
         Err(error) => {
             if matches!(error, AwareError::StoreRepairRestart)
                 || (matches!(error, AwareError::StoreInvalid(_)) && !guard.is_exclusive())
-                || ops::pending_store_only(paths, &draft.op_id)?
                 || envelope::code_in(&error) == Some("E_AGENT_OP_UNSETTLED")
+                || ops::pending_store_only(paths, &draft.op_id)?
                 || swap::has_pending_op(paths, &draft.op_id)?
             {
                 return Err(error);
@@ -1749,19 +1749,10 @@ fn uninstall(
 fn op_cmd(ctx: &Context, id: &str) -> Result<(), AwareError> {
     const COMMAND: &str = "agent op";
     let started = Instant::now();
-    let result = (|| {
-        let guard = crate::agent_store::open(&ctx.paths)?;
-        let _lock = ops::lock(&ctx.paths, &guard, id)?;
-        swap::recover_op(&ctx.paths, &guard, id)?;
-        ops::recover_store_only(&ctx.paths, &guard, id).map_err(|error| {
-            if matches!(error, AwareError::StoreInvalid(_)) {
-                AwareError::Internal(format!(
-                    "[E_AGENT_OP_UNSETTLED] store-only operation {id} needs store repair: {error}"
-                ))
-            } else {
-                error
-            }
-        })?;
+    let result = crate::agent_store::repair::with_repair_retry(&ctx.paths, |guard| {
+        let _lock = ops::lock(&ctx.paths, guard, id)?;
+        swap::recover_op(&ctx.paths, guard, id)?;
+        ops::recover_store_only(&ctx.paths, guard, id)?;
         let receipt = ops::read(&ctx.paths, id)?.ok_or_else(|| {
             AwareError::NotFound(format!(
                 "[E_AGENT_OP_NOT_FOUND] no receipt for operation {id}"
@@ -1771,7 +1762,14 @@ fn op_cmd(ctx: &Context, id: &str) -> Result<(), AwareError> {
         // recorded error, with the receipt as the error details.
         receipt.result()?;
         Ok(receipt)
-    })();
+    })
+    .map_err(|error| {
+        if matches!(error, AwareError::StoreInvalid(_)) {
+            ops::store_only_unsettled(id, error)
+        } else {
+            error
+        }
+    });
     let receipt = mutation_result(
         ctx,
         COMMAND,

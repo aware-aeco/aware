@@ -205,13 +205,17 @@ pub fn receipt_key(root: &Path) -> Result<String, AwareError> {
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
+pub(crate) fn is_store_agent_id(id: &str) -> bool {
+    crate::manifest::loader::is_safe_segment(id) && !repair::is_reserved(id)
+}
+
 /// `agent-store/<id>/<tree-hex>/` — a container of receipt-key packages, never
 /// itself a package. Refuses an id that is not a plain segment or a digest that
 /// is not `sha256:` + 64 lowercase hex, before any path is formed.
 pub fn digest_container(paths: &Paths, id: &str, digest: &str) -> Result<PathBuf, AwareError> {
-    if !crate::manifest::loader::is_safe_segment(id) {
+    if !is_store_agent_id(id) {
         return Err(AwareError::Validation(format!(
-            "[E_AGENT_STORE_INVALID] agent id {id:?} is not a plain name"
+            "[E_AGENT_STORE_INVALID] agent id {id:?} is not a plain, unreserved store name"
         )));
     }
     let hex = digest_hex(digest).ok_or_else(|| {
@@ -495,7 +499,7 @@ pub struct StoredListing {
 pub fn stored_versions(paths: &Paths, id: &str) -> StoredListing {
     use crate::agent_resolution::InvalidCandidate;
     let mut listing = StoredListing::default();
-    if !crate::manifest::loader::is_safe_segment(id) {
+    if !is_store_agent_id(id) {
         return listing;
     }
     let unreadable = |path: &Path, reason: String| InvalidCandidate {
@@ -719,11 +723,6 @@ enum Attempt {
 fn snapshot_once(paths: &Paths, current_root: &Path, call: u32) -> Result<Attempt, AwareError> {
     let manifest = crate::manifest::loader::load_agent(&current_root.join("manifest.yaml"))?;
     let id = manifest.agent.clone();
-    if !crate::manifest::loader::is_safe_segment(&id) {
-        return Err(AwareError::Validation(format!(
-            "[E_AGENT_STORE_INVALID] agent id {id:?} is not a plain name"
-        )));
-    }
     let digest = crate::install::integrity::tree_digest(current_root)?;
     let key = receipt_key(current_root)?;
     let container = digest_container(paths, &id, &digest)?;
@@ -1005,6 +1004,20 @@ mod tests {
         assert!(digest_container(&paths, "../evil", &good).is_err());
         assert!(digest_container(&paths, "ok", "sha256:../../x").is_err());
         assert!(digest_container(&paths, "ok", &good).is_ok());
+    }
+
+    #[test]
+    fn quarantine_names_cannot_address_agent_store_packages() {
+        let (_temp, paths) = home();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for id in [".quarantine", ".QuArAnTiNe", ".quarantine. "] {
+            assert!(crate::manifest::loader::is_safe_segment(id));
+            let error = digest_container(&paths, id, &digest).unwrap_err();
+            assert_eq!(
+                crate::envelope::code_in(&error),
+                Some("E_AGENT_STORE_INVALID")
+            );
+        }
     }
 
     #[test]

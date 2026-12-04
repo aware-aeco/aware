@@ -429,7 +429,7 @@ fn declared_app_id(manifest_path: &Path) -> Option<String> {
 /// name no directory but they do not escape either, so opening one simply fails
 /// where it is used, which is the honest outcome for an id nothing installed.
 pub(crate) fn is_safe_segment(id: &str) -> bool {
-    if id.is_empty() || id.contains('\0') || crate::agent_store::repair::is_reserved(id) {
+    if id.is_empty() || id.contains('\0') {
         return false;
     }
     let mut components = Path::new(id).components();

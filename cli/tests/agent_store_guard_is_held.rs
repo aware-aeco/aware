@@ -255,6 +255,7 @@ const WRITERS: &[(&str, &str, &str)] = &[
     ("commands/app_migrate.rs", "dispatch", "_cmd("),
     ("commands/agent.rs", "uninstall", "uninstall_agent("),
     ("commands/agent.rs", "install", "install_local("),
+    ("commands/agent.rs", "op_cmd", "ops::lock("),
     (
         "install/registry.rs",
         "install_registry_with_repair",
@@ -265,7 +266,7 @@ const WRITERS: &[(&str, &str, &str)] = &[
         "store_agent_from_registry",
         "store_with_guard(",
     ),
-    ("agent_store/repair.rs", "with_install_guard", "run(&guard)"),
+    ("agent_store/repair.rs", "with_repair_retry", "run(&guard)"),
     (
         "commands/agent.rs",
         "update_one",
@@ -283,10 +284,14 @@ const OPEN: &str = "agent_store::open(";
 
 /// Findings for one writer: the guard must be taken, before `read`.
 fn writer_findings(label: &str, body: &str, read: &str) -> Vec<String> {
-    let guard = [OPEN, "repair::with_install_guard("]
-        .into_iter()
-        .filter_map(|call| body.find(call))
-        .min();
+    let guard = [
+        OPEN,
+        "repair::with_install_guard(",
+        "repair::with_repair_retry(",
+    ]
+    .into_iter()
+    .filter_map(|call| body.find(call))
+    .min();
     let Some(open) = guard else {
         return vec![format!(
             "{label}: never takes the store reference lock (`{OPEN}`)"

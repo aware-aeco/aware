@@ -1,6 +1,7 @@
 //! Local replacement and quarantine through the real CLI (#920).
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -525,4 +526,117 @@ fn folder_store_only_repairs_a_pinned_version_without_changing_the_working_copy(
     let replay = data(fx.store(0, digest(&old), "recover").output().unwrap());
     assert_eq!(replay["repaired"], result["repaired"]);
     assert_eq!(replay["replayed"], true);
+}
+
+#[test]
+fn op_query_repairs_a_corrupt_store_only_publication_from_its_intent() {
+    let fx = Fixture::new(false);
+    let op_id = "interrupted-store";
+    let digest = fx.digest(&fx.sources[0]);
+    let mut receipt = data(fx.store(0, &digest, op_id).output().unwrap());
+    receipt.as_object_mut().unwrap().remove("replayed");
+    let package = fx.package(&receipt);
+    fs::write(package.join("version.txt"), "corrupt").unwrap();
+
+    // Reconstruct the on-disk boundary after the intent was published and
+    // before quarantine started. Only the durable stage has the original bytes.
+    let ops = fx.home.join("agent-ops");
+    let filename = format!("{:x}.json", Sha256::digest(op_id.as_bytes()));
+    let store_ops = ops.join(".store-only");
+    let stage_name = ".stage-interrupted";
+    let stage = store_ops.join(stage_name);
+    fs::create_dir(&stage).unwrap();
+    fs::rename(&fx.sources[0], stage.join("package")).unwrap();
+    fs::copy(
+        package.join(".aware-install.yaml"),
+        stage.join("package/.aware-install.yaml"),
+    )
+    .unwrap();
+    let journal = store_ops.join(&filename);
+    fs::write(
+        &journal,
+        serde_json::to_vec(&serde_json::json!({ "receipt": receipt, "stage": stage_name }))
+            .unwrap(),
+    )
+    .unwrap();
+    fs::remove_file(ops.join(filename)).unwrap();
+
+    let result = fx.json(&["agent", "op", op_id]);
+    assert_eq!(result["schema"], "aware.agent-op/v1");
+    assert_eq!(result["outcome"], "committed");
+    assert_eq!(result["replayed"], true);
+    assert_eq!(result["digest"], digest);
+    assert_eq!(result["generation"], 0);
+    let quarantine = result["repaired"]["quarantinedTo"].as_str().unwrap();
+    assert_eq!(
+        fs::read_to_string(Path::new(quarantine).join("version.txt")).unwrap(),
+        "corrupt"
+    );
+    assert_eq!(
+        fs::read_to_string(package.join("version.txt")).unwrap(),
+        "1.0.0"
+    );
+    assert!(!stage.exists());
+    assert!(!journal.exists());
+    assert!(!fx.working().exists());
+    assert_eq!(fx.json(&["agent", "op", op_id]), result);
+}
+
+#[cfg(windows)]
+#[test]
+fn app_check_reads_a_stored_approval_without_write_access_to_agents() {
+    let fx = Fixture::new(false);
+    fx.install(0);
+    fx.compile("old");
+    let digest = fx.digest(&fx.sources[1]);
+    let previous = fx.digest(&fx.working());
+    data(fx.replace(&previous, &digest, "replace").output().unwrap());
+    let agents = fx.home.join("agents");
+    let swap = agents.join(".aware-swap");
+    fs::remove_dir_all(&swap).unwrap();
+
+    let user = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    success(&user);
+    let user = String::from_utf8_lossy(&user.stdout);
+    let sid = user.trim().rsplit(',').next().unwrap().trim_matches('"');
+    let principal = format!("*{sid}");
+    success(
+        &Command::new("icacls")
+            .arg(&agents)
+            .arg("/deny")
+            .arg(format!("{principal}:(WD,AD)"))
+            .output()
+            .unwrap(),
+    );
+    let mkdir = fs::create_dir(&swap);
+    let check = fx.cmd(&["--json", "app", "check", "old"]).output().unwrap();
+    success(
+        &Command::new("icacls")
+            .arg(&agents)
+            .args(["/remove:d", &principal])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        mkdir.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let check = data(check);
+    assert_eq!(check["agents"][0]["resolution"], "stored", "{check}");
+    assert!(!swap.exists());
+}
+
+#[test]
+fn quarantine_is_allowed_as_a_loose_app_id() {
+    let fx = Fixture::new(false);
+    fx.install(0);
+    let lock = fx.compile("old");
+    let loose = fx.tmp.path().join("loose.flo");
+    let app = fs::read_to_string(lock.with_extension("flo")).unwrap();
+    fs::write(&loose, app.replace("app: old", "app: .quarantine")).unwrap();
+    success(&fx.cmd(&["app", "compile"]).arg(&loose).output().unwrap());
+    assert!(loose.with_file_name(".quarantine.lock").is_file());
 }
