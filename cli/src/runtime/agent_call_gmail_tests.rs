@@ -1692,9 +1692,10 @@ fn the_2_4_0_manifest_needs_cli_0_179_0() {
             .is_none()
     );
     // A release bump stops here to decide whether google-workspace's minimum moves with it.
-    // 0.190.0 adds the Tekla host code-page report (tekla 0.1.15),
-    // nothing google-workspace runs, so it keeps its 0.179.0 minimum.
-    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.190.0");
+    // 0.191.0 adds exact-byte agent installs, op receipts and install
+    // generations (#919), nothing google-workspace runs, so it keeps its
+    // 0.179.0 minimum.
+    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.191.0");
 }
 
 #[path = "agent_call_gmail_reads_tests.rs"]
