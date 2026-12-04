@@ -75,7 +75,12 @@ const INTENT_FILE: &str = "intent.json";
 const JOURNAL_FILE: &str = "journal.log";
 const INCOMING_DIR: &str = "incoming";
 const OUTGOING_PREFIX: &str = "outgoing-";
-const INTENT_FORMAT: &str = "aware.agent-swap/v1";
+/// Intents without effects (written by CLIs before #919). Still recovered.
+const LEGACY_INTENT_FORMAT: &str = "aware.agent-swap/v1";
+/// Intents carrying generation / receipt effects (#919). A CLI that predates
+/// effects skips an unknown format, so it can never retire such a journal
+/// before its effects are durable.
+const INTENT_FORMAT: &str = "aware.agent-swap/v2";
 const COMMIT: &str = "commit";
 const ROLLED_BACK: &str = "rolled-back";
 const EFFECTS_DONE: &str = "effects-done";
@@ -424,7 +429,12 @@ fn transactions(paths: &Paths) -> Result<Vec<OnDisk>, AwareError> {
         // retried until it is gone, then skipped.
         let intent = match read_member(&dir, INTENT_FILE)? {
             Some(bytes) => match serde_json::from_slice::<Intent>(&bytes) {
-                Ok(intent) if intent.format == INTENT_FORMAT => intent,
+                Ok(intent)
+                    if intent.format == INTENT_FORMAT
+                        || (intent.format == LEGACY_INTENT_FORMAT && intent.effects.is_none()) =>
+                {
+                    intent
+                }
                 // Written by temp + rename, so a torn intent is corruption,
                 // not a crash; `aware doctor` reports it.
                 _ => continue,

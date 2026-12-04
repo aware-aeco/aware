@@ -1968,9 +1968,31 @@ fn validate_json(path: &std::path::Path) -> Result<(), AwareError> {
     const COMMAND: &str = "agent validate";
     let started = Instant::now();
     let mut issues = Vec::new();
-    // Hash before and after validating: the reported verdict must belong to
-    // the reported digest, so a source that changes in between is refused.
-    let before = crate::install::integrity::tree_digest(path).ok();
+    // Validate and hash one private snapshot, so the reported verdict, id and
+    // version belong to exactly the tree the reported digest names, even if
+    // the source changes (and changes back) meanwhile.
+    let snapshot = tempfile::Builder::new()
+        .prefix("aware-validate-")
+        .tempdir()?;
+    if let Err(error) = crate::fs::copy_dir_recursive(path, snapshot.path()) {
+        let error = AwareError::from(error);
+        let data = serde_json::json!({
+            "agent": null, "version": null, "treeDigest": null, "valid": false,
+            "issues": [{
+                "severity": "error", "code": "E_AGENT_TREE_UNREADABLE",
+                "message": format!("{}: {error}", path.display()),
+            }],
+        });
+        envelope::print_error(
+            COMMAND,
+            "E_AGENT_INVALID",
+            &error.to_string(),
+            data,
+            started,
+        )?;
+        return Err(error);
+    }
+    let path = snapshot.path();
     let parsed = crate::manifest::loader::load_agent(&path.join("manifest.yaml"));
     let (agent, version, digest, failure) = match parsed {
         Ok(agent) => {
@@ -1980,16 +2002,6 @@ fn validate_json(path: &std::path::Path) -> Result<(), AwareError> {
                 "severity": issue.severity.to_string(), "code": issue.code, "message": issue.message,
             })));
             let (digest, failure) = match crate::install::integrity::tree_digest(path) {
-                Ok(digest) if before.as_deref() != Some(digest.as_str()) => {
-                    let message = format!(
-                        "[E_AGENT_SOURCE_CHANGED] {} changed while it was validated; validate it again",
-                        path.display()
-                    );
-                    issues.push(serde_json::json!({
-                        "severity": "error", "code": "E_AGENT_SOURCE_CHANGED", "message": message,
-                    }));
-                    (None, Some(AwareError::Conflict(message)))
-                }
                 Ok(digest) => (
                     Some(digest),
                     invalid.then(|| AwareError::Validation("agent failed validation".into())),

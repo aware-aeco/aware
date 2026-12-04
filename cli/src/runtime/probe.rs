@@ -570,7 +570,7 @@ async fn probe_agent_within(
         None
     };
     let manifest_path = match &pinned {
-        Some((package, _, _)) => package.root.join("manifest.yaml"),
+        Some((_, _, private)) => private.path().join("manifest.yaml"),
         None => crate::manifest::loader::agent_manifest_path(&agents_dir, agent_id)
             .map_err(|_| ProbeFailure::new("E_AGENT_NOT_INSTALLED"))?,
     };
@@ -805,6 +805,12 @@ fn pin_probe_package(
         .tempdir_in(&copies)
         .map_err(unavailable)?;
     crate::fs::copy_dir_recursive(&package.root, private.path()).map_err(unavailable)?;
+    // The lease and locks fence AWARE, not a direct edit of the store: the
+    // bytes this probe reads and runs are the copy, so verify the copy.
+    let copied = crate::install::integrity::tree_digest(private.path()).map_err(|_| changed())?;
+    if copied != expected || agent_store::receipt_key(private.path()).map_err(unavailable)? != key {
+        return Err(changed());
+    }
     // A package stored by an older AWARE may lack the execute bits of its
     // digest-identical working copy; give them to the private copy.
     #[cfg(unix)]
