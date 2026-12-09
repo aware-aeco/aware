@@ -2305,7 +2305,11 @@ impl BuiltinInvoker {
                     .as_ref()
                     .is_some_and(|cli| cli.binary == "aware-tekla") =>
             {
-                Some(&["tekla.bake-scene.typed-udas/1", "tekla.host-code-page/1"])
+                Some(&[
+                    "tekla.bake-scene.typed-udas/1",
+                    "tekla.host-code-page/1",
+                    "tekla.bake-scene.uda-mutations/1",
+                ])
             }
             _ => None,
         }
@@ -4162,7 +4166,13 @@ mod cli_invoker_tests {
         .unwrap();
         assert_eq!(
             BuiltinInvoker::command_capabilities(&manifest.transport, "tekla", "bake-scene"),
-            Some(&["tekla.bake-scene.typed-udas/1", "tekla.host-code-page/1"][..])
+            Some(
+                &[
+                    "tekla.bake-scene.typed-udas/1",
+                    "tekla.host-code-page/1",
+                    "tekla.bake-scene.uda-mutations/1",
+                ][..]
+            )
         );
         // model-info reports the code page best-effort; only bake-scene, which already
         // requires the managed bridge, advertises it as a capability.

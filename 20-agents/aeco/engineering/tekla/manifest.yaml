@@ -848,6 +848,11 @@ commands:
       udas entries with a name, type, value and optional longText marker. Each
       value has its own verified receipt. See commands/bake-scene.md.
 
+      With capability tekla.bake-scene.uda-mutations/1, send guarded UDA
+      mutations in a separate request to clear plain strings or overwrite
+      dynamic strings with a single space on existing native GUIDs.
+      See commands/bake-scene.md.
+
       With capability tekla.host-code-page/1, the receipt reports the same Windows
       ANSI code page as model-info. A typed text UDA read-back that exactly matches
       the Windows best-fit fold gets the code text-folded-by-code-page.
