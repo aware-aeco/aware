@@ -1,5 +1,11 @@
 # Breaking changes
 
+## 1.7.0 — optional project information
+
+`probe` adds optional `project`, `site`, and `building` fields. The bridge is installed
+separately, so a stale bridge can omit all three. Update it with
+`aware sidecar install connection-reader` before using missing fields as evidence about a file.
+
 ## 1.2.0 — additive, but a stale bridge now ignores an input rather than an output
 
 Nothing moved. `read-model` gained `storeys` / `ifc-types` / `ids` / `max-bytes`, `probe` gained the

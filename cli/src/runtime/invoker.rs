@@ -2298,6 +2298,7 @@ impl BuiltinInvoker {
             (Some(TransportKind::Builtin), IFC_WRITE_HANDLER) => Some(&[
                 "ifc.write.typed-property-sets/1",
                 "ifc.write.member-label-name/1",
+                "ifc.write.project-info/1",
             ]),
             (Some(TransportKind::Cli), ("tekla", "bake-scene"))
                 if transport
