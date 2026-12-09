@@ -258,3 +258,49 @@ tolerance, and handling of undefined or read-only UDAs still need live
 measurement on supported versions. The bridge compares doubles exactly. The
 live checks also need
 10 kB and 100 kB dynamic round trips and persistence after save/reopen and copy.
+
+## Guarded UDA mutations (#934)
+
+Check for the separate `tekla.bake-scene.uda-mutations/1` command capability
+before sending a guarded mutation. Send the scene with its original
+`meta.sourceId`, the target record and its usual scene context. Put the
+mutation in that record's `udas` array. Use a separate request for ordinary
+typed UDA writes. A scene containing mutations takes the in-place path and
+creates or retires zero objects.
+
+```json
+{
+  "name": "REVIEW_MARK",
+  "type": "string",
+  "mutation": "clear",
+  "expectModel": "C:\\TeklaModels\\QA",
+  "expectGuid": "e8c5c936-68d9-494c-b43c-54f15124e304",
+  "expectValueSha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+```
+
+All three preconditions are required. `expectModel` is the canonical model
+directory path used by `expectedModelPath`, compared case-insensitively.
+`expectGuid` is the exact native GUID from the previous bake. For a double
+angle, supply the GUID of the individual leg you intend to change. The bridge
+checks the GUID against the source and owning record's stamps.
+`expectValueSha256` is the lowercase hexadecimal SHA-256 of the current
+stored string's UTF-8 bytes (`abc` in the example). Include all whitespace
+exactly as read. The usual ownership and name reservations apply.
+
+- `clear` uses `SetUserProperty(name, "")` for plain `string` entries. The
+  receipt is `cleared` only when a fresh getter on that GUID returns an
+  exact empty string. Dynamic strings (including `longText: true`), `int`
+  and `double` return `failed` with code `cannot-clear` (#910).
+- `overwrite` requires `type: "dynamic-string"` (or `type: "string"`
+  with `longText: true`) and `overwrite: " "` containing exactly one ASCII
+  space. The receipt is `overwritten-with-space` only when a fresh getter
+  on that GUID returns exactly one space.
+
+A malformed entry returns `failed` with code `invalid-uda`. A precondition
+mismatch returns `skipped` with code `model-mismatch`, `target-missing`
+or `value-changed`. A failed setter or read-back reports `failed` with
+`storedValue` from the exact target when observable, or `null` if
+unavailable. The bridge publishes successful mutation receipts after the
+commit succeeds. If the commit cannot be confirmed it reports
+`commit-state-uncertain`.

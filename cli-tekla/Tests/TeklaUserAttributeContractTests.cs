@@ -294,6 +294,188 @@ public sealed class TeklaUserAttributeContractTests
         };
     }
 
+    const string AbcSha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    [Theory]
+    [InlineData("model-mismatch", false, true, "abc")]
+    [InlineData("target-missing", true, false, "abc")]
+    [InlineData("value-changed", true, true, "abc ")]
+    [InlineData("value-changed", true, true, null)]
+    public void GuardedMutationsSkipStalePreconditions(string code, bool sameModel, bool sameGuid, string? stored)
+    {
+        var host = new MutationHost();
+        var entry = host.Entry();
+        host.Model = sameModel ? host.Model : System.IO.Path.Combine(host.Model, "Other");
+        host.Guid = sameGuid ? host.Guid : Guid.NewGuid();
+        host.Before = stored;
+
+        var receipt = host.Run(entry);
+
+        Assert.Equal("skipped", receipt["status"]);
+        Assert.Equal(code, receipt["code"]);
+        Assert.Empty(host.Writes);
+        Assert.Equal(sameModel && sameGuid ? 1 : 0, host.Reads);
+    }
+
+    [Theory]
+    [InlineData("string", "clear", "", "cleared", null)]
+    [InlineData("string", "clear", null, "failed", "read-back-failed")]
+    [InlineData("string", "clear", "abc", "failed", "read-back-mismatch")]
+    [InlineData("dynamic-string", "overwrite", " ", "overwritten-with-space", null)]
+    [InlineData("dynamic-string", "overwrite", "", "failed", "read-back-mismatch")]
+    [InlineData("dynamic-string", "overwrite", "  ", "failed", "read-back-mismatch")]
+    [InlineData("dynamic-string", "overwrite", null, "failed", "read-back-failed")]
+    public void GuardedMutationsRequireExactReadBack(string type, string mutation, string? observed,
+        string status, string? code)
+    {
+        var host = new MutationHost { After = observed };
+        var receipt = host.Run(host.Entry(type, mutation));
+
+        Assert.Equal((host.Guid, "REVIEW_MARK", type, mutation == "clear" ? "" : " "),
+            Assert.Single(host.Writes));
+        Assert.Equal(2, host.Reads);
+        Assert.Equal(status, receipt["status"]);
+        var target = Assert.Single(Assert.IsType<List<Dictionary<string, object>>>(receipt["targets"]));
+        Assert.Equal(host.Guid.ToString(), target["nativeGuid"]);
+        Assert.Equal(status, target["status"]);
+        if (code != null)
+        {
+            Assert.Equal(code, receipt["code"]);
+            Assert.Equal(observed, receipt["storedValue"]);
+            Assert.Equal(observed, target["storedValue"]);
+        }
+    }
+
+    [Fact]
+    public void RejectedSetterReportsObservedValueWithoutCleanup()
+    {
+        var host = new MutationHost { SetterAccepted = false, After = "abc" };
+        var receipt = host.Run(host.Entry());
+
+        Assert.Equal("failed", receipt["status"]);
+        Assert.Equal("write-failed", receipt["code"]);
+        Assert.Equal("abc", receipt["storedValue"]);
+        Assert.Single(host.Writes);
+        Assert.Equal(2, host.Reads);
+    }
+
+    [Theory]
+    [InlineData("int", false)]
+    [InlineData("double", false)]
+    [InlineData("dynamic-string", false)]
+    [InlineData("string", true)]
+    public void UnsupportedClearTypesNeverWrite(string type, bool longText)
+    {
+        var host = new MutationHost();
+        var entry = host.Entry(type);
+        if (longText) entry["longText"] = true;
+
+        var receipt = host.Run(entry);
+
+        Assert.Equal("failed", receipt["status"]);
+        Assert.Equal("cannot-clear", receipt["code"]);
+        Assert.NotEmpty(Assert.IsType<string>(receipt["error"]));
+        Assert.Empty(host.Writes);
+    }
+
+    [Theory]
+    [InlineData("dynamic-string", null)]
+    [InlineData("dynamic-string", "")]
+    [InlineData("dynamic-string", "  ")]
+    [InlineData("dynamic-string", "\t")]
+    [InlineData("dynamic-string", "abc")]
+    [InlineData("string", " ")]
+    public void OverwriteRequiresExactlyOneSpaceAndDynamicStorage(string type, string? overwrite)
+    {
+        var host = new MutationHost();
+        var entry = host.Entry(type, "overwrite");
+        if (overwrite == null) entry.Remove("overwrite");
+        else entry["overwrite"] = overwrite;
+
+        var receipt = host.Run(entry);
+
+        Assert.Equal("failed", receipt["status"]);
+        Assert.Equal("invalid-uda", receipt["code"]);
+        Assert.Contains("exactly one ASCII space", Assert.IsType<string>(receipt["error"]));
+        Assert.Empty(host.Writes);
+    }
+
+    [Theory]
+    [InlineData("expectModel")]
+    [InlineData("expectGuid")]
+    [InlineData("expectValueSha256")]
+    public void EachMutationPreconditionIsRequired(string field)
+    {
+        var host = new MutationHost();
+        var entry = host.Entry();
+        entry.Remove(field);
+
+        var receipt = host.Run(entry);
+
+        Assert.Equal("failed", receipt["status"]);
+        Assert.Equal("invalid-uda", receipt["code"]);
+        Assert.Contains(field, Assert.IsType<string>(receipt["error"]));
+        Assert.Empty(host.Writes);
+    }
+
+    [Fact]
+    public void MutationAndOrdinaryTypedWriteMustBeSentSeparately()
+    {
+        var host = new MutationHost();
+        var ordinary = new Dictionary<string, object> { ["name"] = "COUNT", ["type"] = "int", ["value"] = 1 };
+        var receipts = host.RunAll(host.Entry(), ordinary);
+        Assert.Equal(2, receipts.Count);
+        Assert.All(receipts, receipt => Assert.Equal("invalid-uda", receipt["code"]));
+        Assert.Empty(host.Writes);
+    }
+
+    sealed class MutationHost
+    {
+        internal Guid Guid = System.Guid.NewGuid();
+        internal string Model = System.IO.Path.GetFullPath("TeklaModel");
+        internal string? Before = "abc";
+        internal string? After;
+        internal bool SetterAccepted = true;
+        internal int Reads;
+        internal readonly List<(Guid Guid, string Name, string Type, string Value)> Writes = new();
+
+        internal Dictionary<string, object> Entry(string type = "string", string mutation = "clear")
+        {
+            var entry = new Dictionary<string, object>
+            {
+                ["name"] = "REVIEW_MARK",
+                ["type"] = type,
+                ["mutation"] = mutation,
+                ["expectModel"] = Model.ToUpperInvariant() + System.IO.Path.DirectorySeparatorChar,
+                ["expectGuid"] = Guid.ToString(),
+                ["expectValueSha256"] = AbcSha256,
+            };
+            if (mutation == "overwrite") entry["overwrite"] = " ";
+            return entry;
+        }
+
+        internal Dictionary<string, object> Run(Dictionary<string, object> entry) => Assert.Single(RunAll(entry));
+
+        internal List<Dictionary<string, object>> RunAll(params Dictionary<string, object>[] entries)
+        {
+            var contract = new TeklaUserAttributeContract(new Dictionary<string, object>());
+            contract.AddRecord("object", new Dictionary<string, object> { ["udas"] = entries });
+            Assert.True(contract.HasMutations);
+            return contract.WriteMutations(() => Model, (id, candidate) => id == "object" && candidate == Guid,
+                new Dictionary<string, TeklaMemberLabels>(), (guid, name, type, value) =>
+                {
+                    Assert.Equal(Guid, guid);
+                    Writes.Add((guid, name, type, Assert.IsType<string>(value)));
+                    return SetterAccepted;
+                }, (guid, _, _) =>
+                {
+                    Assert.Equal(Guid, guid);
+                    Reads++;
+                    return Writes.Count == 0 ? Before : After;
+                })["object"];
+        }
+    }
+
     static void AddValue(TeklaUserAttributeContract contract, string name, string type, object value) =>
         contract.AddRecord("object", new Dictionary<string, object>
         {

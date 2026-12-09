@@ -302,6 +302,107 @@ if(!String.IsNullOrEmpty(expectedModelPath)){
     }
 }
 
+ModelObject selectUdaTarget(Guid guid, bool exact)
+{
+    var target = m.SelectModelObject(new Identifier(guid));
+    if (target == null || (exact && target.Identifier?.GUID != guid))
+        throw new InvalidOperationException("native GUID could not be selected: " + guid);
+    return target;
+}
+bool setUda(Guid guid, string name, string type, object value, bool exact)
+{
+    var target = selectUdaTarget(guid, exact);
+    switch (type) {
+        case "string": return target.SetUserProperty(name, (string)value);
+        case "int": return target.SetUserProperty(name, (int)value);
+        case "double": return target.SetUserProperty(name, (double)value);
+        case "dynamic-string": return target.SetDynamicStringProperty(name, (string)value);
+        default: throw new InvalidOperationException("unexpected UDA type " + type);
+    }
+}
+object readUda(Guid guid, string name, string type, bool exact)
+{
+    var target = selectUdaTarget(guid, exact);
+    switch (type) {
+        case "string":
+            string textValue = "";
+            return target.GetUserProperty(name, ref textValue) ? textValue : null;
+        case "int":
+            int intValue = 0;
+            return target.GetUserProperty(name, ref intValue) ? (object)intValue : null;
+        case "double":
+            double doubleValue = 0;
+            return target.GetUserProperty(name, ref doubleValue) ? (object)doubleValue : null;
+        case "dynamic-string":
+            string dynamicValue = "";
+            return target.GetDynamicStringProperty(name, ref dynamicValue) ? dynamicValue : null;
+        default: throw new InvalidOperationException("unexpected UDA type " + type);
+    }
+}
+
+// A regular bake replaces the previous native GUIDs. Guarded UDA requests
+// operate on those existing GUIDs in a separate, in-place commit.
+if (userAttributes.HasMutations)
+{
+    var supportedIds = new HashSet<string>(supportedOrder.Select(item => item.Item1), StringComparer.Ordinal);
+    bool matchesMutationTarget(string id, Guid guid)
+    {
+        if (!supportedIds.Contains(id)) return false;
+        if (realizedChildren.TryGetValue(id, out var ownerId)
+            || realizedEffects.TryGetValue(id, out ownerId)
+            || realizedReferences.TryGetValue(id, out ownerId))
+            id = ownerId;
+        var target = m.SelectModelObject(new Identifier(guid));
+        if (target == null || target.Identifier?.GUID != guid) return false;
+        string source = "", record = "", owner = "";
+        return target.GetUserProperty(AwareTekla.TeklaUdaReservation.Source, ref source)
+            && source == sourceKey
+            && target.GetUserProperty(AwareTekla.TeklaUdaReservation.Record, ref record)
+            && record == recordKey(id)
+            && target.GetUserProperty(AwareTekla.TeklaUdaReservation.Owner, ref owner)
+            && owner != null && owner.Length == 78
+            && owner.StartsWith("AWARE_BAKE_V1:", StringComparison.Ordinal)
+            && owner.Skip(14).All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+    }
+
+    bool setterAttempted = false;
+    var mutationReports = userAttributes.WriteMutations(() => m.GetInfo().ModelPath,
+        matchesMutationTarget, memberLabels, (guid, name, type, value) => {
+            setterAttempted = true;
+            return setUda(guid, name, type, value, true);
+        }, (guid, name, type) => readUda(guid, name, type, true));
+
+    string commitError = null;
+    if (setterAttempted)
+    {
+        try
+        {
+            if (!m.CommitChanges("AWARE bake-scene UDA mutations " + attemptId))
+                commitError = "Tekla CommitChanges returned false";
+        }
+        catch (Exception ex) { commitError = ex.Message; }
+    }
+    if (commitError != null)
+    {
+        failed.Add(row("scene", "scene", "failed", "commit-state-uncertain", commitError));
+        appendBatchAborted("The guarded UDA commit could not be confirmed.");
+        return new { ok=false, sourceId, sceneHash, materializationHash, attemptId, emitted, failed, unsupported, warnings };
+    }
+
+    foreach (var item in supportedOrder)
+    {
+        if (!mutationReports.TryGetValue(item.Item1, out var attributes)) continue;
+        var receipt = row(item.Item1, item.Item2, "emitted", "", "");
+        receipt["udas"] = attributes;
+        emitted.Add(receipt);
+    }
+    foreach (var receipt in unsupported)
+        if (mutationReports.TryGetValue((string)receipt["id"], out var attributes))
+            receipt["udas"] = attributes;
+    try { Tekla.Structures.Model.Operations.Operation.DisplayPrompt("UDA mutation request finished."); } catch {}
+    return new { ok=true, sourceId, sceneHash, materializationHash, attemptId, created=0, emitted, failed, unsupported, warnings };
+}
+
 var staged = new List<ModelObject>();
 bool retirementStarted = false;
 var parts = new Dictionary<string,Part>(StringComparer.Ordinal);
@@ -486,35 +587,10 @@ try {
         var native = resolveNative(id, out _);
         return native == null ? Array.Empty<Guid>() : new[] { native.Identifier.GUID };
     };
-    Func<Guid,ModelObject> selectUdaTarget = guid => m.SelectModelObject(new Identifier(guid))
-        ?? throw new InvalidOperationException("native GUID could not be selected: " + guid);
-    var udaReports = userAttributes.Write(udaTargets, labelsByGuid, (guid, name, type, value) => {
-        var target = selectUdaTarget(guid);
-        switch (type) {
-            case "string": return target.SetUserProperty(name, (string)value);
-            case "int": return target.SetUserProperty(name, (int)value);
-            case "double": return target.SetUserProperty(name, (double)value);
-            case "dynamic-string": return target.SetDynamicStringProperty(name, (string)value);
-            default: throw new InvalidOperationException("unexpected UDA type " + type);
-        }
-    }, (guid, name, type) => {
-        var target = selectUdaTarget(guid);
-        switch (type) {
-            case "string":
-                string textValue = "";
-                return target.GetUserProperty(name, ref textValue) ? textValue : null;
-            case "int":
-                int intValue = 0;
-                return target.GetUserProperty(name, ref intValue) ? (object)intValue : null;
-            case "double":
-                double doubleValue = 0;
-                return target.GetUserProperty(name, ref doubleValue) ? (object)doubleValue : null;
-            case "dynamic-string":
-                string dynamicValue = "";
-                return target.GetDynamicStringProperty(name, ref dynamicValue) ? dynamicValue : null;
-            default: throw new InvalidOperationException("unexpected UDA type " + type);
-        }
-    }, AwareTekla.TeklaHostCodePage.Read());
+    var udaReports = userAttributes.Write(udaTargets, labelsByGuid,
+        (guid, name, type, value) => setUda(guid, name, type, value, false),
+        (guid, name, type) => readUda(guid, name, type, false),
+        AwareTekla.TeklaHostCodePage.Read());
 
     // GUID/tag read-back proves the staged set before replacing any old set.
     foreach(var item in nativeRecordIdByGuid){var rb=m.SelectModelObject(new Identifier(item.Key));if(rb==null)throw new Exception(item.Value+": authoritative GUID read-back failed");string src="";string sid="";string scn="";string owner="";rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Source,ref src);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Record,ref sid);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Scene,ref scn);rb.GetUserProperty(AwareTekla.TeklaUdaReservation.Owner,ref owner);if(src!=sourceKey||sid!=recordKey(item.Value)||scn!=sceneKey||owner!=ownershipMarker)throw new Exception(item.Value+": ownership read-back failed");}
