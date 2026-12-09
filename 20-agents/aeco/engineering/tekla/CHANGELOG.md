@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `project-info-get`, `project-info-set`, `project-info-receipt`, and `project-info-cancel` for Tekla project properties, with guarded writes, model-scoped read-back receipts, and cancellation before writes start (aware#931).
+- Add `native-targets`, a read-only verb: for each part GUID it answers `present`, `absent` or `unknown` for the open model (`absent` only when two lookups agree; any doubt is `unknown`), and fails instead of answering when a different model is open than the caller named. FloLess uses it to decide whether a removed user-attribute value still sits on a part (#4246 row 11).
 
 ## 0.1.15
 

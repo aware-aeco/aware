@@ -284,6 +284,8 @@ internal static class Program
                 return ModelInfo();
             case "profile-catalog":
                 return ProfileCatalog(parsed);
+            case "native-targets":
+                return NativeTargets(parsed);
             case "section-measure":
                 return SectionMeasure(parsed);
             case "profile-project":
@@ -1520,6 +1522,36 @@ internal static class Program
             ["parametric"] = input?["parametric"]?.DeepClone() ?? JsonValue.Create(false),
         };
         return ExecuteResolvedScript("profile-catalog", ProfileCatalogScript.Code, version, pid, argsNode, ScriptCommitPolicy.ScriptOwned);
+    }
+
+    // ── native-targets ────────────────────────────────────────────────────────
+    // READ-ONLY (FloLess #4246 row 11): do these part GUIDs still exist in the open model? The script owns its
+    // (non-)commit, so nothing is ever committed; it refuses when the open model is not the one named.
+    static int NativeTargets(ParsedArgs args)
+    {
+        if (!args.JsonStdin)
+        {
+            EmitExecError("native-targets requires --json-stdin (or pass the request JSON via stdin)");
+            return 2;
+        }
+
+        string stdin = TrimJsonBom(Console.In.ReadToEnd());
+        JsonNode? input;
+        try { input = JsonNode.Parse(stdin); }
+        catch (Exception e) { EmitExecError($"stdin not JSON: {e.Message}"); return 2; }
+
+        string? version = input?["version"]?.GetValue<string>() ?? args.Version;
+        if (!TryReadPid(input, args, out var pid, out var pidError))
+        {
+            EmitExecFail(pidError!, "", "native-targets", null, null);
+            return 2;
+        }
+        var argsNode = new JsonObject
+        {
+            ["modelPath"] = input?["modelPath"]?.DeepClone() ?? JsonValue.Create(""),
+            ["guids"] = input?["guids"]?.DeepClone() ?? new JsonArray(),
+        };
+        return ExecuteResolvedScript("native-targets", NativeTargetsScript.Code, version, pid, argsNode, ScriptCommitPolicy.ScriptOwned);
     }
 
     // ── section-measure ───────────────────────────────────────────────────────
