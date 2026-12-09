@@ -169,7 +169,7 @@ mod tests {
         // `google-workspace` carry planned commands too. Whether a planned command belongs in a
         // generated plugin index is a separate question from whether the manifest may advertise it
         // as runnable, which is what #520 settled.
-        assert_eq!(count, 37);
+        assert_eq!(count, 38);
         assert!(plugin_root.join("aware-aeco/plugin.json").is_file());
 
         let json: serde_json::Value = serde_json::from_str(
