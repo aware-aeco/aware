@@ -14,7 +14,9 @@ public static class TeklaUdaReservation
     public const string Comment = "comment";
     public const string RequestedProfile = "AWARE_REQUESTED_PROFILE";
 
-    static readonly Dictionary<string, string> Reserved = new(StringComparer.OrdinalIgnoreCase)
+    internal static StringComparer NameComparer => StringComparer.OrdinalIgnoreCase;
+
+    static readonly Dictionary<string, string> Reserved = new(NameComparer)
     {
         [Source] = "it is the UDA bake-scene stamps the part's source ownership into",
         [Record] = "it is the UDA bake-scene stamps the part's record id into",
@@ -34,7 +36,7 @@ public static class TeklaUdaReservation
         var reason = LabelRefusal(name);
         if (reason != null) return reason;
         if (targets.Any(guid => labels.TryGetValue(guid, out var label)
-            && label.Set.Properties.Any(property => StringComparer.OrdinalIgnoreCase.Equals(property.Key, name))))
+            && label.Set.Properties.Any(property => NameComparer.Equals(property.Key, name))))
             return "the target is reserved by a member label";
         if (targets.Any(guid => claims[(guid, name)] > 1))
             return "multiple user values target this name on the same native object";
@@ -44,9 +46,9 @@ public static class TeklaUdaReservation
     internal sealed class TargetComparer : IEqualityComparer<(Guid Guid, string Name)>
     {
         public bool Equals((Guid Guid, string Name) x, (Guid Guid, string Name) y) =>
-            x.Guid == y.Guid && StringComparer.OrdinalIgnoreCase.Equals(x.Name, y.Name);
+            x.Guid == y.Guid && NameComparer.Equals(x.Name, y.Name);
 
         public int GetHashCode((Guid Guid, string Name) target) =>
-            target.Guid.GetHashCode() ^ StringComparer.OrdinalIgnoreCase.GetHashCode(target.Name);
+            target.Guid.GetHashCode() ^ NameComparer.GetHashCode(target.Name);
     }
 }

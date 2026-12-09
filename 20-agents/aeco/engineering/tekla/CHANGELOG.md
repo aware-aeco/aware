@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `project-info-get`, `project-info-set`, `project-info-receipt`, and `project-info-cancel` for Tekla project properties, with guarded writes, model-scoped read-back receipts, and cancellation before writes start (aware#931).
+
 ## 0.1.15
 
 - `model-info` and `bake-scene` report the Tekla host's Windows ANSI code page (`ansi_code_page`, `ansi_code_page_name`, `ansi_code_page_is_utf8`). `bake-scene` advertises it as capability `tekla.host-code-page/1`; `model-info` adds the fields best-effort and keeps answering with an older bridge. Typed text UDA receipts identify exact best-fit folds (`text-folded-by-code-page`) and include the value read back (AWARE 0.190.0).

@@ -29,6 +29,7 @@
        mutate the model. -->
   <ItemGroup>
     <EmbeddedResource Include="BakeSceneRules.cs" LogicalName="BakeSceneRules.cs" />
+    <EmbeddedResource Include="ProjectInfoParameter.cs" LogicalName="ProjectInfoParameter.cs" />
   </ItemGroup>
 
   <!-- A member's own labels (#818): the rules every CAD-host sink shares with the
