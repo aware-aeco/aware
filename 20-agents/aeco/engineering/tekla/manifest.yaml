@@ -253,6 +253,48 @@ commands:
         error:        string  # only when ok=false
         delivered_at: string
 
+  # Strictly read-only. Added for FloLess user attributes (#4246 row 11).
+  native-targets:
+    lifecycle: single
+    category: curated
+    mode: read
+    description: |
+      Ask the open Tekla model whether parts with the given GUIDs still exist. Strictly read-only:
+      it looks parts up by GUID and the model's path; nothing is selected for the user, modified,
+      inserted, committed or saved.
+
+      Each GUID answers `present`, `absent` or `unknown`. `absent` is said only when two independent
+      lookups (the identifier by GUID and the model object by GUID) both find nothing; a malformed or
+      empty GUID, a failed read or a disagreement between the lookups is `unknown`, never `absent`.
+      The caller names the model path it expects in `modelPath`: when a different model is open, or
+      the open model changes while the parts are being read, the call fails (`ok: false`) instead of
+      answering. At most 500 GUIDs per call. Advertised as capability `tekla.native-targets/1`.
+
+      Host selection and refusals are the same as `exec` (exactly one reachable Tekla).
+    inputs:
+      modelPath:
+        type: string
+        required: true
+        description: The model path the caller expects to be open (as `model-info` reports it).
+      guids:
+        type: array
+        required: true
+        description: Part GUIDs to look up (at most 500).
+      version:
+        type: string
+        required: false
+        example: "2026.0"
+      pid:
+        type: integer
+        required: false
+    outputs:
+      type: single
+      schema:
+        ok:           boolean
+        result:       object  # { model_path, count, results:[{guid, state: present|absent|unknown}] }
+        error:        string  # only when ok=false
+        delivered_at: string
+
   # Measures on temporary members, deleted again and never committed. Added for FloLess's
   # parametric profile catalogue (#800).
   section-measure:

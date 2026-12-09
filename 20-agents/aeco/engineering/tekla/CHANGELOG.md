@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `native-targets`, a read-only verb: for each part GUID it answers `present`, `absent` or `unknown` for the open model (`absent` only when two lookups agree; any doubt is `unknown`), and fails instead of answering when a different model is open than the caller named. FloLess uses it to decide whether a removed user-attribute value still sits on a part (#4246 row 11).
+
 ## 0.1.15
 
 - `model-info` and `bake-scene` report the Tekla host's Windows ANSI code page (`ansi_code_page`, `ansi_code_page_name`, `ansi_code_page_is_utf8`). `bake-scene` advertises it as capability `tekla.host-code-page/1`; `model-info` adds the fields best-effort and keeps answering with an older bridge. Typed text UDA receipts identify exact best-fit folds (`text-folded-by-code-page`) and include the value read back (AWARE 0.190.0).
