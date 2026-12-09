@@ -1544,11 +1544,18 @@
     "ifc-reference-reader": {
       "versions": {
         "0.1.0": {
-          "tarball": "https://github.com/aware-aeco/aware/archive/refs/heads/main.tar.gz",
-          "subdir": "aware-main/20-agents/aeco/engineering/ifc-reference-reader",
+          "tarball": "https://github.com/aware-aeco/aware/archive/927fcb08d9dbd20915d86c74eeec04c416ac531b.tar.gz",
+          "subdir": "aware-927fcb08d9dbd20915d86c74eeec04c416ac531b/20-agents/aeco/engineering/ifc-reference-reader",
           "manifest-agent": "ifc-reference-reader",
           "manifest-version": "1.6.0",
           "bundle-digest": "sha256:5cee79edd71c65871a659777554001988d1f2530bc442e45ffa2c20850f6f484"
+        },
+        "0.1.1": {
+          "tarball": "https://github.com/aware-aeco/aware/archive/refs/heads/main.tar.gz",
+          "subdir": "aware-main/20-agents/aeco/engineering/ifc-reference-reader",
+          "manifest-agent": "ifc-reference-reader",
+          "manifest-version": "1.7.0",
+          "bundle-digest": "sha256:16a82105d31e2e9c5b309c35697ae8f2bc89348a4638e4f61c8c64f8e64a53e1"
         }
       }
     },

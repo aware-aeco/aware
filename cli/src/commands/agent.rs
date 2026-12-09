@@ -3137,6 +3137,11 @@ mod describe_tests {
         assert_ifc_write_builtin_capability("ifc.write.member-label-name/1");
     }
 
+    #[test]
+    fn project_info_capability_follows_the_ifc_write_builtin() {
+        assert_ifc_write_builtin_capability("ifc.write.project-info/1");
+    }
+
     fn assert_ifc_write_builtin_capability(expected: &str) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../20-agents/_core/ifc");
         let mut manifest =

@@ -55,7 +55,8 @@ agent:        ifc-reference-reader
 # rather than a list beside a flag a caller would render. The usual absence caution applies: a
 # pre-1.6.0 BRIDGE serving this manifest fails `compare` with "unknown command" and omits `globalId`,
 # which a consumer detects by what came back, never by a version number.
-version:      1.6.0
+# 1.7.0 adds native project information to probe (#932).
+version:      1.7.0
 display-name: IFC Reference Reader (whole model → mesh)
 description: |
   Read a WHOLE IFC file as a reference model — borrowed geometry you overlay, measure and build to,
@@ -115,7 +116,8 @@ commands:
     category: curated
     description: |
       Answer the cheap questions about an IFC WITHOUT tessellating: which schema, what length unit it
-      declares, how many elements it places, and roughly where and how big it sits. Fast even on a
+      declares, how many elements it places, its native project, site and building information,
+      and roughly where and how big it sits. Fast even on a
       large file, because no geometry is walked.
 
       This exists so a consumer can decide whether to load a file AT ALL before paying to tessellate
@@ -135,6 +137,9 @@ commands:
       type: single
       schema:
         schema: string   # "IFC2X3" | "IFC4" | "IFC4X3_ADD2" | …
+        project: any    # optional object or array of projects in file order
+        site: any       # optional object or array of sites in file order
+        building: any   # optional object or array of buildings in file order
         units: object    # { declared: "MILLI.METRE" | "METRE" | null } — provenance, NOT a factor
         elements: number # elements placed DIRECTLY in the spatial structure. NOT equal to
                          # read-model's object count — different populations (see probe.md)
