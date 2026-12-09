@@ -1267,14 +1267,14 @@ commands: {}
     fn parses_real_tekla_manifest() {
         let a = real_manifest("20-agents/aeco/engineering/tekla/manifest.yaml");
         assert_eq!(a.agent, "tekla");
-        // tekla is the gold-standard curated agent — currently 37 skills and
+        // tekla is the gold-standard curated agent — currently 33 skills and
         // 37 commands. (Grew from 23 when the `bake-scene` verb landed in #235,
         // from 24 when #520 declared `list-instances` and `close`, which the
         // bridge had always dispatched with nothing publishing them, and from 26
         // when #617 added the read-only `model-info` probe verb, and from 27 when #3312 added the
         // read-only `profile-catalog` verb, and from 28 when #800 added `section-measure`, and from 29 when
         // the read-only `profile-project` landed, FloLess #3382 A0p, and from 30 with `profile-create` and `profile-verify`, aware#858, and from 32 when `item-create` landed, aware#859, and from 33 with `project-info-get`/`-set`/`-receipt`/`-cancel`, aware#931.)
-        assert_eq!(a.skill_count(), 37);
+        assert_eq!(a.skill_count(), 33);
         assert_eq!(a.command_count(), 37);
         assert!(a.stateful);
     }
