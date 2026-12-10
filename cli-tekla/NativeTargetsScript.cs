@@ -64,7 +64,7 @@ foreach (var text in requested)
         try
         {
             // Two independent lookups must agree; anything else (an exception, one null and one not) is "unknown".
-            var byGuid = m.GetIdentifierByGUID(guid);
+            var byGuid = m.GetIdentifierByGUID(guid.ToString());
             bool identifierFound = byGuid != null && byGuid.ID > 0;
             var selected = m.SelectModelObject(new Identifier(guid));
             bool selectFound = selected != null;
