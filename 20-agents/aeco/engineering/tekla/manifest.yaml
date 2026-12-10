@@ -191,6 +191,138 @@ commands:
         ansi_code_page_name: string  # null if unavailable
         ansi_code_page_is_utf8: boolean
 
+  project-info-get:
+    lifecycle: single
+    category: curated
+    mode: read
+    description: Read the active model's project identity, fields, project UDAs, and requested dynamic strings.
+    inputs:
+      version:
+        type: string
+        required: false
+        description: Tekla version to target.
+      pid:
+        type: integer
+        required: false
+        description: PID of the target Tekla instance.
+      userPropertyNames:
+        type: array
+        required: false
+        description: Include an explicit absent value for requested UDAs missing from the model.
+      dynamicStringNames:
+        type: array
+        required: false
+        description: Names of dynamic strings to read.
+    outputs:
+      type: single
+      schema:
+        ok: boolean
+        result: object
+        error: string
+
+  project-info-set:
+    lifecycle: single
+    category: curated
+    mode: write
+    mode-overridable: false
+    description: |
+      Verify the active model identity and expectations, modify project properties, and record read-back receipts.
+      An existing operation ID returns its recorded state. A stopped writer is recovered as terminal with outcome interrupted.
+    inputs:
+      version:
+        type: string
+        required: false
+        description: Tekla version to target.
+      pid:
+        type: integer
+        required: false
+        description: PID of the target Tekla instance.
+      operationId:
+        type: string
+        required: true
+        description: Caller-generated operation identifier, unique within the model.
+      modelIdentity:
+        type: object
+        required: true
+        description: The path and guid returned by project-info-get.
+      expected:
+        type: object
+        required: true
+        description: 'Current value by property name. Use {"absent":true} to expect an unset value.'
+      fields:
+        type: object
+        required: false
+        description: Partial map of writable built-in project field names to strings.
+      userProperties:
+        type: array
+        required: false
+        description: Rows with name, type (string, int or double), and value.
+      dynamicStrings:
+        type: array
+        required: false
+        description: Rows with name and string value.
+    outputs:
+      type: single
+      schema:
+        ok: boolean
+        result: object
+        error: string
+
+  project-info-receipt:
+    lifecycle: single
+    category: curated
+    mode: read
+    description: |
+      Look up a project operation in the active model. Returns unknown, admitted, in-progress, or a terminal receipt.
+      A stopped writer becomes terminal with outcome interrupted and per-value status unknown.
+    inputs:
+      version:
+        type: string
+        required: false
+        description: Tekla version to target.
+      pid:
+        type: integer
+        required: false
+        description: PID of the target Tekla instance.
+      operationId:
+        type: string
+        required: true
+        description: The caller-generated identifier sent to project-info-set.
+    outputs:
+      type: single
+      schema:
+        ok: boolean
+        result: object
+        error: string
+
+  project-info-cancel:
+    lifecycle: single
+    category: curated
+    mode: write
+    mode-overridable: false
+    description: |
+      Tombstone a project operation in the active model before it starts.
+      A stopped writer becomes terminal with outcome interrupted. An existing terminal receipt is returned unchanged.
+    inputs:
+      version:
+        type: string
+        required: false
+        description: Tekla version to target.
+      pid:
+        type: integer
+        required: false
+        description: PID of the target Tekla instance.
+      operationId:
+        type: string
+        required: true
+        description: The caller-generated identifier to cancel or tombstone.
+    outputs:
+      type: single
+      schema:
+        ok: boolean
+        result: object
+        error: string
+
   # Strictly read-only. Added for CAD profile mapping (#3312).
   profile-catalog:
     lifecycle: single

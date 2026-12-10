@@ -1,5 +1,5 @@
 agent:        revit-2026
-version:      0.1.1
+version:      0.1.2
 sdk-target:   2026.0.0.9999
 display-name: Autodesk Revit 2026 (raw)
 description: |
@@ -115,6 +115,26 @@ commands:
         error:        string  # only when ok=false
         stack:        string  # only when ok=false
         delivered_at: string
+  project-info-get:
+    lifecycle: single
+    category: curated
+    mode: read
+    description: Read Project Information and its parameters from the active document without a transaction.
+    inputs:
+      version:
+        type: string
+        required: false
+        description: Revit release to target when more than one is running.
+      host_pid:
+        type: integer
+        required: false
+        description: PID of the target Revit instance.
+    outputs:
+      type: single
+      schema:
+        ok: boolean
+        result: object  # documentTitle, documentPath, fields, parameters
+        error: string
   list-instances:
     lifecycle: single
     description: |
