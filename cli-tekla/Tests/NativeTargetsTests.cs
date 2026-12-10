@@ -49,7 +49,8 @@ public sealed class NativeTargetsTests
     {
         var code = NativeTargetsScript.Body;
         // Absent needs BOTH lookups to find nothing; an exception, a bad GUID and a disagreement stay "unknown".
-        Assert.Contains("GetIdentifierByGUID(guid)", code);
+        // Tekla's signature is GetIdentifierByGUID(string); a System.Guid does not compile (no Tekla in CI to say so).
+        Assert.Contains("GetIdentifierByGUID(guid.ToString())", code);
         Assert.Contains("SelectModelObject(new Identifier(guid))", code);
         Assert.Contains("else if (!identifierFound && !selectFound) state = \"absent\";", code);
         Assert.Contains("catch { state = \"unknown\"; }", code);
