@@ -150,4 +150,33 @@ public class EndToEndTests
         Assert.Equal(2, exit);
         Assert.Null(scriptError);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecRunAsync_QueuedHandlerTimeoutRemainsPending(bool supportsPendingFlag)
+    {
+        string message = supportsPendingFlag
+            ? "timed out while waiting for the queued request"
+            : "the add-in is loaded but Revit's API thread has not run this request within " +
+              "1s — check Revit for an open dialog waiting on a click. " +
+              "The request is still queued and may still be applied once Revit is released.";
+        var reply = new JsonObject { ["ok"] = false, ["error"] = message };
+        if (supportsPendingFlag) reply["request_pending"] = true;
+        var pipeName = $"aware-revit-test-{Guid.NewGuid():N}";
+        using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var output = new StringWriter();
+        var execTask = Exec.RunWithScriptErrorAsync(new JsonObject { ["code"] = Close.ExitScript },
+            output, pipeName);
+
+        await server.WaitForConnectionAsync();
+        await PipeFrame.ReadAsync(server);
+        await PipeFrame.WriteAsync(server, reply.ToJsonString());
+
+        var (exit, scriptError) = await execTask;
+        Assert.Equal(2, exit);
+        Assert.Equal(message, JsonNode.Parse(output.ToString())!["error"]!.GetValue<string>());
+        Assert.Null(scriptError);
+    }
 }

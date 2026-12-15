@@ -146,7 +146,11 @@ internal static class Exec
             resp.Error ?? "unknown error",
             resp.Stack ?? "",
             resp.StdoutLog).ToJsonString());
-        return (2, string.IsNullOrEmpty(resp.Error) ? null : resp.Error);
+        // Older installed add-ins only identify a queued handler timeout in the error text.
+        bool requestPending = resp.RequestPending ?? (resp.Error?.StartsWith(
+            "the add-in is loaded but Revit's API thread has not run this request within ",
+            StringComparison.Ordinal) == true);
+        return (2, requestPending || string.IsNullOrEmpty(resp.Error) ? null : resp.Error);
     }
 
     static Dictionary<string, object?> JsonObjectToDictionary(JsonObject obj)
