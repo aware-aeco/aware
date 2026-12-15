@@ -124,7 +124,8 @@ internal sealed class TeklaProjectInfoJournal
     private JsonObject Publish(JsonObject state)
     {
         Directory.CreateDirectory(directory);
-        var temporary = entry + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        // Keep the staging file on the same volume without repeating the operation hash.
+        var temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))

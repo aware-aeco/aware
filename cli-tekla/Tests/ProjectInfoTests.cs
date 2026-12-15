@@ -249,12 +249,68 @@ public class ProjectInfoTests
         });
     }
 
-    public sealed class GuardModel(string path, string guid)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SetChecksExpectationsOnTheSnapshotItModifies(bool interveningEdit)
     {
+        WithJournal((journal, identity, root) =>
+        {
+            string path = identity["path"]!.GetValue<string>();
+            string guid = identity["guid"]!.GetValue<string>();
+            var refreshed = new GuardProject(guid)
+            {
+                Description = interveningEdit ? "edited in Tekla" : "actual",
+                CustomZero = interveningEdit ? 7 : 0,
+            };
+            var model = new GuardModel(path, guid, refreshed);
+            var request = new JsonObject
+            {
+                ["operationId"] = "op",
+                ["modelIdentity"] = identity.DeepClone(),
+                ["fields"] = new JsonObject { ["description"] = "proposed" },
+                ["expected"] = JsonNode.Parse("""{"description":"actual","customZero":0}"""),
+            };
+
+            var result = TeklaProjectInfo.Run(TeklaProjectInfo.Set, model, request, root);
+
+            Assert.Equal("terminal", Status(result));
+            Assert.Equal(result.ToJsonString(), journal.Lookup().ToJsonString());
+            if (interveningEdit)
+            {
+                Assert.Equal("rejected", result["outcome"]!.GetValue<string>());
+                Assert.Equal("""{"description":"edited in Tekla","customZero":7}""", result["differences"]!.ToJsonString());
+                Assert.Equal("edited in Tekla", refreshed.Description);
+                Assert.Equal(0, model.CommitCount);
+            }
+            else
+            {
+                Assert.Equal("applied", result["outcome"]!.GetValue<string>());
+                Assert.Empty(result["differences"]!.AsObject());
+                Assert.Equal("proposed", refreshed.Description);
+                Assert.Equal(1, model.CommitCount);
+            }
+        });
+    }
+
+    public sealed class GuardModel(string path, string guid, GuardProject? refreshed = null)
+    {
+        private int projectReads;
         public GuardProject Project { get; } = new(guid);
+        public int CommitCount { get; private set; }
         public bool GetConnectionStatus() => true;
         public GuardModelInfo GetInfo() => new(path);
-        public GuardProject GetProjectInfo() => Project;
+        public GuardProject GetProjectInfo()
+        {
+            projectReads++;
+            return projectReads >= 3 && refreshed is not null ? refreshed : Project;
+        }
+
+        public bool CommitChanges()
+        {
+            CommitCount++;
+            return true;
+        }
     }
 
     public sealed class GuardModelInfo(string path)
@@ -266,11 +322,13 @@ public class ProjectInfoTests
     {
         public string GUID { get; } = guid;
         public string Description { get; set; } = "actual";
+        public int CustomZero { get; set; }
+        public bool Modify() => true;
         public bool GetStringUserProperties(ref System.Collections.Hashtable values) => false;
         public bool GetDoubleUserProperties(ref System.Collections.Hashtable values) => false;
         public bool GetIntegerUserProperties(ref System.Collections.Hashtable values)
         {
-            values["customZero"] = 0;
+            values["customZero"] = CustomZero;
             return true;
         }
     }

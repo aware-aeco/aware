@@ -114,14 +114,20 @@ internal static class TeklaProjectInfo
         JsonObject expected, List<Change> changes, JsonArray requested)
     {
         dynamic model = connectedModel;
+        var initialIdentity = ReadIdentity(connectedModel, (object)model.GetProjectInfo());
+
+        // Check the expectations on the same project snapshot that receives the setters.
         object project = model.GetProjectInfo();
         var identity = ReadIdentity(connectedModel, project);
-        bool identityMatches = SameIdentity(reservedIdentity, identity) && SameIdentity(expectedIdentity, identity);
+        bool sameActiveModel = SameIdentity(initialIdentity, identity);
+        bool identityMatches = sameActiveModel
+            && SameIdentity(reservedIdentity, identity)
+            && SameIdentity(expectedIdentity, identity);
         var differences = new JsonObject();
-        if (expected.Count != 0)
+        if (sameActiveModel && expected.Count != 0)
         {
             var udas = ReadUserProperties(project);
-            var valuesThatDiffer = Differences(expected, name =>
+            differences = Differences(expected, name =>
             {
                 if (Fields.ContainsKey(name)) return ReadValue(project, name, "field");
                 var change = changes.FirstOrDefault(value => TeklaUdaReservation.NameComparer.Equals(value.Name, name));
@@ -129,8 +135,6 @@ internal static class TeklaProjectInfo
                 if (udas.TryGetValue(name, out var uda)) return uda.Value;
                 return ReadValue(project, name, change?.Type ?? "dynamic-string");
             });
-            foreach (var difference in valuesThatDiffer)
-                differences[difference.Key] = difference.Value?.DeepClone();
         }
 
         var result = new JsonObject
@@ -140,23 +144,12 @@ internal static class TeklaProjectInfo
         };
         if (!identityMatches || differences.Count != 0)
         {
-            result["reason"] = "precondition mismatch";
-            result["values"] = TeklaProjectInfoJournal.RejectedValues(requested, "precondition mismatch");
+            string reason = sameActiveModel ? "precondition mismatch" : "active model changed";
+            result["reason"] = reason;
+            result["values"] = TeklaProjectInfoJournal.RejectedValues(requested, reason);
             return result;
         }
 
-        // Recheck the target after reading expectations and before any setter.
-        object latest = model.GetProjectInfo();
-        var latestIdentity = ReadIdentity(connectedModel, latest);
-        if (!SameIdentity(identity, latestIdentity))
-        {
-            result["identityMatches"] = false;
-            result["modelIdentity"] = latestIdentity;
-            result["reason"] = "active model changed";
-            result["values"] = TeklaProjectInfoJournal.RejectedValues(requested, "active model changed");
-            return result;
-        }
-        project = latest;
         var errors = new string?[changes.Count];
         bool staged = false;
         for (int i = 0; i < changes.Count; i++)
