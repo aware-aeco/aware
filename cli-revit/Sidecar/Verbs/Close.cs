@@ -4,7 +4,6 @@
 
 using System.Diagnostics;
 using System.IO;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace AwareRevit.Sidecar.Verbs;
@@ -60,6 +59,11 @@ internal static class Close
             return 0;
         }
 
+        return await RunCleanAsync(target);
+    }
+
+    internal static async Task<int> RunCleanAsync(RevitInstance target)
+    {
         // Clean path: ask the add-in to exit Revit via an exec request.
         var execInput = new JsonObject
         {
@@ -69,24 +73,16 @@ internal static class Close
             ["args"]    = new JsonObject(),
         };
 
-        int execExit;
-        using var sw = new StringWriter();
-        var originalOut = Console.Out;
-        Console.SetOut(sw);
-        try { execExit = await Exec.RunAsync(execInput); }
-        finally { Console.SetOut(originalOut); }
-
-        // A script the add-in ran and rejected (a compile error, or a runtime
-        // exception) will never exit Revit. Report it now instead of waiting.
-        if (execExit != 0 && ExecRefusal(sw.ToString()) is string refusal)
+        var (_, scriptError) = await Exec.RunWithScriptErrorAsync(execInput, TextWriter.Null);
+        if (scriptError is not null)
         {
-            Console.WriteLine(Receipts.GenericFail("close", refusal).ToJsonString());
+            Console.WriteLine(Receipts.GenericFail("close",
+                $"Revit rejected the exit script: {scriptError}").ToJsonString());
             return 2;
         }
 
-        // Otherwise the exec reply may be missing because Revit exited while the
-        // pipe write was in flight. Treat that as exit-pending and verify via
-        // Process.HasExited.
+        // Revit may have exited during target discovery or before sending a reply.
+        // Verify the original target's exit even when exec has no add-in receipt.
         var exited = await WaitForExitAsync(target.Pid, TimeSpan.FromSeconds(30));
         if (!exited)
         {
@@ -97,34 +93,6 @@ internal static class Close
         }
         Console.WriteLine(Receipts.CloseOk(target.Pid, target.Version, "clean").ToJsonString());
         return 0;
-    }
-
-    // The exec receipt's error when the add-in returned ok:false for the script,
-    // or null when the reply is missing, unparseable, or a transport failure.
-    // Transport failures are the pipe race above, so they are not refusals.
-    internal static string? ExecRefusal(string execOutput)
-    {
-        var last = execOutput
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .LastOrDefault();
-        if (last is null) return null;
-
-        JsonObject? receipt;
-        try { receipt = JsonNode.Parse(last) as JsonObject; }
-        catch (JsonException) { return null; }
-        if (receipt is null) return null;
-
-        // Only a boolean false is a refusal; a missing or non-boolean `ok` is not.
-        if (receipt["ok"] is not JsonValue okNode || !okNode.TryGetValue<bool>(out var ok) || ok)
-            return null;
-        if (receipt["error"] is not JsonValue errorNode || !errorNode.TryGetValue<string>(out var error)
-            || string.IsNullOrEmpty(error))
-            return null;
-        if (error.StartsWith("pipe transport failed", StringComparison.Ordinal) ||
-            error.StartsWith("response JSON parse failed", StringComparison.Ordinal))
-            return null;
-
-        return $"Revit rejected the exit script: {error}";
     }
 
     static async Task<bool> WaitForExitAsync(int pid, TimeSpan timeout)

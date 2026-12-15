@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwareRevit.Shared;
+using AwareRevit.Sidecar;
 using AwareRevit.Sidecar.Verbs;
 using Xunit;
 
@@ -15,6 +16,24 @@ public class EndToEndTests
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
+
+    [Fact]
+    public async Task CloseReturnsSuccessWhenTheSelectedRevitProcessHasAlreadyExited()
+    {
+        var target = new RevitInstance(int.MaxValue, "2025", "Revit.exe", AddinLoaded: true);
+        using var output = new StringWriter();
+        var originalOut = Console.Out;
+        Console.SetOut(output);
+        int exit;
+        try { exit = await Close.RunCleanAsync(target); }
+        finally { Console.SetOut(originalOut); }
+
+        Assert.Equal(0, exit);
+        var receipt = JsonNode.Parse(output.ToString())!.AsObject();
+        Assert.Equal("ok", receipt["status"]!.GetValue<string>());
+        Assert.Equal("close", receipt["verb"]!.GetValue<string>());
+        Assert.Equal(target.Pid, receipt["host_pid"]!.GetValue<int>());
+    }
 
     /// <summary>Spin up an in-process pipe server that mimics AwareRevit.dll:
     /// reads one request, returns a canned ok-receipt. Drive Exec.RunAsync
@@ -70,7 +89,7 @@ public class EndToEndTests
     }
 
     [Fact]
-    public async Task ExecRunAsync_AddinReturnsError_EmitsFailEnvelope()
+    public async Task ExecRunAsync_AddinReturnsError_EmitsFailEnvelopeAndScriptError()
     {
         var pipeName = $"aware-revit-test-{Guid.NewGuid():N}";
         var serverTask = Task.Run(async () =>
@@ -97,13 +116,10 @@ public class EndToEndTests
         var input = JsonNode.Parse("""{"code":"return doc;"}""");
 
         using var sw = new StringWriter();
-        var originalOut = Console.Out;
-        Console.SetOut(sw);
-        int exit;
-        try { exit = await Exec.RunAsync(input, pipeNameOverride: pipeName); }
-        finally { Console.SetOut(originalOut); }
+        var (exit, scriptError) = await Exec.RunWithScriptErrorAsync(input, sw, pipeName);
 
         Assert.Equal(2, exit);
+        Assert.Equal("CS0103: 'doc' missing", scriptError);
         var receipt = JsonNode.Parse(sw.ToString().Trim()) as JsonObject;
         Assert.NotNull(receipt);
         Assert.False(receipt!["ok"]!.GetValue<bool>());
@@ -111,5 +127,27 @@ public class EndToEndTests
         Assert.Equal("stub-stack", receipt["stack"]!.GetValue<string>());
 
         await serverTask;
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("invalid JSON")]
+    [InlineData("null")]
+    public async Task ExecRunAsync_MissingOrInvalidAddinReplyHasNoScriptError(string? reply)
+    {
+        var pipeName = $"aware-revit-test-{Guid.NewGuid():N}";
+        using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var execTask = Exec.RunWithScriptErrorAsync(new JsonObject { ["code"] = Close.ExitScript },
+            TextWriter.Null, pipeName);
+
+        await server.WaitForConnectionAsync();
+        await PipeFrame.ReadAsync(server);
+        if (reply is not null) await PipeFrame.WriteAsync(server, reply);
+        server.Dispose();
+
+        var (exit, scriptError) = await execTask;
+        Assert.Equal(2, exit);
+        Assert.Null(scriptError);
     }
 }

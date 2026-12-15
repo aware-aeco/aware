@@ -43,33 +43,4 @@ public class CloseScriptTests
             .ToList();
         Assert.True(errors.Count == 0, string.Join("\n", errors));
     }
-
-    [Theory]
-    [InlineData("{\"ok\":false,\"error\":\"compile error: (1,19): error CS1061\"}")]
-    [InlineData("{\"ok\":true,\"result\":{}}\n{\"ok\":false,\"error\":\"runtime exception\"}")]
-    public void ExecRefusal_ReturnsTheAddInsErrorWhenTheScriptWasRejected(string execOutput)
-    {
-        var refusal = Close.ExecRefusal(execOutput);
-
-        Assert.NotNull(refusal);
-        Assert.StartsWith("Revit rejected the exit script: ", refusal);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("not json")]
-    [InlineData("42")]
-    [InlineData("{\"ok\":true,\"result\":{\"exit_posted\":true}}")]
-    [InlineData("{\"error\":\"no ok key\"}")]
-    [InlineData("{\"ok\":\"no\",\"error\":\"non-boolean ok\"}")]
-    [InlineData("{\"ok\":false}")]
-    [InlineData("{\"ok\":false,\"error\":42}")]
-    [InlineData("{\"ok\":false,\"error\":\"pipe transport failed: broken pipe\"}")]
-    [InlineData("{\"ok\":false,\"error\":\"response JSON parse failed: bad\"}")]
-    public void ExecRefusal_IsNullWhenThereIsNoScriptRefusal(string execOutput)
-    {
-        // Transport failures are the pipe race (exit pending), and a missing or
-        // non-boolean `ok` is not a refusal. None of these may throw either.
-        Assert.Null(Close.ExecRefusal(execOutput));
-    }
 }
