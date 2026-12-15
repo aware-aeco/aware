@@ -1,7 +1,6 @@
-// close verb: clean shutdown via the add-in (PostCommand(Close) +
-// Application.Exit()) followed by a Process.HasExited wait. Force-kill is
-// gated behind explicit `force: true`. Mirrors cli-tekla's data-loss
-// acknowledgement pattern.
+// close verb: clean shutdown via the add-in (PostCommand(ExitRevit)) followed by
+// a Process.HasExited wait. Force-kill is gated behind explicit `force: true`.
+// Mirrors cli-tekla's data-loss acknowledgement pattern.
 
 using System.Diagnostics;
 using System.IO;
@@ -11,6 +10,18 @@ namespace AwareRevit.Sidecar.Verbs;
 
 internal static class Close
 {
+    // Revit's API has no application-level exit method; the clean exit is the
+    // ExitRevit postable command, which keeps Revit's own save prompt for unsaved models.
+    internal const string ExitScript =
+        """
+        // Exit Revit through its own command, so its save prompts still run. PostCommand
+        // schedules on the UI thread; the exec call returns immediately after the post.
+        var exitId = Autodesk.Revit.UI.RevitCommandId
+            .LookupPostableCommandId(Autodesk.Revit.UI.PostableCommand.ExitRevit);
+        if (exitId != null) uiapp.PostCommand(exitId);
+        return new { exit_posted = exitId != null };
+        """;
+
     public static async Task<int> RunAsync(JsonNode? input)
     {
         var version = input?["version"]?.GetValue<string>();
@@ -48,38 +59,35 @@ internal static class Close
             return 0;
         }
 
-        // Clean path: ask the add-in to close docs + exit via an exec request.
+        return await RunCleanAsync(target);
+    }
+
+    internal static async Task<int> RunCleanAsync(RevitInstance target)
+    {
+        // Clean path: ask the add-in to exit Revit via an exec request.
         var execInput = new JsonObject
         {
             ["verb"]    = "exec",
             ["host_pid"] = target.Pid,
-            ["code"]    =
-                """
-                // Close active docs then exit Revit. PostCommand schedules on the UI
-                // thread; the exec call returns immediately after the post.
-                var cmdId = Autodesk.Revit.UI.RevitCommandId
-                    .LookupPostableCommandId(Autodesk.Revit.UI.PostableCommand.Close);
-                if (cmdId != null) uiapp.PostCommand(cmdId);
-                uiapp.Application.Exit();
-                return new { exit_posted = true };
-                """,
+            ["code"]    = ExitScript,
             ["args"]    = new JsonObject(),
         };
 
-        using var sw = new StringWriter();
-        var originalOut = Console.Out;
-        Console.SetOut(sw);
-        try { await Exec.RunAsync(execInput); }
-        finally { Console.SetOut(originalOut); }
+        var (_, scriptError) = await Exec.RunWithScriptErrorAsync(execInput, TextWriter.Null);
+        if (scriptError is not null)
+        {
+            Console.WriteLine(Receipts.GenericFail("close",
+                $"Revit rejected the exit script: {scriptError}").ToJsonString());
+            return 2;
+        }
 
-        // Exec may fail because Application.Exit() races against the pipe write.
-        // Treat any response (or pipe-closed mid-write) as success-pending and
-        // verify via Process.HasExited.
+        // Revit may have exited during target discovery or before sending a reply.
+        // Verify the original target's exit even when exec has no add-in receipt.
         var exited = await WaitForExitAsync(target.Pid, TimeSpan.FromSeconds(30));
         if (!exited)
         {
             Console.WriteLine(Receipts.GenericFail("close",
-                "Revit did not exit within 30s of Application.Exit(). " +
+                "Revit did not exit within 30s of the exit command. " +
                 "Re-issue with force=true if data loss is acceptable.").ToJsonString());
             return 2;
         }

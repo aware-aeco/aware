@@ -2,6 +2,7 @@
 // ships the request, reshapes the add-in's ExecResponse into the AWARE-shaped
 // outer receipt envelope (adds host="revit", verb, delivered_at).
 
+using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwareRevit.Shared;
@@ -18,13 +19,20 @@ internal static class Exec
 
     public static async Task<int> RunAsync(JsonNode? input, string? pipeNameOverride = null)
     {
+        var result = await RunWithScriptErrorAsync(input, Console.Out, pipeNameOverride);
+        return result.ExitCode;
+    }
+
+    internal static async Task<(int ExitCode, string? ScriptError)> RunWithScriptErrorAsync(
+        JsonNode? input, TextWriter output, string? pipeNameOverride = null)
+    {
         var code = input?["code"]?.GetValue<string>();
         if (string.IsNullOrEmpty(code))
         {
-            Console.WriteLine(Receipts.ExecFail(
+            output.WriteLine(Receipts.ExecFail(
                 "missing required field: code (C# script to compile + run)", "", "")
                 .ToJsonString());
-            return 2;
+            return (2, null);
         }
 
         var version = input?["version"]?.GetValue<string>();
@@ -48,19 +56,19 @@ internal static class Exec
             var matches = RevitProcessFinder.Filter(all, version, hostPid);
             if (matches.Count == 0)
             {
-                Console.WriteLine(Receipts.ExecFail(
+                output.WriteLine(Receipts.ExecFail(
                     all.Count == 0
                         ? "no Revit instance running"
                         : $"requested target not found (running: {string.Join(", ", all.Select(i => i.Version))})",
                     "", "").ToJsonString());
-                return 1;
+                return (1, null);
             }
             if (matches.Count > 1)
             {
-                Console.WriteLine(Receipts.ExecFail(
+                output.WriteLine(Receipts.ExecFail(
                     $"ambiguous target ({matches.Count} matches). Pass `version` or `host_pid` to disambiguate.",
                     "", "").ToJsonString());
-                return 4;
+                return (4, null);
             }
             var target = matches[0];
             targetPid = target.Pid;
@@ -88,15 +96,15 @@ internal static class Exec
         }
         catch (TimeoutException te)
         {
-            Console.WriteLine(Receipts.ExecFail(
+            output.WriteLine(Receipts.ExecFail(
                 te.Message, "", "").ToJsonString());
-            return 6;
+            return (6, null);
         }
         catch (Exception e)
         {
-            Console.WriteLine(Receipts.ExecFail(
+            output.WriteLine(Receipts.ExecFail(
                 $"pipe transport failed: {e.Message}", e.StackTrace ?? "", "").ToJsonString());
-            return 2;
+            return (2, null);
         }
 
         // Parse + reshape.
@@ -104,15 +112,15 @@ internal static class Exec
         try { resp = JsonSerializer.Deserialize<ExecResponse>(respJson, JsonOpts); }
         catch (Exception e)
         {
-            Console.WriteLine(Receipts.ExecFail(
+            output.WriteLine(Receipts.ExecFail(
                 $"response JSON parse failed: {e.Message}", "", respJson).ToJsonString());
-            return 2;
+            return (2, null);
         }
         if (resp is null)
         {
-            Console.WriteLine(Receipts.ExecFail(
+            output.WriteLine(Receipts.ExecFail(
                 "response deserialised to null", "", respJson).ToJsonString());
-            return 2;
+            return (2, null);
         }
 
         if (resp.Ok)
@@ -125,20 +133,24 @@ internal static class Exec
                 var resultJson = JsonSerializer.Serialize(resp.Result);
                 resultNode = JsonNode.Parse(resultJson);
             }
-            Console.WriteLine(Receipts.ExecOk(
+            output.WriteLine(Receipts.ExecOk(
                 resultNode,
                 resp.HostVersion ?? targetVersion,
                 resp.HostPid ?? targetPid,
                 resp.StdoutLog,
                 resp.Warnings).ToJsonString());
-            return 0;
+            return (0, null);
         }
 
-        Console.WriteLine(Receipts.ExecFail(
+        output.WriteLine(Receipts.ExecFail(
             resp.Error ?? "unknown error",
             resp.Stack ?? "",
             resp.StdoutLog).ToJsonString());
-        return 2;
+        // Older installed add-ins only identify a queued handler timeout in the error text.
+        bool requestPending = resp.RequestPending ?? (resp.Error?.StartsWith(
+            "the add-in is loaded but Revit's API thread has not run this request within ",
+            StringComparison.Ordinal) == true);
+        return (2, requestPending || string.IsNullOrEmpty(resp.Error) ? null : resp.Error);
     }
 
     static Dictionary<string, object?> JsonObjectToDictionary(JsonObject obj)

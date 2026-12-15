@@ -182,6 +182,7 @@ internal sealed class PipeServer
             {
                 Id = req.Id,
                 Ok = false,
+                RequestPending = true,
                 Error =
                     "the add-in is loaded but Revit's API thread has not run this request within " +
                     $"{_handlerTimeoutMs / 1000}s — check Revit for an open dialog waiting on a click. " +

@@ -10,6 +10,8 @@ public sealed class ExecResponse
     /// <summary>JSON-shaped result. Serialized by the add-in's ResultSerializer.</summary>
     public object? Result { get; set; }
     public string? Error { get; set; }
+    /// <summary>The pipe handler stopped waiting while Revit could still execute the request.</summary>
+    public bool? RequestPending { get; set; }
     public string? Stack { get; set; }
     public string StdoutLog { get; set; } = "";
     public string? HostVersion { get; set; }
