@@ -337,7 +337,7 @@ public class ProjectInfoTests
 
     private static void WithJournal(Action<TeklaProjectInfoJournal, JsonObject, string> test)
     {
-        string root = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "project-info-" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(Path.GetTempPath(), "aware-pi-" + Guid.NewGuid().ToString("N"));
         var identity = new JsonObject { ["path"] = @"C:\Models\Sample", ["guid"] = Guid.NewGuid().ToString("D") };
         try { test(new TeklaProjectInfoJournal(identity, "op", root), identity, root); }
         finally { if (System.IO.Directory.Exists(root)) System.IO.Directory.Delete(root, true); }
