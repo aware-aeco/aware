@@ -996,7 +996,9 @@ export function evaluateClash(input) {
     const listReasons = (counts) => Object.entries(counts).sort(([p], [q]) => codeUnitCompare(p, q)).map(([k, n]) => `${k}: ${n}`).join(', ');
     const parts = single ? 'part(s)' : 'changed part(s)';
     const unchecked = [];
-    if (!single) {
+    if (!single && tally.evaluated === 0 && tally.approximate === 0) {
+      unchecked.push('No added or changed part could be checked for clash, so no clash result is claimed; pairs of two unchanged parts were not checked.');
+    } else if (!single) {
       unchecked.push('Clash was checked between added and changed parts (and the parts a bolt or weld joins to them) and their neighbours; pairs of two unchanged parts were not checked.');
     } else if (requested !== null) {
       unchecked.push(`Only pairs that involve the ${requested.length} selected object(s), their connection parts, or anything touching them were checked (${[...closure].filter((identity) => rev.has(identity)).length} object(s) in all).`);
