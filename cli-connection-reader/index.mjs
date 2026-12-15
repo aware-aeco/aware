@@ -391,6 +391,7 @@ export function probeModel(api, modelID) {
   const { declared, id: unitId } = lengthUnit(api, modelID);
   const toMM = unitId == null ? null : unitToMM(api, modelID, unitId);
   const breakdown = modelBreakdown(api, modelID);
+  const projectInfo = spatialProjectInfo(api, modelID);
   // An unresolvable unit means we cannot state the extent in millimetres. Say so with `bbox: null`
   // rather than emitting a plausible-looking box scaled by a guessed 1 — a wrong extent is what
   // drives a consumer's "this looks 1000x off" logic, so a guess here causes the exact misjudgement
@@ -403,6 +404,7 @@ export function probeModel(api, modelID) {
       frame: FILE_Z_UP,
       bbox: null,
       ...breakdown,
+      ...projectInfo,
     };
   }
   const min = [Infinity, Infinity, Infinity];
@@ -430,6 +432,7 @@ export function probeModel(api, modelID) {
     frame: FILE_Z_UP,
     bbox: empty ? null : { min, max },
     ...breakdown,
+    ...projectInfo,
   };
 }
 
@@ -653,6 +656,142 @@ function definitionIds(select) {
   if (v == null) return [];
   const list = Array.isArray(v) ? v : [v];
   return list.map((e) => (e && typeof e === 'object' && 'value' in e ? e.value : e)).filter((id) => id != null);
+}
+
+const spatialKinds = [
+  ['project', WebIFC.IFCPROJECT, ['Name', 'Description', 'ObjectType', 'LongName', 'Phase']],
+  ['site', WebIFC.IFCSITE, ['Name', 'Description']],
+  ['building', WebIFC.IFCBUILDING, ['Name', 'Description']],
+];
+
+const spatialValueTypes = new Map([
+  ['IFCLABEL', 'label'], ['IFCIDENTIFIER', 'label'], ['IFCTEXT', 'text'],
+  ['IFCINTEGER', 'integer'], ['IFCREAL', 'real'], ['IFCDATE', 'date'],
+  ['IFCBOOLEAN', 'boolean'], ['IFCLENGTHMEASURE', 'length'],
+  ['IFCPOSITIVELENGTHMEASURE', 'length'], ['IFCNONNEGATIVELENGTHMEASURE', 'length'],
+  ['IFCAREAMEASURE', 'area'], ['IFCVOLUMEMEASURE', 'volume'], ['IFCMASSMEASURE', 'mass'],
+]);
+
+const spatialMeasureUnits = {
+  length: 'LENGTHUNIT', area: 'AREAUNIT', volume: 'VOLUMEUNIT', mass: 'MASSUNIT',
+};
+
+function projectUnitSymbol(unit) {
+  if (!unit) return undefined;
+  const name = strOf(unit.Name);
+  if (typeof name !== 'string') return undefined;
+  const prefix = strOf(unit.Prefix);
+  const si = { METRE: 'm', SQUARE_METRE: 'm2', CUBIC_METRE: 'm3', GRAM: 'g' };
+  const prefixes = {
+    EXA: 'E', PETA: 'P', TERA: 'T', GIGA: 'G', MEGA: 'M', KILO: 'k', HECTO: 'h',
+    DECA: 'da', DECI: 'd', CENTI: 'c', MILLI: 'm', MICRO: 'µ', NANO: 'n',
+    PICO: 'p', FEMTO: 'f', ATTO: 'a',
+  };
+  if (Object.hasOwn(si, name) && (!prefix || Object.hasOwn(prefixes, prefix))) {
+    return (prefix ? prefixes[prefix] : '') + si[name];
+  }
+  return ({ INCH: 'in', FOOT: 'ft', 'SQUARE FOOT': 'ft2', 'CUBIC FOOT': 'ft3',
+    'SQUARE INCH': 'in2', 'CUBIC INCH': 'in3', POUND: 'lb' })[name.toUpperCase()] ?? name;
+}
+
+function spatialProjectInfo(api, modelID) {
+  const getLine = (id) => {
+    if (id == null) return undefined;
+    try { return api.GetLine(modelID, id); } catch { return undefined; }
+  };
+  const textFields = (line, keys) => Object.fromEntries(keys.flatMap((key) => {
+    const value = strOf(line?.[key]);
+    return typeof value === 'string' ? [[key[0].toLowerCase() + key.slice(1), value]] : [];
+  }));
+  const postalAddress = (ref) => {
+    const line = getLine(strOf(ref));
+    if (line?.type !== WebIFC.IFCPOSTALADDRESS) return undefined;
+    const address = textFields(line, [
+      'InternalLocation', 'PostalBox', 'Town', 'Region', 'PostalCode', 'Country',
+    ]);
+    const lines = (line.AddressLines || []).map(strOf).filter((value) => typeof value === 'string');
+    if (lines.length) address.addressLines = lines;
+    return address;
+  };
+
+  const blocks = new Map();
+  const out = {};
+  const projects = [];
+  for (const [key, type, fields] of spatialKinds) {
+    const ids = api.GetLineIDsWithType(modelID, type);
+    const rows = [];
+    for (let i = 0; i < ids.size(); i++) {
+      const id = ids.get(i);
+      const line = getLine(id);
+      if (!line) continue;
+      const row = textFields(line, fields);
+      const address = postalAddress(line.SiteAddress ?? line.BuildingAddress);
+      if (address) row.address = address;
+      if (key === 'project') projects.push(line);
+      blocks.set(id, row);
+      rows.push(row);
+    }
+    if (rows.length) out[key] = rows.length === 1 ? rows[0] : rows;
+  }
+  if (!blocks.size) return out;
+
+  const projectUnits = new Map();
+  if (projects.length === 1) {
+    const assignment = getLine(strOf(projects[0].UnitsInContext));
+    for (const ref of assignment?.Units || []) {
+      const unit = getLine(strOf(ref));
+      if (unit) projectUnits.set(strOf(unit.UnitType), unit);
+    }
+  }
+  const readTypedProperty = (id) => {
+    const prop = getLine(id);
+    const name = strOf(prop?.Name);
+    if (typeof name !== 'string') return undefined;
+    if (prop.type === WebIFC.IFCPROPERTYENUMERATEDVALUE && prop.EnumerationValues?.length) {
+      const value = prop.EnumerationValues.map(strOf);
+      const choices = getLine(strOf(prop.EnumerationReference))?.EnumerationValues?.map(strOf);
+      return { name, type: 'enumerated', value, ...(choices?.length ? { choices } : {}) };
+    }
+    if (prop.type !== WebIFC.IFCPROPERTYSINGLEVALUE || prop.NominalValue == null) return undefined;
+    // The raw SELECT label survives bundling, unlike the generated wrapper's constructor name.
+    let nominal;
+    try { nominal = api.GetRawLineData(modelID, id)?.arguments?.[2]; } catch { /* use the schema wrapper */ }
+    const ifcType = (typeof nominal?.label === 'string'
+      ? nominal.label
+      : prop.NominalValue.constructor?.name ?? '').toUpperCase();
+    if (!ifcType.startsWith('IFC')) return undefined;
+    const type = spatialValueTypes.get(ifcType) ?? ifcType;
+    let value = strOf(prop.NominalValue);
+    if (type === 'boolean' && typeof value === 'string') {
+      if (/^\.?T\.?$/i.test(value)) value = true;
+      if (/^\.?F\.?$/i.test(value)) value = false;
+    }
+    if (value == null || !['string', 'number', 'boolean'].includes(typeof value)) return undefined;
+    const unitRef = strOf(prop.Unit);
+    const unit = projectUnitSymbol(unitRef == null
+      ? projectUnits.get(spatialMeasureUnits[type])
+      : getLine(unitRef));
+    return { name, type, value, ...(unit == null ? {} : { unit }) };
+  };
+  const cache = new Map();
+  const rels = api.GetLineIDsWithType(modelID, WebIFC.IFCRELDEFINESBYPROPERTIES);
+  for (let i = 0; i < rels.size(); i++) {
+    const rel = getLine(rels.get(i));
+    const targets = (rel?.RelatedObjects || []).map((ref) => blocks.get(strOf(ref))).filter(Boolean);
+    if (!targets.length) continue;
+    for (const id of definitionIds(rel.RelatingPropertyDefinition)) {
+      if (!cache.has(id)) {
+        const set = getLine(id);
+        const name = strOf(set?.Name);
+        const properties = (set?.HasProperties || [])
+          .map((ref) => readTypedProperty(strOf(ref))).filter(Boolean);
+        cache.set(id, typeof name === 'string' && properties.length ? { name, properties } : null);
+      }
+      const set = cache.get(id);
+      if (set) for (const target of targets) (target.psets ??= []).push(set);
+    }
+  }
+  return out;
 }
 
 /** One IfcPropertySet as `{ name, properties: [{ name, value }] }`, or null when it holds nothing. */

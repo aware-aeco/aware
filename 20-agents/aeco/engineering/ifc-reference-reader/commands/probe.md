@@ -12,6 +12,22 @@ Stateless, read-only. Opens the file and answers schema / units / element count 
 | `ifc-path` | string | Path to the `.ifc` / `.ifczip` file. |
 
 ## Outputs
+
+`project`, `site`, and `building` each return a single object or an array in file order when
+the file contains several of that type. A block is absent when the file has no such entity.
+Missing attributes are omitted.
+
+- `project` may include `name`, `longName`, `description`, `phase`, `objectType`, and `psets`.
+- `site` and `building` may include `name`, `description`, `address`, and `psets`.
+- `address` holds the available `addressLines`, `postalBox`, `town`, `region`, `postalCode`,
+  `country`, and `internalLocation` from the linked IfcPostalAddress.
+- `psets` contains `{ name, properties: [{ name, type, value, unit?, choices? }] }` for attached
+  sets with readable single or enumerated values. Recognized types follow the `ifc.write`
+  typed property vocabulary. Measures retain the file's numeric value and use the explicit
+  property unit or the sole project's corresponding unit when available.
+
+A separately installed older bridge omits these fields. See [bridge versions](../BREAKING.md).
+
 ```yaml
 schema:   string   # "IFC2X3" | "IFC4" | "IFC4X3_ADD2" | …
 units:
