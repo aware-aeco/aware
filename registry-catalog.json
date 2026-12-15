@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "updated-at": "2026-12-09T20:19:27.370907800+00:00",
+  "updated-at": "2026-12-15T17:30:09.737052300+00:00",
   "agents": {
     "acc-account-admin": {
       "display-name": "Autodesk Construction Cloud — Account Admin (raw)",
@@ -5620,6 +5620,23 @@
           "status": "requires-runtime",
           "minimum-cli-version": "0.189.0",
           "manifest-version": "0.1.7",
+          "stateful": false,
+          "transport": "builtin",
+          "command_count": 1,
+          "commands": [
+            {
+              "name": "write",
+              "description": "Write a generic 3D scene to a universal IFC4 file (DesignTransferView). Legacy members may carry",
+              "lifecycle": "single",
+              "category": "curated"
+            }
+          ]
+        },
+        "0.1.8": {
+          "description": "Utility agent that writes a generic 3D scene to a universal IFC4 file (STEP / .ifc).",
+          "status": "requires-runtime",
+          "minimum-cli-version": "0.189.0",
+          "manifest-version": "0.1.8",
           "stateful": false,
           "transport": "builtin",
           "command_count": 1,
