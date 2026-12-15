@@ -261,6 +261,17 @@ test('a part with no node is no-geometry with the coverage code as the reason, a
   assert.equal(of(out, OVERLAP).length, 1, 'the parts that do have solids are still checked');
 });
 
+test('#875: a later side with no geometry tiles at all marks every part no-geometry, and the first line does not say clash was checked', () => {
+  const noTile = (guid) => ({ guid, type: 'Beam', coverage: openCheck('geometry-reconstruction', 'part-geometry-missing') });
+  const out = run([], [noTile('C'), noTile('D')]);
+  assert.equal(out.scope.solids.noGeometry, 2);
+  assert.equal(out.scope.solids.evaluated, 0);
+  assert.deepEqual(out.scope.solids.byReason, { 'part-geometry-missing': 2 });
+  assert.equal(of(out, OVERLAP).length, 0);
+  assert.match(out.unchecked.join('\n'), /2 changed part\(s\) could not be checked for clash because their solid could not be built \(part-geometry-missing: 2\)/);
+  assert.ok(!out.unchecked.some((line) => /^Clash was checked/.test(line)), out.unchecked.join('\n'));
+});
+
 test('a coverage check outside the pinned list leaves the solid evaluated; one inside it makes it approximate', () => {
   const uda = [...openCheck('operations-evaluated', 'ok', 'pass'), { name: 'uda-text-complete', state: 'open', code: 'uda-missing' }];
   const out = run([plate('A', 0, 10)], [plate('A', 0, 10), plate('B', 5, 15, { coverage: uda })]);

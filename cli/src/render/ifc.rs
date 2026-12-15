@@ -35,6 +35,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+#[path = "ifc_project_info.rs"]
+mod project_info;
 #[path = "ifc_property_sets.rs"]
 mod property_sets;
 
@@ -1237,6 +1239,7 @@ struct BuildResult {
     failed: Vec<Value>,
     unsupported: Vec<Value>,
     property_receipts: Vec<Value>,
+    project_fit: Option<Vec<Value>>,
 }
 
 /// Build the full IFC4 SPF document from a scene object. Pure (no IO) so it is directly unit-testable.
@@ -1258,6 +1261,12 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         .unwrap_or("");
 
     let mut spf = Spf::new();
+    let mut project_fit = Vec::new();
+    let project_meta = project_info::object(&scene["meta"], "project", &mut project_fit);
+    let project_data = project_info::object(project_meta, "project", &mut project_fit);
+    let site_data = project_info::object(project_meta, "site", &mut project_fit);
+    let building_data = project_info::object(project_meta, "building", &mut project_fit);
+    let parties = project_info::object(project_meta, "parties", &mut project_fit);
 
     // ── Phase 1: shared geometry primitives + the spatial spine ──
     let origin3d = spf.emit("IFCCARTESIANPOINT((0.,0.,0.))");
@@ -1280,11 +1289,22 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         "IFCUNITASSIGNMENT((#{unit_l},#{unit_a},#{unit_v}))"
     ));
     let world_place = spf.emit(&format!("IFCLOCALPLACEMENT($,#{world_axes})"));
+    let [name, description, object_type, long_name, phase] =
+        ["name", "description", "objectType", "longName", "phase"].map(|key| {
+            project_info::field(project_data, key, "project", &mut project_fit).unwrap_or_else(
+                || {
+                    if key == "name" {
+                        s_lit(proj_name)
+                    } else {
+                        "$".into()
+                    }
+                },
+            )
+        });
     let g = guid(spf.id);
     let project = spf.emit(&format!(
-        "IFCPROJECT({},$,{},$,$,$,$,(#{ctx}),#{units})",
-        s_lit(&g),
-        s_lit(proj_name)
+        "IFCPROJECT({},$,{name},{description},{object_type},{long_name},{phase},(#{ctx}),#{units})",
+        s_lit(&g)
     ));
     if !source_id.is_empty() || !scene_hash.is_empty() {
         let p_src = spf.emit(&format!(
@@ -1334,15 +1354,33 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             s_lit(&g)
         ));
     }
+    let spatial_fields =
+        |spf: &mut Spf, block, prefix, default_name: &str, fit: &mut Vec<Value>| {
+            let name = project_info::field(block, "name", prefix, fit)
+                .unwrap_or_else(|| s_lit(default_name));
+            let description = project_info::field(block, "description", prefix, fit)
+                .unwrap_or_else(|| "$".into());
+            let address = project_info::address(spf, block, prefix, fit);
+            (name, description, address)
+        };
+    let (name, description, address) =
+        spatial_fields(&mut spf, site_data, "site", "Site", &mut project_fit);
     let g = guid(spf.id);
     let site = spf.emit(&format!(
-        "IFCSITE({},$,'Site',$,$,#{world_place},$,$,.ELEMENT.,$,$,$,$,$)",
+        "IFCSITE({},$,{name},{description},$,#{world_place},$,$,.ELEMENT.,$,$,$,$,{address})",
         s_lit(&g)
     ));
     let site_place = spf.emit(&format!("IFCLOCALPLACEMENT(#{world_place},#{world_axes})"));
+    let (name, description, address) = spatial_fields(
+        &mut spf,
+        building_data,
+        "building",
+        "Building",
+        &mut project_fit,
+    );
     let g = guid(spf.id);
     let building = spf.emit(&format!(
-        "IFCBUILDING({},$,'Building',$,$,#{site_place},$,$,.ELEMENT.,$,$,$)",
+        "IFCBUILDING({},$,{name},{description},$,#{site_place},$,$,.ELEMENT.,$,$,{address})",
         s_lit(&g)
     ));
     let bldg_place = spf.emit(&format!("IFCLOCALPLACEMENT(#{site_place},#{world_axes})"));
@@ -2644,7 +2682,51 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
     }
 
     // ── assemble the SPF document ──
-    let fname = file_name_meta(proj_name);
+    for (id, object, data, legacy) in [
+        (
+            "project",
+            project,
+            project_data,
+            meta.and_then(project_properties_of).map(|(name, _)| name),
+        ),
+        ("site", site, site_data, None),
+        ("building", building, building_data, None),
+    ] {
+        if let Some(sets) = data.get("psets") {
+            let start = project_fit.len();
+            property_sets::emit_sets(
+                &mut spf,
+                &mut property_writer,
+                &mut project_fit,
+                sets,
+                property_sets::SetTarget {
+                    id,
+                    object: Ok(object),
+                    namespace: "spatial",
+                    legacy,
+                    spatial: true,
+                },
+            );
+            for row in &mut project_fit[start..] {
+                row["path"] = Value::String(format!("{id}.psets"));
+            }
+        }
+    }
+    project_info::actors(&mut spf, parties, project, &mut project_fit);
+    let author = project_info::field(parties, "author", "parties", &mut project_fit)
+        .unwrap_or_else(|| "''".into());
+    let organisation = project_info::field(parties, "organisation", "parties", &mut project_fit)
+        .unwrap_or_else(|| "''".into());
+    let fname = file_name_meta(
+        project_data["name"]
+            .as_str()
+            .filter(|_| {
+                project_fit
+                    .iter()
+                    .any(|row| row["path"] == "project.name" && row["status"] == "written")
+            })
+            .unwrap_or(proj_name),
+    );
     let mut doc = String::new();
     doc.push_str("ISO-10303-21;\n");
     doc.push_str("HEADER;\n");
@@ -2668,7 +2750,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
     }
     let _ = writeln!(
         doc,
-        "FILE_NAME('{fname}','1970-01-01T00:00:00',(''),(''),'AWARE ifc','AWARE','');"
+        "FILE_NAME('{fname}','1970-01-01T00:00:00',({author}),({organisation}),'AWARE ifc','AWARE','');"
     );
     doc.push_str("FILE_SCHEMA(('IFC4'));\n");
     doc.push_str("ENDSEC;\n");
@@ -2690,6 +2772,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         failed,
         unsupported,
         property_receipts,
+        project_fit: scene["meta"].get("project").map(|_| project_fit),
     })
 }
 
@@ -4072,6 +4155,9 @@ pub fn ifc_write(args: &Value, dry_run: bool) -> Result<Value, AwareError> {
             "propertyReceipts".into(),
             Value::Array(built.property_receipts),
         );
+    }
+    if let Some(fit) = built.project_fit {
+        out.insert("projectFit".into(), Value::Array(fit));
     }
     out.insert(
         "warnings".into(),
@@ -6797,6 +6883,86 @@ mod tests {
             }),
         );
         scene
+    }
+
+    #[test]
+    fn project_info_absent_keeps_the_legacy_ifc_bytes() {
+        assert_eq!(
+            sha_hex(&build_ifc(&sample_scene()).doc),
+            "e73ef7c961406968e9c0f83c224918cc9bf2beee87e4fa9672f7c3c0876920ae"
+        );
+        let mut scene = with_provenance(sample_scene());
+        let legacy = build_ifc(&scene).doc;
+        let out = ifc_write(&json!({"scene": scene}), false).unwrap();
+        assert!(out.get("projectFit").is_none());
+        scene["meta"]["project"] = json!({});
+        assert_eq!(build_ifc(&scene).doc, legacy);
+    }
+
+    #[test]
+    fn project_info_writes_spatial_fields_and_reports_every_unfit_value() {
+        let mut scene = with_provenance(sample_scene());
+        scene["meta"]["project"] = json!({
+            "project": {
+                "name": "Job 42", "longName": "The office", "objectType": "Office",
+                "description": "First line\nSecond line", "phase": "Design",
+                "psets": [
+                    {"name":"AWARE_CallerProvenance","properties":[
+                        {"name":"Collision","type":"integer","value":42}
+                    ]},
+                    {"name":"Job","properties":[
+                        {"name":"Due","type":"date","value":"2026-10-12"},
+                        {"name":"Bad","type":"label","value":"x".repeat(256)},
+                        {"name":"Height","type":"length","value":2.5,"unit":"m"}
+                    ]}
+                ]
+            },
+            "site": {"name": "x".repeat(256), "address": {
+                "town": "Warsaw", "internalLocation":"Reception",
+                "addressLines":["10 Main St", "x".repeat(256), "Floor 2"]
+            }, "psets":[{"name":"Pset_SiteCommon","properties":[
+                {"name":"Reference","type":"label","value":"Site 42"}
+            ]}]},
+            "building": {"name":"HQ","description":"Office building"},
+            "parties": {"author":"O'Brien","organisation":"Design Co",
+                "actors":[{"name":"Design Co","role":"architect"}]}
+        });
+        let args = json!({"scene": scene});
+        let built = try_build_ifc(&args["scene"]).unwrap();
+        let doc = &built.doc;
+        assert!(doc.contains(
+            "'Job 42','First line\\X2\\000A\\X0\\Second line','Office','The office','Design'"
+        ));
+        assert!(doc.contains(
+            "IFCPOSTALADDRESS($,$,$,'Reception',('10 Main St','Floor 2'),$,'Warsaw',$,$,$)"
+        ));
+        assert!(doc.contains("'HQ','Office building'"));
+        assert!(doc.contains("('O''Brien'),('Design Co')"));
+        assert!(doc.contains("IFCACTORROLE(.ARCHITECT.,$,$)"));
+        assert!(doc.contains("IFCRELASSIGNSTOACTOR("));
+        assert!(doc.contains("'Pset_SiteCommon'"));
+        assert!(doc.contains("IFCDATE('2026-10-12')"));
+        assert!(!doc.contains("'Collision'"));
+        assert_eq!(doc.matches("'AWARE_CallerProvenance'").count(), 1);
+        assert_eq!(doc, &try_build_ifc(&args["scene"]).unwrap().doc);
+        let out = ifc_write(&args, true).unwrap();
+        let rows = out["projectFit"].as_array().unwrap();
+        for path in ["site.name", "site.address.addressLines[1]"] {
+            assert!(
+                rows.iter()
+                    .any(|r| r["path"] == path && r["status"] == "not-written")
+            );
+        }
+        for property in ["Collision", "Bad"] {
+            assert!(
+                rows.iter()
+                    .any(|r| r["property"] == property && r["status"] == "not-written")
+            );
+        }
+        assert!(
+            rows.iter()
+                .any(|r| r["property"] == "Height" && r["status"] == "converted")
+        );
     }
 
     #[test]

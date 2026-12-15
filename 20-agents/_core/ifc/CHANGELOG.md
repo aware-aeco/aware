@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ifc.write` accepts `meta.project` for native project, site, and building attributes, postal addresses, typed sets, and optional project parties. `projectFit` reports values and set collisions. The builtin advertises `ifc.write.project-info/1`. (#930)
+
 - `ifc.write` takes a member's IFC occurrence Name from the first string in `meta.label`, `name`, or `id`. The scene `id` still determines the GlobalId, relationships, and receipt key. A member with an authored Name carries `name: true` in its receipt. The builtin advertises `ifc.write.member-label-name/1`. (#900)
 
 ## 0.1.7 — 2026-11-28
