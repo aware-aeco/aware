@@ -244,7 +244,7 @@ internal static class Program
         // If --json-stdin wasn't passed explicitly but we took the embedded-
         // verb path above, the body still came through stdin so the flag is
         // implied. The downstream verb handlers check parsed.JsonStdin.
-        if (!parsed.JsonStdin && (verb == "exec" || verb == "bake-scene"))
+        if (!parsed.JsonStdin && (verb == "exec" || verb == "bake-scene" || TeklaProjectInfo.IsVerb(verb)))
         {
             // Exec / bake-scene are always stdin-driven; force the flag if the caller
             // used the embedded-verb style.
@@ -273,6 +273,11 @@ internal static class Program
                 return Exec(parsed);
             case "bake-scene":
                 return BakeScene(parsed);
+            case "project-info-get":
+            case "project-info-set":
+            case "project-info-receipt":
+            case "project-info-cancel":
+                return ProjectInfo(verb, parsed);
             case "model-info":
                 // Takes no input; drain stdin for the same reason as list-instances (#520).
                 if (parsed.JsonStdin) { Console.In.ReadToEnd(); }
@@ -1461,6 +1466,31 @@ internal static class Program
         return ExecuteResolvedScript("exec", code!, version, pid, argsNode, ScriptCommitPolicy.Automatic);
     }
 
+    static int ProjectInfo(string verb, ParsedArgs args)
+    {
+        JsonObject request;
+        string? version;
+        int? pid;
+        try
+        {
+            var stdin = TrimJsonBom(Console.In.ReadToEnd());
+            request = string.IsNullOrWhiteSpace(stdin) ? new JsonObject() : JsonNode.Parse(stdin)!.AsObject();
+            version = request["version"]?.GetValue<string>() ?? args.Version;
+            if (!TryReadPid(request, args, out pid, out var error))
+            {
+                EmitExecFail(error!, "", verb);
+                return 2;
+            }
+        }
+        catch (Exception error)
+        {
+            EmitExecFail("invalid project-info request: " + error.Message, "", verb);
+            return 2;
+        }
+        return ExecuteResolvedScript(verb, "", version, pid, null, ScriptCommitPolicy.ScriptOwned,
+            nativeAction: model => TeklaProjectInfo.Run(verb, model, request));
+    }
+
     // ── profile-catalog ───────────────────────────────────────────────────────
     // READ-ONLY (#3312): which of the requested profile names would Tekla accept (library item or
     // parametric string), and optionally the library's profiles with their shape family and dimensions,
@@ -1947,7 +1977,8 @@ internal static class Program
         int? pid,
         JsonObject? argsNode,
         ScriptCommitPolicy? commitPolicy = null,
-        string? announce = null)
+        string? announce = null,
+        Func<object?, JsonObject>? nativeAction = null)
     {
 
         // Find the running Tekla instance (if any) to populate host_pid and
@@ -2009,7 +2040,8 @@ internal static class Program
         // first. If that succeeds and the syntax never reads `model`, skip Tekla
         // metadata enumeration and Model() construction; both are irrelevant to
         // the result and dominate a cold first invocation on Windows (#458).
-        bool modelFree = TryCreateModelFreeScript(code, out var modelFreeScript);
+        Script<object>? modelFreeScript = null;
+        bool modelFree = nativeAction == null && TryCreateModelFreeScript(code, out modelFreeScript);
 
         // Keep the lightweight install/bin lookup even on the fast path. A script
         // can load Tekla dynamically through reflection without a static type for
@@ -2076,7 +2108,8 @@ internal static class Program
                 announce,
                 connectModel: !modelFree,
                 preparedScript: modelFreeScript,
-                serializationErrors: serializationErrors);
+                serializationErrors: serializationErrors,
+                nativeAction: nativeAction);
             return EmitExecResult(resultNode, verb, hostVersion, hostPid, serializationErrors);
         }
         catch (CompilationErrorException ce)
@@ -2130,7 +2163,8 @@ internal static class Program
         string? announce = null,
         bool connectModel = true,
         Script<object>? preparedScript = null,
-        Dictionary<string, string>? serializationErrors = null)
+        Dictionary<string, string>? serializationErrors = null,
+        Func<object?, JsonObject>? nativeAction = null)
     {
         JsonNode? result = null;
         Exception? fault = null;
@@ -2138,10 +2172,9 @@ internal static class Program
         {
             try
             {
-                result = SerializeResult(
-                    RunScript(code, teklaReferences, argsNode, teklaBinDir, expectedPid,
-                              commitPolicy, announce, connectModel, preparedScript),
-                    serializationErrors);
+                var output = RunScript(code, teklaReferences, argsNode, teklaBinDir, expectedPid,
+                    commitPolicy, announce, connectModel, preparedScript, nativeAction);
+                result = nativeAction == null ? SerializeResult(output, serializationErrors) : (JsonObject?)output;
             }
             catch (Exception e) { fault = e; }
         })
@@ -2281,7 +2314,8 @@ internal static class Program
         ScriptCommitPolicy commitPolicy,
         string? announce = null,
         bool connectModel = true,
-        Script<object>? preparedScript = null)
+        Script<object>? preparedScript = null,
+        Func<object?, JsonObject>? nativeAction = null)
     {
         // Construct the Tekla Model lazily. If teklaBinDir is null OR Tekla
         // isn't running, the constructor either throws or returns a model
@@ -2335,6 +2369,9 @@ internal static class Program
                     $"{e.GetType().Name}: {e.Message} (smoke-test scripts that don't use `model` still work)");
             }
         }
+
+        if (nativeAction != null)
+            return nativeAction(modelInstance);
 
         // Globals — exposed to the script as top-level identifiers `model`
         // and `args`. `model` is dynamic so the script can call any method
@@ -2580,6 +2617,8 @@ internal static class Program
                 && sv.TryGetValue<string>(out var verifyStatus)
                 && verifyStatus != "verified";
         // bake-scene and item-create report a refusal or a partial result as ok:false inside a structured receipt.
+        // Project-info rejections are queryable business results. Keep their
+        // structured differences and receipts on the CLI's JSON success path.
         return (string.Equals(verb, "bake-scene", StringComparison.Ordinal) || string.Equals(verb, "item-create", StringComparison.Ordinal))
             && result is JsonObject resultObject
             && resultObject["ok"] is JsonValue okValue
@@ -2602,6 +2641,7 @@ internal static class Program
             ["verb"] = verb,
             ["delivered_at"] = DateTime.UtcNow.ToString("o"),
         };
+        if (TeklaProjectInfo.IsVerb(verb)) receipt.Remove("delivered_at");
         if (!ok) receipt["error"] = $"{verb} returned ok:false; inspect the structured result receipt";
         if (serializationErrors.Count != 0)
             receipt["unserializable_result_paths"] = new JsonArray(
@@ -2648,6 +2688,7 @@ internal static class Program
             ["verb"] = verb,
             ["delivered_at"] = DateTime.UtcNow.ToString("o"),
         };
+        if (TeklaProjectInfo.IsVerb(verb)) receipt.Remove("delivered_at");
         if (verb == "bake-scene")
             TeklaHostCodePage.AddToReceipt(receipt, TeklaHostCodePage.Read());
         WriteProtocolLine(receipt.ToJsonString());
@@ -2965,6 +3006,10 @@ internal static class Program
               exec             Compile + run an ad-hoc C# script against the active model
               bake-scene       Materialize source-owned native parts, operations, and grids (write)
               model-info       Read the open model's name and path (read-only connection probe)
+              project-info-get Read project properties in the open model
+              project-info-set Compare and write project properties
+              project-info-receipt Look up a project property operation
+              project-info-cancel Tombstone a project property operation before it starts
               profile-catalog  Ask the open model which profile names it accepts, and list its library and parametric profiles (read-only)
               section-measure  Measure Tekla's evaluated section, reference point and placement for profile names (temporary members, never committed)
               profile-project  The Tekla name for each canonical section (mm) in this environment, read back to prove what it selects (read-only)

@@ -1,5 +1,5 @@
 agent:        revit-2025
-version:      0.1.2
+version:      0.1.3
 sdk-target:   2025.0.2.419
 display-name: Autodesk Revit 2025 (raw)
 description: |
@@ -48,6 +48,26 @@ commands:
       Use transaction="auto" to wrap the body in a Transaction (default: no wrap).
       Requires AwareRevit add-in installed for Revit 2025
       (cli-revit/install-addin.ps1 -RevitVersion 2025).
+  project-info-get:
+    lifecycle: single
+    category: curated
+    mode: read
+    description: Read Project Information and its parameters from the active document without a transaction.
+    inputs:
+      version:
+        type: string
+        required: false
+        description: Revit release to target when more than one is running.
+      host_pid:
+        type: integer
+        required: false
+        description: PID of the target Revit instance.
+    outputs:
+      type: single
+      schema:
+        ok: boolean
+        result: object  # documentTitle, documentPath, fields, parameters
+        error: string
   list-instances:
     lifecycle: single
     description: |
