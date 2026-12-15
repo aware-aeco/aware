@@ -1692,9 +1692,9 @@ fn the_2_4_0_manifest_needs_cli_0_179_0() {
             .is_none()
     );
     // A release bump stops here to decide whether google-workspace's minimum moves with it.
-    // 0.192.0 adds local agent replace and store repair by quarantine
-    // (#920), nothing google-workspace runs, so it keeps its 0.179.0 minimum.
-    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.192.0");
+    // 0.193.0 adds IFC and desktop-host project information. The Gmail
+    // commands still work with the google-workspace manifest's 0.179.0 minimum.
+    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.193.0");
 }
 
 #[path = "agent_call_gmail_reads_tests.rs"]
