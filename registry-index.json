@@ -859,6 +859,14 @@
           "manifest-version": "0.1.7",
           "minimum-cli-version": "0.189.0",
           "bundle-digest": "sha256:1aee1a86113d63559e2b4b7af3437257c52cc30bd00748bac34eb8a48499e076"
+        },
+        "0.1.8": {
+          "tarball": "https://github.com/aware-aeco/aware/archive/82b8823aa019dabcf805c2db3bfeda0f7b571445.tar.gz",
+          "subdir": "aware-82b8823aa019dabcf805c2db3bfeda0f7b571445/20-agents/_core/ifc",
+          "manifest-agent": "ifc",
+          "manifest-version": "0.1.8",
+          "minimum-cli-version": "0.189.0",
+          "bundle-digest": "sha256:d3005857835f94582be196691da8eebfb261fdb072efd6922b755a5c060292b0"
         }
       }
     },
