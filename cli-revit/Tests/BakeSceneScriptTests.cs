@@ -197,7 +197,7 @@ public class BakeSceneScriptTests
     /// <summary>A directory holding RevitAPI.dll + RevitAPIUI.dll: a local Revit
     /// install first, else Autodesk's reference-assembly package if it happens to
     /// be in the NuGet cache. Null when neither is present.</summary>
-    static string? FindRevitInstall()
+    internal static string? FindRevitInstall()
     {
         // Allows the same semantic compile test to check a specific SDK on CI.
         var explicitDir = Environment.GetEnvironmentVariable("AWARE_REVIT_API_DIR");

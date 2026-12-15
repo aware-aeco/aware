@@ -2,6 +2,8 @@ using System.Text.Json.Nodes;
 using AwareRevit.Sidecar.Verbs;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Scripting;
+using Microsoft.CodeAnalysis.Scripting;
 using Xunit;
 
 namespace AwareRevit.Tests;
@@ -20,6 +22,28 @@ public class ProjectInfoTests
         Assert.DoesNotContain("ignored", code);
         var script = CSharpSyntaxTree.ParseText(code, new CSharpParseOptions(kind: SourceCodeKind.Script));
         Assert.DoesNotContain(script.GetDiagnostics(), diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void ReadScriptCompilesAgainstTheRevitApi()
+    {
+        var revitDir = BakeSceneScriptTests.FindRevitInstall();
+        if (revitDir is null) return;
+
+        var references = new[]
+        {
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location),
+            MetadataReference.CreateFromFile(Path.Combine(revitDir, "RevitAPI.dll")),
+            MetadataReference.CreateFromFile(Path.Combine(revitDir, "RevitAPIUI.dll")),
+        };
+        var options = ScriptOptions.Default.WithReferences(references)
+            .WithImports("System", "System.Collections.Generic", "System.Linq", "Autodesk.Revit.DB");
+        var code = ProjectInfo.BuildRequest(null)["code"]!.GetValue<string>();
+
+        var errors = CSharpScript.Create<object>(code, options, typeof(ProjectInfoScriptGlobals)).Compile()
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        Assert.Empty(errors);
     }
 
     [Theory]
@@ -48,4 +72,9 @@ public class ProjectInfoTests
         ProjectInfo.NormalizeReceipt(receipt, "exec");
         Assert.Equal(golden, receipt.ToJsonString());
     }
+}
+
+public sealed class ProjectInfoScriptGlobals
+{
+    public object uiapp { get; set; } = null!;
 }
