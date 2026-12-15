@@ -1,5 +1,5 @@
 agent:        ifc
-version:      0.1.7
+version:      0.1.8
 display-name: IFC Writer
 description: |
   Utility agent that writes a generic 3D scene to a universal IFC4 file (STEP / .ifc).
@@ -77,6 +77,12 @@ commands:
           The 3D scene to export (object) — the SAME schema `viewer-3d` renders. Shape:
           `{ meta:{name,units:"mm",up}, groups:[...], elements:[...], operations:[...],
              referenceSystems:[...], grids, panels }`.
+          Optional `meta.project` writes native project, site, and building information.
+          See commands/write.md for its shape and `projectFit` receipt. Omitting it preserves
+          the previous file bytes. Optional `meta.project_properties: { name, properties }`
+          writes one legacy IfcLabel set on IfcProject under the same rules as member
+          `meta.properties`. A conflicting typed project set is reported and skipped.
+          Check for `ifc.write.project-info/1` in the builtin's command capabilities.
           `xsection` (all mm) is one of: {shape:i,d,bf,tw,tf} | {shape:channel,d,bf,tw,tf} |
           {shape:angle,d,b,t} | {shape:rhs,d,b,t} | {shape:chs,od,t} | {shape:solid-circle,diameter} |
           {shape:rect,w,d} | {shape:tee,d,bf,tw,tf} | {shape:double-angle,d,b,t,gap,orientation} |
@@ -146,3 +152,4 @@ commands:
         propertyReceipts: array # typed value rows include id, set, property, type, and zero-based
                                # setIndex/propertyIndex. Status is written, converted (with conversion),
                                # or not-written (with reason). Also reports an omitted oversize assembly Name.
+        projectFit: array # present when meta.project is supplied; per-value status and path

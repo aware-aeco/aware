@@ -315,23 +315,61 @@ pub(super) fn emit_property_sets(
     object: Result<i64, &str>,
     namespace: &str,
 ) {
-    let Some(sets) = record.get("propertySets") else {
-        return;
-    };
+    let kind = record["kind"].as_str().unwrap_or("member");
+    let legacy = (kind == "extrusion"
+        || (matches!(kind, "member" | "line" | "box") && record.get("positions").is_none()))
+    .then(|| record["meta"]["properties"]["name"].as_str())
+    .flatten();
+    if let Some(sets) = record.get("propertySets") {
+        emit_sets(
+            spf,
+            writer,
+            receipts,
+            sets,
+            SetTarget {
+                id,
+                object,
+                namespace,
+                legacy,
+                spatial: false,
+            },
+        );
+    }
+}
+
+pub(super) struct SetTarget<'a> {
+    pub id: &'a str,
+    pub object: Result<i64, &'a str>,
+    pub namespace: &'a str,
+    pub legacy: Option<&'a str>,
+    pub spatial: bool,
+}
+
+pub(super) fn emit_sets(
+    spf: &mut Spf,
+    writer: &mut PropertyWriter,
+    receipts: &mut Vec<Value>,
+    sets: &Value,
+    target: SetTarget<'_>,
+) {
+    let SetTarget {
+        id,
+        object,
+        namespace,
+        legacy,
+        spatial,
+    } = target;
     let Some(sets) = sets.as_array() else {
-        let reason = object.err().unwrap_or("propertySets must be an array");
+        let reason = object.err().unwrap_or(if spatial {
+            "psets must be an array"
+        } else {
+            "propertySets must be an array"
+        });
         receipts.push(json!({"id": id, "status": "not-written", "reason": reason}));
         return;
     };
 
-    let mut set_names = BTreeSet::new();
-    let kind = record["kind"].as_str().unwrap_or("member");
-    if (kind == "extrusion"
-        || (matches!(kind, "member" | "line" | "box") && record.get("positions").is_none()))
-        && let Some(legacy) = record["meta"]["properties"]["name"].as_str()
-    {
-        set_names.insert(legacy);
-    }
+    let mut set_names: BTreeSet<_> = legacy.into_iter().collect();
     for (set_index, set) in sets.iter().enumerate() {
         let name = set["name"].as_str().unwrap_or_default();
         let set_error = if let Err(reason) = object {
@@ -340,9 +378,15 @@ pub(super) fn emit_property_sets(
             Some(
                 "property set name must be a non-blank label of at most 255 bytes without control characters",
             )
-        } else if name
-            .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("pset_"))
+        } else if spatial
+            && id == "project"
+            && name.eq_ignore_ascii_case("Pset_AWARE_ExportIdentity")
+        {
+            Some("property set name is reserved for the export identity")
+        } else if (!spatial
+            && name
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("pset_")))
             || name
                 .get(..4)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("qto_"))
@@ -376,6 +420,14 @@ pub(super) fn emit_property_sets(
                 Err("property name must be a non-blank identifier of at most 255 bytes without control characters".into())
             } else if property_names.contains(property_name) {
                 Err("duplicate property name in this set".into())
+            } else if spatial
+                && property["value"].as_str().is_some_and(|value| {
+                    value
+                        .chars()
+                        .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\r' | '\n'))
+                })
+            {
+                Err("property value contains an unsupported control character".into())
             } else {
                 emit_property(spf, writer, property, property_name)
             };
