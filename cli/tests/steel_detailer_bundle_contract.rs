@@ -1,23 +1,30 @@
 //! The first-party `aware-aeco` bundle installs the current steel-detailer
 //! releases: the ones carrying the #796 limit rows (published by #825).
+//!
+//! `steel-detailer-eu` 0.4.1 (#951) corrects the S355 fu. Its registry follow-up
+//! publishes it and moves the bundle; until then the bundle installs 0.4.0.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const DETAILERS: [(&str, &str, &str); 3] = [
+/// Agent id, version the bundle pins, version the manifest declares, folder.
+const DETAILERS: [(&str, &str, &str, &str); 3] = [
     (
         "steel-detailer-us",
+        "0.6.0",
         "0.6.0",
         "20-agents/aeco/engineering/steel-detailer-us",
     ),
     (
         "steel-detailer-uk",
         "0.3.0",
+        "0.3.0",
         "20-agents/aeco/engineering/steel-detailer-uk",
     ),
     (
         "steel-detailer-eu",
         "0.4.0",
+        "0.4.1",
         "20-agents/aeco/engineering/steel-detailer-eu",
     ),
 ];
@@ -45,7 +52,7 @@ fn first_party_bundle_installs_the_current_steel_detailer_releases() {
         .as_array()
         .expect("aware-aeco bundle must list agents");
 
-    for (id, version, relative) in DETAILERS {
+    for (id, version, manifest_version, relative) in DETAILERS {
         let pinned: Vec<&str> = agents
             .iter()
             .filter_map(|entry| entry.as_str())
@@ -57,8 +64,8 @@ fn first_party_bundle_installs_the_current_steel_detailer_releases() {
             "the bundle must pin {id} exactly once, at {version}"
         );
 
-        // The pinned release exists in the index, and it is the version the
-        // manifest in this checkout declares.
+        // The pinned release exists in the index, and the manifest in this
+        // checkout declares the version expected of it.
         assert!(
             index["agents"][id]["versions"][version].is_object(),
             "{id}@{version} must be a published release"
@@ -69,7 +76,11 @@ fn first_party_bundle_installs_the_current_steel_detailer_releases() {
                 .unwrap_or_else(|error| panic!("read {}: {error}", manifest_path.display())),
         )
         .unwrap_or_else(|error| panic!("parse {}: {error}", manifest_path.display()));
-        assert_eq!(manifest["version"].as_str(), Some(version), "{id} manifest");
+        assert_eq!(
+            manifest["version"].as_str(),
+            Some(manifest_version),
+            "{id} manifest"
+        );
 
         // 0.1.0 stays addressable by name but is no longer what the bundle installs.
         assert!(
