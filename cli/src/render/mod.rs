@@ -1,4 +1,5 @@
 pub mod blender;
+pub mod edge_prep;
 pub mod file;
 pub mod geom;
 pub mod html_report;

@@ -1,5 +1,5 @@
 agent:        ifc
-version:      0.1.8
+version:      0.1.9
 display-name: IFC Writer
 description: |
   Utility agent that writes a generic 3D scene to a universal IFC4 file (STEP / .ifc).
@@ -67,8 +67,9 @@ commands:
       IfcMechanicalFastener whose body contains all authored shank, head, washer, and nut solids,
       matching IFC's native multi-fastener occurrence semantics. Bolt hole effects become distinct
       IfcOpeningElement/IfcRelVoidsElement pairs. Structural grids become IfcGrid/IfcGridAxis and
-      Z datums become IfcAnnotation crosshairs. Fillet welds become IfcFastener products, and supported
-      Boolean cuts become IfcVoidingFeature products. The writer is GENERIC — it applies whatever descriptor the scene
+      Z datums become IfcAnnotation crosshairs. Fillet and groove welds become IfcFastener products, and
+      supported Boolean cuts and bevelled plate edges become IfcVoidingFeature products.
+      The writer is GENERIC — it applies whatever descriptor the scene
       carries (the domain owns the meaning). Output is deterministic (identical scene -> identical bytes).
     inputs:
       scene:
@@ -121,6 +122,10 @@ commands:
           An `assembly` element groups independently emitted products by `memberIds` (a non-empty list
           of distinct IDs). Check the `write` command's `capabilities` in `aware agent describe ifc --json`
           for `ifc.write.typed-property-sets/1` before sending typed sets.
+          A plate may carry `edgePreparations` (bevelled edges), and a weld may be `weldType: "groove"`
+          with a `groove` object. Check for `ifc.write.edge-preparation/1` and
+          `ifc.write.groove-weld/1` in the same `capabilities` before sending them. See
+          commands/write.md for what is written.
           IFC currently accepts only absent/`z`
           `meta.up`; Y-up fails until an explicit export transform is reviewed. `viewer-3d` renders
           the same `xsection`/`rot` contract. The producer owns all domain meaning; the writer is
@@ -147,8 +152,8 @@ commands:
                             # an authored Name is marked with `name:true`. Written descriptions
                             # and property sets carry `description:true` and `propertySet:"<set name>"`.
         failed: array       # empty on success; malformed supported input fails before file output
-        unsupported: array  # every intentionally unsupported identity
-        warnings: array     # geometry-preserving legacy profile qualifications
+        unsupported: array  # every intentionally unsupported identity, and each bevel that cannot be made
+        warnings: array     # geometry-preserving legacy profile qualifications and groove weld fit warnings
         propertyReceipts: array # typed value rows include id, set, property, type, and zero-based
                                # setIndex/propertyIndex. Status is written, converted (with conversion),
                                # or not-written (with reason). Also reports an omitted oversize assembly Name.

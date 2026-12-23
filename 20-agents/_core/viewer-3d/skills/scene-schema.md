@@ -4,8 +4,8 @@
 the renderer owns exact visualization and an exhaustive identity receipt. `meta.units` may be
 omitted or must be `"mm"`. `meta.up` may be `"z"` (structural coordinates) or `"y"`.
 
-Every element, plate hole, operation, operation instance/effect, reference system, grid axis,
-and elevation datum has a non-empty stable `id`. IDs are globally unique. A malformed supported
+Every element, plate hole, edge preparation, operation, operation instance/effect, reference system,
+grid axis, and elevation datum has a non-empty stable `id`. IDs are globally unique. A malformed supported
 record rejects the command before HTML is created or an `output-path` is written. An unknown kind
 is returned in `unsupported`; it is never silently skipped.
 
@@ -234,6 +234,51 @@ Connection solids use direct geometry rather than member cross-section hints:
 - A nut or bolt head is a regular hexagonal prism. For across-flats dimension `a`, its
   circumradius is `a/sqrt(3)`; vertex zero is at `phaseRad` in the deterministic local axis basis.
 
+### Bevelled plate edges (`edgePreparations`)
+
+A plate may carry one weld preparation per edge. The `outline` stays the plate **before** bevelling;
+a preparation only removes steel.
+
+```jsonc
+{ "id":"PL1", "kind":"plate",
+  "frame":{"origin":[0,0,0],"uDir":[1,0,0],"vDir":[0,1,0],"normal":[0,0,1]},
+  "outline":[[0,0],[300,0],[300,200],[0,200]], "thicknessMm":20,
+  "edgePreparations":[
+    { "id":"PL1-prep-1", "edge":1,
+      "front":{"form":"bevel","depthMm":12,"angleDeg":45},
+      "back":{"form":"bevel","depthMm":6,"angleDeg":45},
+      "rootFaceMm":2 } ] }
+```
+
+- `edge` counts from 0: edge n runs from `outline[n]` to the next point, and the last edge closes the
+  outline. An edge has at most one record. To bevel part of an edge, split it with an extra point.
+- `front` is the `+normal` face and `back` the other. At least one is required; both make a double
+  bevel.
+- `form` is `bevel` (a flat slope) or `j` (an arc of `radiusMm` from the root face, then the slope).
+  `radiusMm` is required for `j` and refused for `bevel`. A `j` must be at least
+  `radiusMm·(1 − sin angleDeg)` deep.
+- `depthMm` is measured through the thickness; the two depths together must not exceed it.
+  `angleDeg` is measured from the **square-cut edge**, above 0 and below 90.
+- `rootFaceMm` is optional and is a check: both depths plus the root face must equal the thickness
+  to 0.01 mm.
+- Neighbouring bevels meet on their mitre. Collinear neighbours with different bevels get a step.
+
+**A bevel that cannot be made is left out, not an error.** When it would use up or reverse an edge,
+or reach a plate hole or a bolt's hole effect, that edge stays square and the rest of the scene is
+still made. Its row goes to `unsupported` with code `edge-preparation-not-possible` and a message
+naming the plate, the edge and the cause. Two neighbours that are impossible only together are both
+left out. A malformed record (wrong type, unknown field, depths over the thickness, duplicate id)
+is an error like any other. A `boolean-cut` is independent and may cross a bevel.
+
+| Sink | `edgePreparations` |
+|---|---|
+| `viewer-3d` | drawn on the plate; capability `viewer-3d.edge-preparation/1` |
+| `ifc.write` | one `IfcVoidingFeature` (`EDGE`) per bevelled side, on the unchanged `IfcPlate`; capability `ifc.write.edge-preparation/1` |
+| Tekla, Revit, Rhino and SketchUp bakes | not made: one `unsupported` row per record |
+
+Send these fields only to a runtime whose `aware agent describe <agent> --json` lists the
+capability: an older one draws the edge square without saying so.
+
 ## Extruded elements: walls, slabs and footings (`kind:"extrusion"`)
 
 A planar shape with optional openings extruded along a direction, with an optional building class.
@@ -342,7 +387,8 @@ No host bake substitutes a beam, a plate or a mesh for an extrusion.
 ## Operations
 
 `operations` may contain `bolt-array`, `weld`, and `boolean-cut` records. The viewer consumes
-the physical child solids from `elements`; it never invents a second bolt, weld, or cut solid.
+the physical child solids from `elements`; it never invents a second bolt or cut solid. A fillet weld
+is drawn as a line along its `path`, and a groove weld as the solid its record describes (below).
 Every `bolt-array` must name a non-empty catalog `standard`; this keeps viewer, IFC, and native
 Tekla materialization on one deterministic contract.
 `bolt-array` and `weld` are acknowledged as relationship rows with
@@ -357,6 +403,84 @@ double shear expressible: a double-sided gusset clamps plate + angle leg + plate
 three plies. Each extra ply is held to the same bar as the pair — a real physical element of a
 holeable kind, never one of the array's own bolt components (a bolt does not drill itself) — and no
 ply may be holed twice by one instance. Producers that emit only the pair are unaffected.
+
+### Groove welds (`weldType:"groove"`)
+
+A `weld` is `weldType:"fillet"` with `sizeMm`, or `weldType:"groove"` with a `groove` object and no
+`sizeMm`. This weld joins `PL1` above to a plate `PL2` that starts at x = 303:
+
+```jsonc
+{ "id":"W1", "kind":"weld", "mainId":"PL2", "secondaryId":"PL1", "weldType":"groove",
+  "path":[[301.5,0,10],[301.5,200,10]], "around":false, "shop":true,
+  "groove":{
+    "acrossDir":[-1,0,0], "intoDir":[0,0,-1], "jointThicknessMm":20,
+    "penetration":"complete", "rootOpeningMm":3,
+    "arrow":{"shape":"bevel","preparedPart":"secondary","depthMm":12,"angleDeg":45,
+             "contour":"flush","finish":"grind"},
+    "other":{"shape":"bevel","preparedPart":"secondary","depthMm":6,"angleDeg":45},
+    "preparationIds":["PL1-prep-1"],
+    "backing":{"elementId":"BB1","removed":false},
+    "tail":"WPS-12" } }
+```
+
+- **Position.** `path` lies on the arrow-side surface, in the middle of the root opening.
+  `acrossDir` points from the main part to the secondary, `intoDir` from the arrow side into the
+  joint. Each is one vector, or one per path segment for a weld that goes round a part. They are
+  perpendicular to each other and to the segment. `around:true` closes an open path, and the closing
+  segment counts as a segment. Corners are mitred.
+- **Joint.** `jointThicknessMm` is the thickness of the thinner part at the joint, `rootOpeningMm`
+  the gap (0 is allowed), and `penetration` is `complete` or `partial`. Complete also fills the root
+  between the grooves; partial fills each groove to its depth. The groove depths together must not
+  exceed the joint thickness.
+- **Sides.** `arrow` and `other` are both optional, but at least one must be a groove:
+
+  | `shape` | Needs | `preparedPart` |
+  |---|---|---|
+  | `square` | `depthMm` | not allowed |
+  | `v` | `depthMm`, `angleDeg` | not allowed (both parts) |
+  | `bevel` | `depthMm`, `angleDeg` | `main` or `secondary` |
+  | `u` | `depthMm`, `angleDeg`, `radiusMm` | not allowed (both parts) |
+  | `j` | `depthMm`, `angleDeg`, `radiusMm` | `main` or `secondary` |
+  | `fillet` | `legMm` | not allowed |
+
+  `angleDeg` is **per prepared face, from square**, as on the plate, so a V with 30 opens 60 degrees.
+  A groove side may add `reinforcingFilletMm`. Both fillets are measured from the main part's face, so
+  the leg includes the root opening. They are for tee and corner joints, where that face carries on
+  past the joint. Two fillets without a groove are two ordinary fillet records.
+- **Values.** Any side may add `contour` (`flush`, `convex`, `concave`) and `finish` (`grind`,
+  `machine`, `chip`, `finished`, `smooth`); neither is drawn. `backing.elementId` names the backing
+  plate, which is its own element, and may be left out only when `removed` is true. `tail` is at most
+  255 UTF-8 bytes. `intermittent` is accepted, but the weld is made continuous.
+- **Unknown fields** in `groove`, a `groove` on a fillet, and an id that is not in the scene are
+  refused by name.
+
+**Fit.** The weld is drawn from its own record and never reshapes a plate. `preparationIds` names the
+bevels that form the groove, and AWARE compares them with the weld. The result is `fit` on the weld's
+row:
+
+| `fit` | Meaning |
+|---|---|
+| `checked` | every sloped face lies on a linked bevel, over its full depth and length |
+| `differs` | something does not match; a `groove-misfit` warning lists each measured difference |
+| `not-checked` | a sloped face has no linked bevel, or a linked bevel could not be made (`groove-preparation-missing` warning), or the groove has no sloped face |
+
+The weld is written in all three cases. Plates of different thickness are not a misfit: the slope is
+compared, not the bevel's total depth. Members cannot carry preparations, so a weld to a prepared
+beam end is `not-checked`.
+
+Other warnings: `groove-zero-volume` (a root or square groove with no opening has no volume; the rest
+of the weld is still a solid), `fillet-leg-short` (a leg that does not reach past the root opening)
+and `groove-path-too-tight` (the section does not fit between two corners of the path, so the weld is
+a line and values).
+
+| Sink | Groove weld |
+|---|---|
+| `viewer-3d` | a solid; capability `viewer-3d.groove-weld/1` |
+| `ifc.write` | an `IfcFastener` (`WELD`) with axis, solid and values; capability `ifc.write.groove-weld/1` |
+| Tekla, Revit, Rhino and SketchUp bakes | not made: an `unsupported` row |
+
+What a sink leaves out is listed on the weld's row as `notCarried: [{field, value, reason}]`, for
+example the `tail` in the viewer.
 
 ## Structural grids and elevation datums
 
@@ -409,6 +533,11 @@ Successful output is:
 }
 ```
 
+An edge preparation's row is `{"id":"PL1-prep-1","status":"emitted","kind":"edge-preparation",
+"parentId":"PL1","renderedKind":"bevelled-edge"}`; one that was left out is in `unsupported` with the
+same `parentId`. A groove weld's row has `renderedKind:"weld-solid"` (`"weld-path"` when it has no
+solid), `fit`, and `notCarried` when something is left out.
+
 `emitted`, `failed`, `unsupported`, and `warnings` are always present on success. Every input
 identity appears exactly once in `emitted` or `unsupported`. Invalid supported input returns a
 validation error and no partial HTML, unless the caller opted in with `partial: true` (below). `output-path`/`path` are present only when requested; dry
@@ -455,8 +584,9 @@ survives (a left-out record is not in the page's scene JSON).
 
 `path` is where the author wrote the record. `id` is `null` when the record has no usable id.
 `code` is one of `invalid-record` (an element failed its own rules), `invalid-hole` (a plate hole
-was left off its plate; the plate is kept), `duplicate-id` (the first authored record keeps the
-id), `depends-on-failed` (an operation named something left out, so it goes whole: a bolt array is
+was left off its plate; the plate is kept), `invalid-edge-preparation` (that edge stays square; the
+plate and its other bevels are kept, and a weld linked to it is `not-checked`), `duplicate-id`
+(the first authored record keeps the id), `depends-on-failed` (an operation named something left out, so it goes whole: a bolt array is
 never half-drawn), `rejected` (the strict check refused an operation or element for another
 reason, e.g. two bolt arrays claiming one part: the earlier one wins) and
 `invalid-reference-system` (a grid with any invalid axis or level is left out whole; the row
