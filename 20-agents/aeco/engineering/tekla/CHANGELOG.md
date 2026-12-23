@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.17
 
 - `bake-scene` recognises bevelled plate edges (`edgePreparations`) and groove welds (`weldType: "groove"`) but does not write them yet; a later version will. Each valid one is named in `unsupported` (`tekla-bevel-groove-not-written`), a bevel that cannot be made on its plate is named with the cause (`edge-preparation-not-possible`), and the plate and the rest of the scene are still baked. A malformed record is an error. No new capability is advertised.
 

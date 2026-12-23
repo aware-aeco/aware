@@ -144,13 +144,13 @@ fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
 
     // A fillet stands on the weld where the weld reaches that surface, and is a body of its own
     // where it does not.
+    let main_setback = |side: &WeldSide| {
+        side.slope(Part::Main)
+            .map_or(0.0, |cut| cut.setback(cut.depth))
+    };
     let fillet = |face: WeldFace| {
         let side = weld.side(face)?;
-        let leg = side.leg()?;
-        let setback = side
-            .slope(Part::Main)
-            .map_or(0.0, |cut| cut.setback(cut.depth));
-        Some((-half - setback, leg))
+        Some((-half - main_setback(side), side.leg()?))
     };
     let mut rings = Vec::with_capacity(bodies.len() + 2);
     let last = bodies.len().saturating_sub(1);
@@ -179,13 +179,23 @@ fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
         ]);
     }
     for (face, side) in weld.sides() {
+        let setback = main_setback(side);
         if let Some(leg) = side.leg()
-            && leg <= weld.root_opening
+            && leg <= weld.root_opening + setback + SAME_DEPTH
         {
+            // The fillet starts at the top of the main part's slope, so it has that to cross too.
+            let slope = if setback > 0.0 {
+                format!(
+                    " and the main part's {} mm setback",
+                    (setback * 100.0).round() / 100.0
+                )
+            } else {
+                String::new()
+            };
             notes.push(Note {
                 code: "fillet-leg-short",
                 message: format!(
-                    "the {} side fillet leg of {leg} mm does not reach past the root opening of {} mm to the secondary part",
+                    "the {} side fillet leg of {leg} mm does not reach past the root opening of {} mm{slope} to the secondary part",
                     face.name(),
                     weld.root_opening
                 ),

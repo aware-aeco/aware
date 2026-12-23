@@ -230,6 +230,129 @@ public sealed class TeklaEdgePreparationContractTests
     public void ABoltThatPassesBesideThePlateIsNoHoleInIt()
     {
         Assert.Null(PlateHole.FromBolt("E1", P(15, 100, 30), P(1, 0, 0), 22, 20));
+        Assert.Null(PlateHole.FromBolt("E1", P(285, 100, 500), P(0, 1, 0), 22, 20));
+        Assert.NotNull(PlateHole.FromBolt("E1", P(285, 100, 0), P(0, 1, 0), 22, 20));
+    }
+
+    [Fact]
+    public void ANotWrittenBevelAndGrooveLeaveTheWorkListAndTheRestGoesOn()
+    {
+        var work = new Work();
+
+        Assert.True(work.LeaveOut(writerEnabled: false));
+
+        Assert.Equal(new object[] { "PL1-prep-1", "W1" }, work.Unsupported.Select(row => row["id"]));
+        Assert.All(work.Unsupported, row =>
+        {
+            Assert.Equal("unsupported", row["status"]);
+            Assert.Equal("tekla-bevel-groove-not-written", row["code"]);
+        });
+        Assert.Equal("PL1", work.Unsupported[0]["parentId"]);
+        Assert.Equal(new[] { "M1", "PL1", "F1" }, work.Order.Select(item => item.Item1));
+        Assert.Equal(new[] { "F1" }, work.Operations.Keys);
+        Assert.Empty(work.Failed);
+    }
+
+    [Fact]
+    public void AFailedRecordStopsTheBatchBeforeAnythingIsLeftOut()
+    {
+        var work = new Work();
+        work.Failed.Add(new Dictionary<string, object> { ["id"] = "M1" });
+
+        Assert.False(work.LeaveOut(writerEnabled: false));
+
+        Assert.Empty(work.Unsupported);
+        Assert.Equal(5, work.Order.Count);
+        Assert.Equal(2, work.Operations.Count);
+    }
+
+    [Fact]
+    public void WithTheWriterOnOnlyAnImpossibleBevelIsLeftOut()
+    {
+        var work = new Work();
+        Assert.True(work.LeaveOut(writerEnabled: true));
+        Assert.Empty(work.Unsupported);
+        Assert.Equal(5, work.Order.Count);
+        Assert.Equal(2, work.Operations.Count);
+
+        // The 10 mm hole reaches u = 295, inside the 12 mm the bevel takes off the 300 mm edge.
+        var blocked = new Work(PlateHole.FromPlate("H1", 290, 100, 10));
+        Assert.True(blocked.LeaveOut(writerEnabled: true));
+        Assert.Equal("edge-preparation-not-possible", Assert.Single(blocked.Unsupported)["code"]);
+        Assert.Equal(new[] { "M1", "PL1", "W1", "F1" }, blocked.Order.Select(item => item.Item1));
+    }
+
+    [Fact]
+    public void TheBakeScriptLeavesTheDecisionToTheContract()
+    {
+        var code = BakeSceneScript.Code;
+
+        // The records are left out first; only a failed record then stops the batch.
+        var leaveOut = code.IndexOf("AwareTekla.TeklaBevelGrooveFeature.LeaveOutNotWritten(writeBevels,bevelPlans,grooveWelds.Keys,operationById,supportedOrder,unsupported,failed);", StringComparison.Ordinal);
+        Assert.True(leaveOut >= 0);
+        Assert.True(leaveOut < code.IndexOf("if(failed.Count>0){appendBatchAborted(\"Batch was aborted because another supported record failed preflight.\")", StringComparison.Ordinal));
+        Assert.Contains("bool writeBevels=AwareTekla.TeklaBevelGrooveFeature.WriterEnabled;", code);
+        Assert.Contains("bevelPlans.Add(plan);", code);
+        Assert.Contains("grooveWelds[id]=groove;", code);
+    }
+
+    [Fact]
+    public void TheBakeScriptReadsNullAsAbsent()
+    {
+        // A fillet weld with `"groove": null` must reach the fillet branch, and a plate with
+        // `"edgePreparations": null` is an ordinary plate.
+        var code = BakeSceneScript.Code;
+
+        Assert.Contains("(op.TryGetValue(\"groove\",out var grooveValue)&&grooveValue!=null)", code);
+        Assert.Contains("el.TryGetValue(\"edgePreparations\",out var bevelsValue)&&bevelsValue!=null)", code);
+        Assert.DoesNotContain("ContainsKey(\"groove\")", code);
+        Assert.DoesNotContain("ContainsKey(\"edgePreparations\")", code);
+    }
+
+    // The arc rises 1e15 x 2 sin(0.000005 deg)^2 = 15.23 mm. A piece may turn 4 asin(sqrt(0.05 / 2e15)) =
+    // 2e-8 rad of the arc's 1.745e-7, so there are nine, and then the slope.
+    [Fact]
+    public void AnEnormousRadiusIsSplitIntoAFewPieces()
+    {
+        var face = new PreparationFace(PreparationForm.J, 16, 89.99999, 1e15);
+
+        var profile = face.Profile(PreparationFace.ArcDeviationMm);
+
+        Assert.Equal(15.23, face.ArcHeightMm, 2);
+        Assert.Equal(11, profile.Count);
+        Assert.Equal(16, profile[10][0]);
+        Assert.All(profile.Skip(1).Zip(profile, (after, before) => after[0] - before[0]), rise => Assert.True(rise > 0));
+    }
+
+    // One member, a bevelled plate, its groove weld and a fillet weld, as the script holds them.
+    sealed class Work
+    {
+        readonly TeklaEdgePreparationPlan _plate;
+
+        internal Work(params PlateHole[] holes) =>
+            _plate = new TeklaEdgePreparationPlan("PL1", 20, Rectangle,
+                new[] { Prepared(1, Face(12, 45), id: "PL1-prep-1") }, holes, false);
+
+        internal Dictionary<string, IDictionary<string, object>> Operations { get; } = new()
+        {
+            ["W1"] = Json(("id", "W1"), ("kind", "weld"), ("weldType", "groove")),
+            ["F1"] = Json(("id", "F1"), ("kind", "weld"), ("weldType", "fillet")),
+        };
+
+        internal List<Tuple<string, string>> Order { get; } = new()
+        {
+            Tuple.Create("M1", "member"),
+            Tuple.Create("PL1", "plate"),
+            Tuple.Create("PL1-prep-1", "edge-preparation"),
+            Tuple.Create("W1", "weld"),
+            Tuple.Create("F1", "weld"),
+        };
+
+        internal List<Dictionary<string, object>> Unsupported { get; } = new();
+        internal List<Dictionary<string, object>> Failed { get; } = new();
+
+        internal bool LeaveOut(bool writerEnabled) => TeklaBevelGrooveFeature.LeaveOutNotWritten(
+            writerEnabled, new[] { _plate }, new[] { "W1" }, Operations, Order, Unsupported, Failed);
     }
 
     [Fact]

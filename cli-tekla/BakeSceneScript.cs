@@ -151,7 +151,7 @@ foreach (var raw in elements) {
     }
     if (kind=="plate") {
         var holes=list(el,"holes"); if(el.ContainsKey("holes")&&holes==null)failed.Add(row(id,"opening","failed","invalid-collection","plate holes must be an array"));else if (holes!=null) foreach(var hr in holes) { var h=hr as IDictionary<string,object>; if(h==null){failed.Add(row(id,"opening","failed","invalid-record","plate hole must be an object"));continue;} string hid=str(h,"id"); if(acceptId(hid,"opening",h)) supportedOrder.Add(Tuple.Create(hid,"opening")); }
-        var bevels=list(el,"edgePreparations"); if(el.ContainsKey("edgePreparations")&&bevels==null)failed.Add(row(id,"edge-preparation","failed","invalid-collection","plate edgePreparations must be an array"));else if (bevels!=null) foreach(var br in bevels) { var b=br as IDictionary<string,object>; if(b==null){failed.Add(row(id,"edge-preparation","failed","invalid-record","plate edge preparation must be an object"));continue;} string bid=str(b,"id"); if(acceptId(bid,"edge-preparation",b)) supportedOrder.Add(Tuple.Create(bid,"edge-preparation")); }
+        var bevels=list(el,"edgePreparations"); if(bevels==null&&el.TryGetValue("edgePreparations",out var bevelsValue)&&bevelsValue!=null)failed.Add(row(id,"edge-preparation","failed","invalid-collection","plate edgePreparations must be an array"));else if (bevels!=null) foreach(var br in bevels) { var b=br as IDictionary<string,object>; if(b==null){failed.Add(row(id,"edge-preparation","failed","invalid-record","plate edge preparation must be an object"));continue;} string bid=str(b,"id"); if(acceptId(bid,"edge-preparation",b)) supportedOrder.Add(Tuple.Create(bid,"edge-preparation")); }
     }
 }
 var operationById = new Dictionary<string,IDictionary<string,object>>(StringComparer.Ordinal);
@@ -277,7 +277,7 @@ foreach(var pair in operationById) try {var id=pair.Key;var op=pair.Value;var ki
         if(components.TryGetValue("bolt",out var boltEnabled)&&!Convert.ToBoolean(boltEnabled))throw new Exception("components.bolt must be true because every bolt instance authors shankId and headId physical components");
         foreach(var component in new[]{Tuple.Create("nut",authoredNutSlots.GetValueOrDefault()),Tuple.Create("washer",authoredWasherSlots.GetValueOrDefault())})if(components.TryGetValue(component.Item1,out var enabled)&&Convert.ToBoolean(enabled)!=(component.Item2>0))throw new Exception("components."+component.Item1+" must agree with the authored "+component.Item1+"Ids cardinality");
     }
-    else if(kind=="weld"&&(str(op,"weldType")=="groove"||op.ContainsKey("groove"))){
+    else if(kind=="weld"&&(str(op,"weldType")=="groove"||(op.TryGetValue("groove",out var grooveValue)&&grooveValue!=null))){
         AwareTekla.GrooveWeld groove;string grooveError;if(!AwareTekla.GrooveWeld.TryRead(op,elementIds,bevelPlateById.Keys,out groove,out grooveError))throw new Exception(grooveError);
         foreach(var participant in new[]{groove.MainId,groove.SecondaryId})if(!elementById.ContainsKey(participant)||realizedChildren.ContainsKey(participant))throw new Exception("groove weld `"+id+"`: participant `"+participant+"` must be an independently materialized part");
         grooveWelds[id]=groove;
@@ -322,9 +322,9 @@ foreach(var pair in elementById){string labelKind=str(pair.Value,"kind").ToLower
 // While the writer is off, every other bevel and every groove weld is named as not written. All of them
 // leave the work lists here, as an unsupported grid does, so none of them can stop the batch.
 var bevelPlates = new Dictionary<string,AwareTekla.PreparedPlatePlacement>(StringComparer.Ordinal);
+var bevelPlans = new List<AwareTekla.TeklaEdgePreparationPlan>();
+bool writeBevels=AwareTekla.TeklaBevelGrooveFeature.WriterEnabled;
 if(failed.Count==0){
-    bool writeBevels=AwareTekla.TeklaBevelGrooveFeature.WriterEnabled;
-    var leftOut=new List<Dictionary<string,object>>();
     foreach(var pair in bevelsByPlate){
         var el=elementById[pair.Key];var frame=obj(el,"frame");double thickness=number(el["thicknessMm"]);
         var u=unit(vector(list(frame,"uDir")));var v=unit(vector(list(frame,"vDir")));var n=unit(vector(list(frame,"normal")));var origin=point(list(frame,"origin"));
@@ -337,16 +337,12 @@ if(failed.Count==0){
         }
         var outline=polygonPoints(list(el,"outline")).Select(p=>new[]{p.Item1,p.Item2}).ToList();
         var plan=new AwareTekla.TeklaEdgePreparationPlan(pair.Key,thickness,outline,pair.Value,holes,writeBevels);
-        leftOut.AddRange(plan.LeftOutRows);
+        bevelPlans.Add(plan);
         if(writeBevels)bevelPlates[pair.Key]=new AwareTekla.PreparedPlatePlacement(plan,new[]{origin.X,origin.Y,origin.Z},new[]{u.X,u.Y,u.Z},new[]{v.X,v.Y,v.Z},new[]{n.X,n.Y,n.Z});
-        else leftOut.AddRange(plan.Kept.Select(bevel=>AwareTekla.TeklaBevelGrooveFeature.NotWrittenPreparationRow(pair.Key,bevel.Id)));
     }
-    if(!writeBevels)foreach(var weldId in grooveWelds.Keys){leftOut.Add(AwareTekla.TeklaBevelGrooveFeature.NotWrittenWeldRow(weldId));operationById.Remove(weldId);}
-    unsupported.AddRange(leftOut);
-    var leftOutIds=new HashSet<string>(leftOut.Select(receipt=>text(receipt["id"])),StringComparer.Ordinal);
-    supportedOrder.RemoveAll(orderItem=>leftOutIds.Contains(orderItem.Item1));
 }
 
+AwareTekla.TeklaBevelGrooveFeature.LeaveOutNotWritten(writeBevels,bevelPlans,grooveWelds.Keys,operationById,supportedOrder,unsupported,failed);
 if(failed.Count>0){appendBatchAborted("Batch was aborted because another supported record failed preflight.");return new{ok=false,sourceId,sceneHash,materializationHash,attemptId,emitted=new object[0],failed,unsupported,warnings};}
 
 string expectedModelPath=args!=null&&args.TryGetValue("expectedModelPath",out var expectedModelValue)?text(expectedModelValue).Trim():"";

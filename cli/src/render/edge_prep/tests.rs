@@ -463,6 +463,103 @@ fn only_the_impossible_bevels_are_left_out() {
     );
 }
 
+#[test]
+fn a_bolt_along_the_plate_matters_only_at_the_plates_height() {
+    // The axis runs along the edge at u = 285, so an 11 mm radius reaches u = 296, past the bevel's
+    // 288. The plate is 10 mm to each side of its middle: the hole reaches it below 10 + 11 = 21.
+    for (height, left_out) in [
+        (500.0, 0),
+        (21.0, 0),
+        (20.0, 1),
+        (0.0, 1),
+        (-20.0, 1),
+        (-500.0, 0),
+    ] {
+        let scene = json!({
+            "elements": [plate(oblong(), json!([front("A", 1, 12.0, 45.0)]))],
+            "operations": [{ "id": "BA", "kind": "bolt-array", "instances": [{ "id": "BI",
+                "holeEffects": [{ "id": "HE", "targetId": "PL1", "center": [285, 100, height],
+                                  "axis": [0, 1, 0], "diameterMm": 22 }] }] }]
+        });
+        let resolved = resolved(&scene);
+        let body = resolved.plate(0).unwrap();
+        assert_eq!(body.left_out.len(), left_out, "{height}");
+        assert_eq!(body.preparations.len(), 1 - left_out, "{height}");
+        for left in &body.left_out {
+            assert_eq!(left.cause, "hole `HE` reaches the steel it removes");
+        }
+    }
+}
+
+#[test]
+fn a_hole_that_touches_a_square_edge_leaves_the_bevel_alone() {
+    let mut record = plate(oblong(), json!([front("A", 1, 12.0, 45.0)]));
+    record["holes"] = json!([{ "id": "H", "center": [100, 10], "diameterMm": 20 }]);
+    let removed = 1_185_600.0 - plate_volume(record);
+    assert!(removed > 6_250.0 && removed < 6_283.2, "{removed}");
+}
+
+#[test]
+fn a_hole_that_touches_the_top_of_a_bevel_leaves_it_out() {
+    let mut record = plate(oblong(), json!([front("A", 1, 12.0, 45.0)]));
+    record["holes"] = json!([{ "id": "H", "center": [278, 100], "diameterMm": 20 }]);
+    let body = only_plate(record);
+    assert!(body.preparations.is_empty());
+    assert_eq!(
+        body.left_out[0].cause,
+        "hole `H` reaches the steel it removes"
+    );
+}
+
+#[test]
+fn a_plate_whose_faces_cannot_be_split_keeps_its_edges_square() {
+    // The hole breaks through edge 0, far from the bevel on edge 1.
+    let mut record = plate(oblong(), json!([front("A", 1, 12.0, 45.0)]));
+    record["holes"] = json!([{ "id": "H", "center": [100, 5], "diameterMm": 20 }]);
+    let body = only_plate(record);
+    assert!(body.preparations.is_empty());
+    assert_eq!(body.left_out.len(), 1);
+    assert_eq!(body.left_out[0].id, "A");
+    assert_eq!(
+        body.left_out[0].cause,
+        "the plate's faces cannot be split into triangles around its holes"
+    );
+}
+
+// ───────────────────────────── arcs ─────────────────────────────
+
+#[test]
+fn an_arc_of_any_radius_has_a_bounded_number_of_pieces() {
+    // The arc rises 1e15 x 2 sin(0.000005 deg)^2 = 15.23 mm and turns 1.745e-7 rad. A piece may turn
+    // 4 asin(sqrt(0.05 / 2e15)) = 2e-8 rad: nine pieces, then the slope.
+    let flat = SideCut::new(Form::J, 16.0, 89.99999, Some(1.0e15)).unwrap();
+    assert_eq!(flat.stations.len(), 1 + 9 + 1);
+    near(flat.stations[9][0], 15.23, 0.01);
+    // A quarter turn of 50 m needs 1.5708 / 0.002828 = 556 pieces, more than the limit.
+    let large = SideCut::new(Form::J, 1.0e5, 0.001, Some(5.0e4)).unwrap();
+    assert_eq!(large.stations.len(), 1 + 512 + 1);
+    for cut in [flat, large] {
+        for pair in cut.stations.windows(2) {
+            assert!(pair[1][0] > pair[0][0], "{pair:?}");
+        }
+    }
+}
+
+#[test]
+fn an_enormous_radius_makes_no_enormous_weld() {
+    for (shape, part) in [("j", json!("secondary")), ("u", Value::Null)] {
+        let weld = only_weld(&one_sided(
+            json!({ "shape": shape, "preparedPart": part, "depthMm": 16, "angleDeg": 89.99999,
+                    "radiusMm": 1.0e15 }),
+            3.0,
+        ));
+        for body in &weld.bodies {
+            assert!(body.positions.len() < 100, "{}", body.positions.len());
+            assert!(body.positions.iter().flatten().all(|at| at.is_finite()));
+        }
+    }
+}
+
 // ───────────────────────────── welds ─────────────────────────────
 
 #[test]
@@ -637,6 +734,25 @@ fn a_fillet_over_a_groove_adds_its_triangle() {
 }
 
 #[test]
+fn a_fillet_on_the_main_parts_slope_also_crosses_its_setback() {
+    // 10 mm at 45 degrees puts the fillet 10 mm back, so it has 3 + 10 = 13 mm to cross.
+    for (leg, short) in [(8, true), (13, true), (14, false)] {
+        let weld = only_weld(&one_sided(
+            json!({ "shape": "bevel", "preparedPart": "main", "depthMm": 10, "angleDeg": 45,
+                    "reinforcingFilletMm": leg }),
+            3.0,
+        ));
+        let message = weld
+            .notes
+            .iter()
+            .find(|note| note.code == "fillet-leg-short")
+            .map(|note| note.message.as_str());
+        assert_eq!(message.is_some(), short, "{leg}: {message:?}");
+        assert!(message.is_none_or(|text| text.contains("the main part's 10 mm setback")));
+    }
+}
+
+#[test]
 fn a_part_without_volume_is_named_and_the_rest_is_a_solid() {
     let mut scene = one_sided(
         json!({ "shape": "bevel", "preparedPart": "secondary", "depthMm": 12, "angleDeg": 45 }),
@@ -702,6 +818,33 @@ fn an_open_path_is_mitred_at_its_corner() {
     ));
     near(weld_volume(&weld), 8_000.0, 1.0e-3);
     assert!(has_point(&weld.bodies[0], [102.0, -2.0, 0.0]));
+}
+
+#[test]
+fn a_path_too_tight_for_its_section_has_no_solid() {
+    // The groove reaches 2 mm to each side of the path, which leaves 3 - 2 x 2 < 0 inside the turn.
+    let weld = only_weld(&along_path(
+        json!([[0, 0, 0], [100, 0, 0], [100, 3, 0], [0, 3, 0]]),
+        json!([[0, -1, 0], [1, 0, 0], [0, 1, 0]]),
+        false,
+    ));
+    assert!(weld.bodies.is_empty());
+    assert!(
+        weld.notes
+            .iter()
+            .any(|note| note.code == "groove-path-too-tight")
+    );
+}
+
+#[test]
+fn directions_of_four_decimals_are_made_square() {
+    // 1000 mm along (-0.5, 0.866, 0), written to four decimals: 4 x 10 x 1000 mm3.
+    let weld = only_weld(&along_path(
+        json!([[0, 0, 0], [-500, 866.0254, 0]]),
+        json!([0.866, 0.5, 0]),
+        false,
+    ));
+    near(weld_volume(&weld), 40_000.0, 0.01);
 }
 
 #[test]
@@ -1129,6 +1272,64 @@ fn removed_backing_needs_no_element_and_intermittent_is_kept_for_the_receipt() {
             json!({ "field": "arrow.finish", "value": "grind", "reason": "why" }),
         ]
     );
+}
+
+/// The cases the Tekla reader's tests run too (`cli-tekla/Tests/EdgePreparationSharedCaseTests.cs`).
+#[test]
+fn every_shared_case_is_read_as_it_states() {
+    let shared: Value = serde_json::from_str(include_str!("../edge_prep.cases.json")).unwrap();
+    let cases = shared["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let mut scene = shared["scenes"][case["scene"].as_str().unwrap()].clone();
+        for (pointer, value) in case["set"].as_object().unwrap() {
+            change(&mut scene, pointer, Some(value.clone()));
+        }
+        let read = resolve(&scene, false);
+        if let Some(field) = case["refused"].as_str() {
+            let Err(error) = read else {
+                panic!("{name}: accepted");
+            };
+            // Without the record's own name, which could hold the text looked for.
+            let within = ["elements[0].edgePreparations[0]", "operations[0]"]
+                .iter()
+                .find_map(|record| error.path.strip_prefix(record))
+                .unwrap_or_else(|| panic!("{name}: {}", error.path));
+            let rule = error
+                .message
+                .rsplit_once(" (")
+                .map_or(error.message.as_str(), |(rule, _)| rule);
+            assert!(
+                within.contains(field) || rule.contains(field),
+                "{name}: {within} {rule}"
+            );
+            continue;
+        }
+        let resolved = read.unwrap_or_else(|error| panic!("{name}: {error}"));
+        if let Some(expected) = case.get("leftOut") {
+            let mut left_out: Vec<&str> = resolved
+                .plates
+                .iter()
+                .flat_map(|plate| &plate.body.left_out)
+                .map(|left| left.id.as_str())
+                .collect();
+            left_out.sort_unstable();
+            assert_eq!(&json!(left_out), expected, "{name}");
+        }
+        if let Some(expected) = case.get("fit") {
+            assert_eq!(resolved.welds[0].fit.name(), expected, "{name}");
+        }
+        if let Some(expected) = case.get("warnings") {
+            let mut codes: Vec<&str> = resolved.welds[0]
+                .notes
+                .iter()
+                .map(|note| note.code)
+                .collect();
+            codes.sort_unstable();
+            assert_eq!(&json!(codes), expected, "{name}");
+        }
+    }
 }
 
 #[test]

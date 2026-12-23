@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 
 namespace AwareTekla;
 
@@ -70,7 +71,7 @@ public sealed class GrooveSide
             ("legMm", shape == "fillet"),
             ("reinforcingFilletMm", shape != "fillet"),
         })
-            if (!allowed && record.ContainsKey(field))
+            if (!allowed && PreparationJson.Optional(record, field) != null)
                 return $"{field} is not allowed on a `{shape}` side";
 
         var result = new GrooveSide(shape);
@@ -101,20 +102,20 @@ public sealed class GrooveSide
                 if (problem != null) return problem;
                 result.Face = new PreparationFace(form, depth, angle, radius);
             }
-            if (record.ContainsKey("reinforcingFilletMm"))
+            if (PreparationJson.Optional(record, "reinforcingFilletMm") != null)
             {
                 if (!PreparationJson.TryNumber(record, "reinforcingFilletMm", out var fillet) || !(fillet > 0))
                     return "reinforcingFilletMm must be a number above 0";
                 result.ReinforcingFilletMm = fillet;
             }
         }
-        if (record.TryGetValue("contour", out var contour))
+        if (PreparationJson.Optional(record, "contour") is { } contour)
         {
             result.Contour = contour as string;
             if (result.Contour is not ("flush" or "convex" or "concave"))
                 return "contour must be `flush`, `convex` or `concave`";
         }
-        if (record.TryGetValue("finish", out var finish))
+        if (PreparationJson.Optional(record, "finish") is { } finish)
         {
             result.Finish = finish as string;
             if (result.Finish is not ("grind" or "machine" or "chip" or "finished" or "smooth"))
@@ -153,7 +154,12 @@ public sealed class GrooveSegment
 /// <summary>One validated `weldType: "groove"` operation.</summary>
 public sealed class GrooveWeld
 {
-    const double DirectionTolerance = 1e-6;
+    /// <summary>
+    /// How far a cosine may be from square. Directions written with four decimals pass, and are then made
+    /// exactly square.
+    /// </summary>
+    const double DirectionTolerance = 1e-3;
+    const int TailMaxBytes = 255;
 
     GrooveWeld(string id) => Id = id;
 
@@ -206,9 +212,11 @@ public sealed class GrooveWeld
     string? Read(IDictionary<string, object> operation, ICollection<string> elementIds, ICollection<string> preparationIds)
     {
         if (Text(operation, "weldType") != "groove") return "a `groove` object is allowed only with weldType `groove`";
-        if (operation.ContainsKey("sizeMm")) return "sizeMm is not used on a groove weld";
+        if (PreparationJson.Optional(operation, "sizeMm") != null) return "sizeMm is not used on a groove weld";
         MainId = Text(operation, "mainId");
         SecondaryId = Text(operation, "secondaryId");
+        if (MainId.Length == 0) return "mainId is required";
+        if (SecondaryId.Length == 0) return "secondaryId is required";
         if (MainId == SecondaryId) return "mainId and secondaryId must be different parts";
         if (!operation.TryGetValue("around", out var around) || around is not bool
             || !operation.TryGetValue("shop", out var shop) || shop is not bool)
@@ -221,7 +229,8 @@ public sealed class GrooveWeld
             "rootOpeningMm", "arrow", "other", "preparationIds", "backing", "tail", "intermittent");
         if (unknown != null) return $"unknown field `groove.{unknown}`";
 
-        return ReadPath(operation, groove) ?? ReadSection(groove) ?? ReadLinks(groove, elementIds, preparationIds);
+        return ReadPath(operation, groove) ?? ReadSection(groove) ?? ReadLinks(groove, elementIds, preparationIds)
+            ?? ReadIntermittent(operation, groove);
     }
 
     string? ReadPath(IDictionary<string, object> operation, IDictionary<string, object> groove)
@@ -255,11 +264,42 @@ public sealed class GrooveWeld
                 || Math.Abs(Dot(into[i], direction)) > DirectionTolerance
                 || Math.Abs(Dot(across[i], into[i])) > DirectionTolerance)
                 return $"acrossDir, intoDir and path segment {i} must be perpendicular to each other";
-            segments.Add(new GrooveSegment(points[i], points[i + 1], direction, length, across[i], into[i]));
+            var squareInto = Unit(Without(into[i], direction));
+            var squareAcross = Unit(Without(Without(across[i], direction), squareInto));
+            segments.Add(new GrooveSegment(points[i], points[i + 1], direction, length, squareAcross, squareInto));
         }
         Path = points;
         Segments = segments;
+        return TurnProblem(segments, IsClosed);
+    }
+
+    // Neighbouring segments must share one cross-section on their mitre plane; directions that do not
+    // follow the path's turn describe a groove that tears open at the corner.
+    static string? TurnProblem(List<GrooveSegment> segments, bool closed)
+    {
+        for (var i = 0; i < (closed ? segments.Count : segments.Count - 1); i++)
+        {
+            var next = (i + 1) % segments.Count;
+            GrooveSegment before = segments[i], after = segments[next];
+            var mitre = Minus(before.Direction, Scale(after.Direction, -1));
+            if (Dot(mitre, before.Direction) <= DirectionTolerance)
+                return $"groove.acrossDir cannot follow the path, which doubles back at the end of segment {i}";
+            double[] OnMitre(double[] value, GrooveSegment segment) =>
+                Minus(value, Scale(segment.Direction, Dot(value, mitre) / Dot(segment.Direction, mitre)));
+            bool Follows(double[] first, double[] second) =>
+                Length(Minus(OnMitre(first, before), OnMitre(second, after))) <= 4 * DirectionTolerance;
+            if (!Follows(before.Across, after.Across) || !Follows(before.Into, after.Into)
+                || Hand(before) * Hand(after) <= 0)
+                return $"groove.acrossDir and groove.intoDir must turn with the path between segments {i} and {next}";
+        }
         return null;
+    }
+
+    static double Hand(GrooveSegment segment)
+    {
+        double[] a = segment.Across, b = segment.Into;
+        var cross = new[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+        return Dot(cross, segment.Direction);
     }
 
     string? ReadSection(IDictionary<string, object> groove)
@@ -274,13 +314,13 @@ public sealed class GrooveWeld
         if (!PreparationJson.TryNumber(groove, "rootOpeningMm", out var opening) || opening < 0)
             return "groove.rootOpeningMm must be a number of 0 or more";
         RootOpeningMm = opening;
-        if (groove.TryGetValue("arrow", out var rawArrow))
+        if (PreparationJson.Optional(groove, "arrow") is { } rawArrow)
         {
             var problem = GrooveSide.Read(rawArrow, out var arrow);
             if (problem != null) return "groove.arrow: " + problem;
             Arrow = arrow;
         }
-        if (groove.TryGetValue("other", out var rawOther))
+        if (PreparationJson.Optional(groove, "other") is { } rawOther)
         {
             var problem = GrooveSide.Read(rawOther, out var other);
             if (problem != null) return "groove.other: " + problem;
@@ -296,7 +336,7 @@ public sealed class GrooveWeld
 
     string? ReadLinks(IDictionary<string, object> groove, ICollection<string> elementIds, ICollection<string> preparationIds)
     {
-        if (groove.TryGetValue("preparationIds", out var rawIds))
+        if (PreparationJson.Optional(groove, "preparationIds") is { } rawIds)
         {
             if (rawIds is not IList ids) return "groove.preparationIds must be an array";
             var linked = new List<string>();
@@ -309,17 +349,17 @@ public sealed class GrooveWeld
             }
             PreparationIds = linked;
         }
-        if (groove.TryGetValue("backing", out var rawBacking))
+        if (PreparationJson.Optional(groove, "backing") is { } rawBacking)
         {
             if (rawBacking is not IDictionary<string, object> backing) return "groove.backing must be an object";
             var unknown = PreparationJson.UnknownField(backing, "elementId", "removed");
             if (unknown != null) return $"unknown field `groove.backing.{unknown}`";
-            if (backing.TryGetValue("removed", out var removed))
+            if (PreparationJson.Optional(backing, "removed") is { } removed)
             {
                 if (removed is not bool) return "groove.backing.removed must be boolean";
                 BackingRemoved = (bool)removed;
             }
-            if (backing.TryGetValue("elementId", out var rawElement))
+            if (PreparationJson.Optional(backing, "elementId") is { } rawElement)
             {
                 if (rawElement is not string element || !elementIds.Contains(element))
                     return $"groove.backing.elementId names `{rawElement}`, which is not an element in the scene";
@@ -330,13 +370,24 @@ public sealed class GrooveWeld
                 return "groove.backing.elementId is required unless removed is true";
             }
         }
-        if (groove.TryGetValue("tail", out var tail))
+        if (PreparationJson.Optional(groove, "tail") is { } tail)
         {
             if (tail is not string text) return "groove.tail must be a string";
+            if (text.Length == 0) return "groove.tail must not be empty";
+            if (Encoding.UTF8.GetByteCount(text) > TailMaxBytes || text.Any(char.IsControl))
+                return $"groove.tail must be at most {TailMaxBytes} bytes without control characters";
             Tail = text;
         }
-        if (groove.TryGetValue("intermittent", out var intermittent) && intermittent is not (null or false))
-            Intermittent = intermittent;
+        return null;
+    }
+
+    string? ReadIntermittent(IDictionary<string, object> operation, IDictionary<string, object> groove)
+    {
+        var intermittent = PreparationJson.Optional(groove, "intermittent")
+            ?? PreparationJson.Optional(operation, "intermittent");
+        if (intermittent is not (null or bool or IDictionary<string, object>))
+            return "groove.intermittent must be true, false or an object";
+        if (intermittent is not (null or false)) Intermittent = intermittent;
         return null;
     }
 
@@ -360,6 +411,8 @@ public sealed class GrooveWeld
     internal static double Length(double[] a) => Math.Sqrt(Dot(a, a));
     internal static double[] Minus(double[] a, double[] b) => new[] { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
     internal static double[] Scale(double[] a, double factor) => new[] { a[0] * factor, a[1] * factor, a[2] * factor };
+    static double[] Unit(double[] a) => Scale(a, 1 / Length(a));
+    static double[] Without(double[] a, double[] unit) => Minus(a, Scale(unit, Dot(a, unit)));
 }
 
 /// <summary>Where one bevelled plate stands: its plan and its frame, whose plane is the middle of the plate.</summary>
@@ -406,6 +459,8 @@ public sealed class GrooveFit
     const double ToleranceMm = 0.1;
     const double AngleToleranceDeg = 0.1;
     const double ParallelCosine = 1 - 1e-6;
+    /// <summary>An edge turned more than 5 degrees from a path segment belongs to another joint.</summary>
+    static readonly double SameRunCosine = Math.Cos(5 * Math.PI / 180);
 
     readonly GrooveWeld _weld;
     readonly List<string> _differences = new();
@@ -471,6 +526,7 @@ public sealed class GrooveFit
 
         var compared = false;
         var used = new HashSet<string>(StringComparer.Ordinal);
+        var atJoint = new HashSet<string>(StringComparer.Ordinal);
         foreach (var isArrow in new[] { true, false })
         {
             var side = isArrow ? _weld.Arrow : _weld.Other;
@@ -491,7 +547,9 @@ public sealed class GrooveFit
                     Comparison? best = null;
                     foreach (var link in candidates)
                     {
-                        var comparison = Compare(link, side.Face!, i, isArrow, part == "main" ? -1 : 1);
+                        var outward = part == "main" ? -1 : 1;
+                        if (RunsAlong(link, _weld.Segments[i], outward)) atJoint.Add(link.Preparation.Id);
+                        var comparison = Compare(link, side.Face!, i, isArrow, outward);
                         if (best == null || comparison.Rank < best.Rank) best = comparison;
                     }
                     used.Add(best!.FaceKey);
@@ -503,12 +561,23 @@ public sealed class GrooveFit
         foreach (var link in links)
         {
             if (link.Plate.Plan.PlateId != _weld.MainId && link.Plate.Plan.PlateId != _weld.SecondaryId) continue;
+            // Partial penetration may leave a bevel open; complete penetration fills every one.
+            if (!_weld.IsComplete && atJoint.Contains(link.Preparation.Id)) continue;
             if (link.Preparation.Front != null && !used.Contains(link.FaceKey(true)))
                 _differences.Add($"the front bevel of `{link.Preparation.Id}` is not part of this weld");
             if (link.Preparation.Back != null && !used.Contains(link.FaceKey(false)))
                 _differences.Add($"the back bevel of `{link.Preparation.Id}` is not part of this weld");
         }
         Status = _differences.Count > 0 ? "differs" : compared && _unprepared.Count == 0 ? "checked" : "not-checked";
+    }
+
+    // Whether the bevel is meant for this segment at all, however far it is off in detail.
+    static bool RunsAlong(Link link, GrooveSegment segment, int outward)
+    {
+        var plan = link.Plate.Plan;
+        var edge = link.Preparation.Edge;
+        return Math.Abs(GrooveWeld.Dot(link.Plate.Direction(plan.EdgeAlong(edge)), segment.Direction)) >= SameRunCosine
+            && GrooveWeld.Dot(link.Plate.Direction(plan.EdgeInward(edge)), segment.Across) * outward >= SameRunCosine;
     }
 
     // `outward` is the way the bevel recedes along acrossDir: -1 on the main part, +1 on the secondary part.
@@ -754,10 +823,14 @@ public sealed class TeklaGrooveWeldPlan
         }
         foreach (var (name, side) in new[] { ("arrow", _weld.Arrow), ("other", _weld.Other) })
         {
-            var leg = side == null ? 0 : side.LegMm + side.ReinforcingFilletMm;
-            if (leg > 0 && leg <= _weld.RootOpeningMm)
-                rows.Add(TeklaBevelGrooveFeature.Receipt(_weld.Id, "weld", "warning", "groove-fillet-short",
-                    $"groove weld `{_weld.Id}` has a {PreparationJson.Text(leg)} mm fillet leg on the {name} side that does not cross the {PreparationJson.Text(_weld.RootOpeningMm)} mm root opening"));
+            if (side == null) continue;
+            var leg = side.LegMm + side.ReinforcingFilletMm;
+            // The fillet starts at the top of the main part's slope, so it has that to cross too.
+            var setback = side.Prepares("main") ? side.Face!.MaxSetbackMm : 0;
+            if (!(leg > 0) || leg > _weld.RootOpeningMm + setback + 1e-6) continue;
+            var slope = setback > 0 ? $" and the main part's {PreparationJson.Text(setback)} mm setback" : "";
+            rows.Add(TeklaBevelGrooveFeature.Receipt(_weld.Id, "weld", "warning", "fillet-leg-short",
+                $"groove weld `{_weld.Id}` has a {PreparationJson.Text(leg)} mm fillet leg on the {name} side that does not cross the {PreparationJson.Text(_weld.RootOpeningMm)} mm root opening{slope}"));
         }
         return rows;
     }

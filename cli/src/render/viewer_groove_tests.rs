@@ -132,6 +132,81 @@ fn bevels_and_weld_of_a_turned_joint_are_where_the_scene_puts_them() {
 }
 
 #[test]
+fn a_y_up_joint_is_placed_in_its_own_axes() {
+    // `joint()` with its z as y and its y as -z: (288, 0, 10) is at (288, 10, 0) and
+    // (300, 200, -4) at (300, -4, -200). The page's `conv` turns z-up scenes only.
+    let mut scene = joint();
+    scene["meta"]["up"] = json!("y");
+    let origins = [[0, 0, 0], [303, 0, 0], [290, -13, 0]];
+    for (element, origin) in scene["elements"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(origins)
+    {
+        element["frame"] = json!({ "origin": origin, "uDir": [1, 0, 0], "vDir": [0, 0, -1],
+                                   "normal": [0, 1, 0] });
+    }
+    let weld = &mut scene["operations"][0];
+    weld["path"] = json!([[301.5, 10, 0], [301.5, 10, -200]]);
+    weld["groove"]["intoDir"] = json!([0, -1, 0]);
+
+    let out = render(&scene);
+    assert_eq!(row(&out, "emitted", "W1")["fit"], "checked");
+    let drawn = embedded(&out);
+    assert_eq!(drawn["meta"]["up"], "y");
+    let plate = plate_mesh(&drawn["elements"][0]);
+    let weld = weld_mesh(&drawn["operations"][0]);
+    near(volume(&plate), 1_182_000.0, 1.0e-2);
+    near(volume(&weld), 30_000.0, 1.0e-2);
+    for corner in [[288.0, 10.0, 0.0], [300.0, -4.0, -200.0]] {
+        assert!(has_point(&plate, corner), "{corner:?}");
+        assert!(has_point(&weld, corner), "{corner:?}");
+    }
+}
+
+#[test]
+fn an_enormous_radius_is_drawn_without_an_enormous_page() {
+    let face = json!({ "form": "j", "depthMm": 16, "angleDeg": 89.99999, "radiusMm": 1.0e15 });
+    let side = json!({ "shape": "j", "preparedPart": "secondary", "depthMm": 16,
+                       "angleDeg": 89.99999, "radiusMm": 1.0e15 });
+    let mut scene = one_sided(side, 3.0);
+    scene["elements"][0]["edgePreparations"] = json!([{ "id": "A", "edge": 1, "front": face }]);
+    let out = render(&scene);
+    assert_eq!(
+        row(&out, "unsupported", "A")["code"],
+        "edge-preparation-not-possible"
+    );
+    assert!(payload(&out).len() < 50_000, "{}", payload(&out).len());
+}
+
+#[test]
+fn a_hole_that_touches_an_edge_or_a_bevel_never_stops_the_page() {
+    // 10 mm from edge 0, which is square; and 10 mm from u = 288, where the front bevel starts.
+    for (centre, bevelled) in [([100, 10], true), ([278, 100], false)] {
+        let mut scene = joint();
+        scene["elements"][0]["holes"] = json!([{ "id": "H", "center": centre, "diameterMm": 20 }]);
+        let out = render(&scene);
+        for id in ["PL1", "PL2", "BB1", "W1"] {
+            row(&out, "emitted", id);
+        }
+        let drawn = embedded(&out);
+        assert!(drawn["operations"][0].get("_weldMesh").is_some());
+        let mesh = drawn["elements"][0].get("_edgePrepMesh");
+        assert_eq!(mesh.is_some(), bevelled, "{centre:?}");
+        if bevelled {
+            assert!(volume(&plate_mesh(&drawn["elements"][0])) > 0.0);
+            row(&out, "emitted", "PL1-prep-1");
+        } else {
+            assert_eq!(
+                row(&out, "unsupported", "PL1-prep-1")["code"],
+                "edge-preparation-not-possible"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_receipt_names_the_bevel_the_fit_and_what_is_not_shown() {
     let out = render(&joint());
     let preparation = row(&out, "emitted", "PL1-prep-1");

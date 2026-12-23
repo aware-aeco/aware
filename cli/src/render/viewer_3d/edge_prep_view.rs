@@ -139,19 +139,6 @@ fn page_mesh(bodies: &[Mesh], origin: [f64; 3]) -> Map<String, Value> {
     mesh
 }
 
-fn plate_mesh(body: &PlateBody, path: &str) -> Result<Value, AwareError> {
-    let mesh = body.mesh().ok_or_else(|| {
-        scene_error(
-            path,
-            &format!(
-                "plate `{}` with its edge preparations could not be split into triangles",
-                body.id
-            ),
-        )
-    })?;
-    Ok(Value::Object(page_mesh(&[mesh], [0.0; 3])))
-}
-
 /// Whether the author wrote one of the two fields only this module may write.
 fn has_derived_field(scene: &Value) -> bool {
     [("elements", PLATE_MESH), ("operations", WELD_MESH)]
@@ -165,9 +152,9 @@ fn has_derived_field(scene: &Value) -> bool {
 }
 
 /// The scene with the triangles the page needs, or `None` when it needs none.
-pub(super) fn page_scene(scene: &Value, resolved: &Resolved) -> Result<Option<Value>, AwareError> {
+pub(super) fn page_scene(scene: &Value, resolved: &Resolved) -> Option<Value> {
     if resolved.is_empty() && !has_derived_field(scene) {
-        return Ok(None);
+        return None;
     }
     let mut scene = scene.clone();
     if let Some(Value::Array(elements)) = scene.get_mut("elements") {
@@ -177,14 +164,13 @@ pub(super) fn page_scene(scene: &Value, resolved: &Resolved) -> Result<Option<Va
             };
             object.remove(PLATE_MESH);
             // A plate whose preparations were all left out is an ordinary plate.
-            if let Some(body) = resolved
+            if let Some(mesh) = resolved
                 .plate(index)
                 .filter(|body| !body.preparations.is_empty())
+                .and_then(PlateBody::mesh)
             {
-                object.insert(
-                    PLATE_MESH.into(),
-                    plate_mesh(body, &format!("elements[{index}]"))?,
-                );
+                let mesh = page_mesh(&[mesh], [0.0; 3]);
+                object.insert(PLATE_MESH.into(), Value::Object(mesh));
             }
         }
     }
@@ -202,7 +188,7 @@ pub(super) fn page_scene(scene: &Value, resolved: &Resolved) -> Result<Option<Va
             }
         }
     }
-    Ok(Some(scene))
+    Some(scene)
 }
 
 /// Partial mode: every preparation of a plate on its own. One that cannot be read becomes a `failed`

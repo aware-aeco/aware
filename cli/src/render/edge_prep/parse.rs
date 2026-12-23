@@ -220,11 +220,12 @@ fn read_edge_preparation(
         path.to_owned(),
         &["id", "edge", "front", "back", "rootFaceMm"],
     )?;
+    // Read as a float, because JSON does not tell `1` from `1.0`.
     let edge = fields
         .get("edge")
-        .and_then(Value::as_u64)
-        .and_then(|edge| usize::try_from(edge).ok())
-        .filter(|edge| *edge < edges)
+        .and_then(Value::as_f64)
+        .filter(|edge| edge.fract() == 0.0 && (0.0..edges as f64).contains(edge))
+        .map(|edge| edge as usize)
         .ok_or_else(|| {
             fields.error(
                 "edge",

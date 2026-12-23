@@ -5472,7 +5472,7 @@ pub fn viewer_3d_render(args: &Value, dry_run: bool) -> Result<Value, AwareError
             &repaired
         }
     };
-    let with_triangles = edge_prep_view::page_scene(scene, &receipt.prepared)?;
+    let with_triangles = edge_prep_view::page_scene(scene, &receipt.prepared);
     let scene = with_triangles.as_ref().unwrap_or(scene);
     let scene_json = serde_json::to_string(scene)
         .map_err(|e| AwareError::Internal(format!("viewer-3d: serialize scene: {e}")))?

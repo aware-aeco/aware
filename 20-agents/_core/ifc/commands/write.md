@@ -73,7 +73,11 @@ writer leaves the edge square without saying so.
 | groove weld | `IfcFastener` (`WELD`) with an `Axis` line and a `Body` solid, joined to both parts by `IfcRelConnectsWithRealizingElements` |
 | arrow side / other side | `Type1`, `Surface1` / `Type2`, `Surface2` in `Pset_FastenerWeld`; the weld's local Z points out of the arrow side |
 | groove depth | `s` in `Pset_FastenerWeld`, only when every groove of the weld has the same depth |
-| every authored value | `Pset_AWARE_Weld` (without `path`, `acrossDir`, `intoDir` and `intermittent`) |
+| every authored value | `Pset_AWARE_Weld`, with the weld's `id` as `weldId` (without `path`, `acrossDir`, `intoDir` and `intermittent`) |
+
+A bevel's or groove weld's `Name` contains its `id`. When that is over the 255 bytes of an `IfcLabel`
+the `id` is cut there and gets a code that keeps it distinct; the property set holds it in full, as
+`IfcText` when it is over 255 bytes itself.
 
 `Type1` and `Type2` hold the ISO 2553 name in words, such as `single-bevel butt weld`. `contour` is
 written in IFC's words: `flush` is `plane`, `convex` is `curved` and `concave` is `hollow`.

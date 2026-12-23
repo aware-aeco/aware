@@ -39,11 +39,16 @@ use super::geom::Vec3;
 /// The largest distance in mm between a J's true arc and the straight pieces that stand for it.
 pub const ARC_DEVIATION: f64 = 0.05;
 
+/// The most pieces an arc is split into, whatever its radius. Enough to hold [`ARC_DEVIATION`] on an
+/// arc 50 m high, so no steel plate reaches it.
+const MOST_ARC_PIECES: f64 = 512.0;
+
 /// Receipt code of a preparation the plate's geometry does not allow.
 pub const NOT_POSSIBLE: &str = "edge-preparation-not-possible";
 
 /// Why a record is not a valid one: the field, from the scene's root, and the rule it breaks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{path} {message}")]
 pub struct RecordError {
     pub path: String,
     pub message: String,
@@ -101,20 +106,18 @@ impl SideCut {
         match radius {
             None => stations.push([depth, depth * slope]),
             Some(r) => {
-                let turn = 90.0_f64.to_radians() - angle.to_radians();
-                let arc = r * (1.0 - angle.to_radians().sin());
+                // Half angles: `1 - cos` rounds to nothing on the flat arc of a huge radius.
+                let turn = (90.0 - angle).to_radians();
+                let rise = |at: f64| r * (2.0 * (at / 2.0).sin().powi(2));
+                let arc = rise(turn);
                 if depth < arc - 1.0e-6 {
                     return Err(arc);
                 }
-                let step = if r > ARC_DEVIATION {
-                    2.0 * (1.0 - ARC_DEVIATION / r).acos()
-                } else {
-                    turn
-                };
-                let pieces = (turn / step).ceil().max(1.0) as usize;
+                let step = 4.0 * (ARC_DEVIATION / r / 2.0).sqrt().min(1.0).asin();
+                let pieces = (turn / step).ceil().clamp(1.0, MOST_ARC_PIECES) as usize;
                 stations.extend((1..=pieces).map(|piece| {
                     let at = turn * piece as f64 / pieces as f64;
-                    [r * (1.0 - at.cos()), r * at.sin()]
+                    [rise(at), r * at.sin()]
                 }));
                 let [height, setback] = stations[stations.len() - 1];
                 if depth - height > 1.0e-6 {

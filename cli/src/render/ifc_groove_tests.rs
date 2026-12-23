@@ -115,6 +115,83 @@ fn row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no row for {id}"))
 }
 
+/// `ifc_groove_baseline.ifc` is what the released 0.193.0 wrote for `ifc_groove_baseline.scene.json`.
+#[test]
+fn an_older_scene_is_written_byte_for_byte_as_0_193_0_wrote_it() {
+    let scene: Value =
+        serde_json::from_str(include_str!("ifc_groove_baseline.scene.json")).unwrap();
+    assert_eq!(build(&scene).doc, include_str!("ifc_groove_baseline.ifc"));
+}
+
+#[test]
+fn an_id_too_long_for_a_label_is_cut_in_names_and_kept_in_values() {
+    // A bevel's name adds " front" to its id and a weld's puts "Groove weld " before it, so these
+    // pass 255 bytes from an id of 250 and of 244. A property holds 255 as an identifier, 256 as text.
+    for (length, kind) in [
+        (250, "IFCIDENTIFIER"),
+        (255, "IFCIDENTIFIER"),
+        (256, "IFCTEXT"),
+    ] {
+        let long = |last: &str| format!("{}{last}", "x".repeat(length - 1));
+        let mut scene = joint();
+        change(
+            &mut scene,
+            "/elements/0/edgePreparations/0/id",
+            Some(json!(long("p"))),
+        );
+        change(
+            &mut scene,
+            "/operations/0/groove/preparationIds",
+            Some(json!([long("p")])),
+        );
+        change(&mut scene, "/operations/0/id", Some(json!(long("w"))));
+        let mut second = scene["operations"][0].clone();
+        second["id"] = json!(long("v"));
+        scene["operations"].as_array_mut().unwrap().push(second);
+        let entities = index(&build(&scene).doc);
+
+        let named = |entity: &str| -> Vec<(i64, String)> {
+            entities
+                .iter()
+                .filter(|(_, e)| e.name == entity)
+                .map(|(id, e)| (*id, string(&e.args[2]).unwrap()))
+                .collect()
+        };
+        let welds = named("IFCFASTENER");
+        let bevels = named("IFCVOIDINGFEATURE");
+        assert_eq!((welds.len(), bevels.len()), (2, 2), "{length}");
+        for (_, name) in welds.iter().chain(&bevels) {
+            assert!(name.len() <= 255, "{length}: {}", name.len());
+        }
+        // The ids differ only in their last letter, which is cut off.
+        assert_ne!(welds[0].1, welds[1].1, "{length}");
+        assert_ne!(bevels[0].1, bevels[1].1, "{length}");
+        assert!(bevels.iter().any(|(_, name)| name.ends_with(" front")));
+
+        for (id, last) in [(welds[0].0, "w"), (welds[1].0, "v")] {
+            let own = properties(&entities, id, "Pset_AWARE_Weld");
+            assert_eq!(own["weldId"], format!("{kind}('{}')", long(last)));
+            assert_eq!(own["preparationIds"], format!("({kind}('{}'))", long("p")));
+        }
+    }
+}
+
+#[test]
+fn an_enormous_radius_is_written_without_an_enormous_file() {
+    let face = json!({ "form": "j", "depthMm": 16, "angleDeg": 89.99999, "radiusMm": 1.0e15 });
+    let side = json!({ "shape": "j", "preparedPart": "secondary", "depthMm": 16,
+                       "angleDeg": 89.99999, "radiusMm": 1.0e15 });
+    let mut scene = one_sided(side, 3.0);
+    scene["elements"][0]["edgePreparations"] = json!([{ "id": "A", "edge": 1, "front": face }]);
+    let built = build(&scene);
+    assert_eq!(
+        row(&built.unsupported, "A")["code"],
+        "edge-preparation-not-possible"
+    );
+    assert_eq!(built.doc.matches("IFCPLATE(").count(), 3);
+    assert!(built.doc.len() < 50_000, "{}", built.doc.len());
+}
+
 #[test]
 fn a_scene_without_the_new_fields_is_written_as_before() {
     let scene = connection_scene();

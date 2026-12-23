@@ -429,9 +429,9 @@ A `weld` is `weldType:"fillet"` with `sizeMm`, or `weldType:"groove"` with a `gr
   perpendicular to each other and to the segment. `around:true` closes an open path, and the closing
   segment counts as a segment. Corners are mitred.
 - **Joint.** `jointThicknessMm` is the thickness of the thinner part at the joint, `rootOpeningMm`
-  the gap (0 is allowed), and `penetration` is `complete` or `partial`. Complete also fills the root
-  between the grooves; partial fills each groove to its depth. The groove depths together must not
-  exceed the joint thickness.
+  the gap (required; use 0 for a tight joint), and `penetration` is `complete` or `partial`.
+  Complete also fills the root between the grooves; partial fills each groove to its depth.
+  The groove depths together must not exceed the joint thickness.
 - **Sides.** `arrow` and `other` are both optional, but at least one must be a groove:
 
   | `shape` | Needs | `preparedPart` |
@@ -469,9 +469,10 @@ compared, not the bevel's total depth. Members cannot carry preparations, so a w
 beam end is `not-checked`.
 
 Other warnings: `groove-zero-volume` (a root or square groove with no opening has no volume; the rest
-of the weld is still a solid), `fillet-leg-short` (a leg that does not reach past the root opening)
-and `groove-path-too-tight` (the section does not fit between two corners of the path, so the weld is
-a line and values).
+of the weld is still a solid), `fillet-leg-short` (the fillet does not reach the secondary part; its leg
+starts on the main part, so it must be longer than the root opening plus, where that side slopes the
+main part, the slope's setback at the surface) and `groove-path-too-tight` (the section does not fit
+between two corners of the path, so the weld is a line and values).
 
 | Sink | Groove weld |
 |---|---|

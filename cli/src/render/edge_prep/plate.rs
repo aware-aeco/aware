@@ -320,11 +320,15 @@ impl PlateBody {
             };
             let [u, v, w] = self.local(centre);
             let [axis_u, axis_v, axis_w] = self.axes.map(|direction| dot3(axis, direction));
-            // An axis in the plate's plane passes under every edge it points at.
+            let half = self.thickness / 2.0;
+            // An axis in the plate's plane passes under every edge it points at, when the hole is
+            // not wholly above or below the plate.
             let (from, to, radius) = if axis_w.abs() < 1.0e-6 {
+                if w.abs() >= half + diameter / 2.0 {
+                    continue;
+                }
                 (-1.0e6, 1.0e6, diameter / 2.0)
             } else {
-                let half = self.thickness / 2.0;
                 (
                     (-half - w) / axis_w,
                     (half - w) / axis_w,
@@ -751,11 +755,18 @@ impl PlateBody {
                     .collect(),
             };
             if gone.is_empty() {
-                return;
+                break;
             }
             self.preparations
                 .retain(|kept| !gone.iter().any(|left| left.edge == kept.edge));
             self.left_out.extend(gone);
+        }
+        if !self.preparations.is_empty() && self.mesh().is_none() {
+            let cause = "the plate's faces cannot be split into triangles around its holes";
+            for one in std::mem::take(&mut self.preparations) {
+                let left = self.left_out(&one, cause.to_owned());
+                self.left_out.push(left);
+            }
         }
     }
 

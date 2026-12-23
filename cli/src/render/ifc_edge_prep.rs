@@ -28,12 +28,43 @@ pub(super) struct Site {
 /// A property's name and its typed IFC value.
 type Property = (&'static str, String);
 
+/// `IfcLabel` and `IfcIdentifier` are both `STRING(255)`; a record id may be one byte longer.
+const SHORT_TEXT_BYTES: usize = 255;
+
 fn text(value: &str) -> String {
     format!("IFCLABEL({})", s_lit(value))
 }
 
-fn identifier(value: &str) -> String {
-    format!("IFCIDENTIFIER({})", s_lit(value))
+/// Record ids as property values of one type, since the values of a list must share it:
+/// `IfcIdentifier`, or `IfcText`, which has no limit, when an id does not fit.
+fn identifiers<'a>(ids: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
+    let kind = if ids.clone().all(|id| id.len() <= SHORT_TEXT_BYTES) {
+        "IFCIDENTIFIER"
+    } else {
+        "IFCTEXT"
+    };
+    ids.map(|id| format!("{kind}({})", s_lit(id))).collect()
+}
+
+fn identifier(id: &str) -> String {
+    identifiers(std::iter::once(id)).concat()
+}
+
+/// A name made of a record id and the words around it. Where that is too long for an `IfcLabel` the
+/// id is cut and marked with a code made from the whole of it, so two long ids that start alike keep
+/// different names. The property set holds the id in full.
+fn name_with_id(before: &str, id: &str, after: &str) -> String {
+    let name = format!("{before}{id}{after}");
+    if name.len() <= SHORT_TEXT_BYTES {
+        return name;
+    }
+    let mark = record_guid("shortened-name", id);
+    let room = SHORT_TEXT_BYTES.saturating_sub(before.len() + after.len() + mark.len() + 1);
+    let end = (0..=room.min(id.len()))
+        .rev()
+        .find(|end| id.is_char_boundary(*end))
+        .unwrap_or(0);
+    format!("{before}{}~{mark}{after}", &id[..end])
 }
 
 fn length(value: f64) -> String {
@@ -150,10 +181,11 @@ pub(super) fn emit_preparations(
             let shape = body(spf, site.ctx, &[tool]);
             let shape = spf.emit(&format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape}))"));
             let gid = record_guid("edge-preparation", &key);
+            let name = name_with_id("", &preparation.id, &format!(" {}", face.name()));
             let feature = spf.emit(&format!(
                 "IFCVOIDINGFEATURE({},$,{},$,$,#{place},#{shape},$,.EDGE.)",
                 s_lit(&gid),
-                s_lit(&format!("{} {}", preparation.id, face.name()))
+                s_lit(&name)
             ));
             let relation = record_guid("void-relation", &format!("{}\0{key}", plate.id));
             spf.emit(&format!(
@@ -325,6 +357,7 @@ fn side_values(side: &WeldSide, names: SideNames) -> Vec<Property> {
 fn weld_values(weld: &GrooveWeld, around: bool, shop: bool) -> Vec<Property> {
     let penetration = if weld.complete { "complete" } else { "partial" };
     let mut values = vec![
+        ("weldId", identifier(&weld.id)),
         ("around", boolean(around)),
         ("shop", boolean(shop)),
         ("penetration", text(penetration)),
@@ -407,7 +440,7 @@ pub(super) fn emit_groove_weld(
     let fastener = spf.emit(&format!(
         "IFCFASTENER({},$,{},$,$,#{place},#{shape},$,.WELD.)",
         s_lit(&gid),
-        s_lit(&format!("Groove weld {id}"))
+        s_lit(&name_with_id("Groove weld ", id, ""))
     ));
 
     let values = single_values(spf, &standard_values(weld));
@@ -415,12 +448,7 @@ pub(super) fn emit_groove_weld(
     let flag = |field: &str| operation.get(field).and_then(Value::as_bool) == Some(true);
     let mut values = single_values(spf, &weld_values(weld, flag("around"), flag("shop")));
     if !weld.preparation_ids.is_empty() {
-        let ids = weld
-            .preparation_ids
-            .iter()
-            .map(|id| identifier(id))
-            .collect::<Vec<_>>()
-            .join(",");
+        let ids = identifiers(weld.preparation_ids.iter().map(String::as_str)).join(",");
         values.push(spf.emit(&format!(
             "IFCPROPERTYLISTVALUE('preparationIds',$,({ids}),$)"
         )));

@@ -155,7 +155,35 @@ public sealed class TeklaGrooveWeldContractTests
 
         var shortFillet = new TeklaGrooveWeldPlan(Read(Weld(
             Side("bevel", ("preparedPart", "main"), ("depthMm", 15), ("angleDeg", 45)), Side("fillet", ("legMm", 3)))));
-        Assert.Equal("groove-fillet-short", Assert.Single(shortFillet.Warnings())["code"]);
+        Assert.Equal("fillet-leg-short", Assert.Single(shortFillet.Warnings())["code"]);
+    }
+
+    // The main part's bevel recedes 10 mm from a 3 mm opening, so the fillet has 13 mm to cross.
+    [Theory]
+    [InlineData(8, true)]
+    [InlineData(13, true)]
+    [InlineData(14, false)]
+    public void AFilletOnTheMainPartsSlopeAlsoCrossesItsSetback(double leg, bool isShort)
+    {
+        var plan = new TeklaGrooveWeldPlan(Read(Weld(
+            Side("bevel", ("preparedPart", "main"), ("depthMm", 10), ("angleDeg", 45), ("reinforcingFilletMm", leg)),
+            penetration: "partial")));
+
+        Assert.Equal(isShort, plan.Warnings().Any(row => (string)row["code"] == "fillet-leg-short"));
+    }
+
+    [Fact]
+    public void DirectionsOfFourDecimalsAreMadeSquare()
+    {
+        var operation = Changed(("acrossDir", V(0.866, 0.5, 0)), ("preparationIds", new object[0]));
+        operation["path"] = Path(V(0, 0, 0), V(-500, 866.0254, 0));
+
+        var segment = Assert.Single(Read(operation).Segments);
+
+        Assert.Equal(0, GrooveWeld.Dot(segment.Across, segment.Direction), 12);
+        Assert.Equal(0.8660254, segment.Across[0], 6);
+        Assert.Equal(0.5, segment.Across[1], 6);
+        Assert.Equal(new double[] { 0, 0, -1 }, segment.Into);
     }
 
     public static IEnumerable<object[]> RefusedGrooves()

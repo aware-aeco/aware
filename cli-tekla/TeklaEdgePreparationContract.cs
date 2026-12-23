@@ -29,6 +29,38 @@ public static class TeklaBevelGrooveFeature
         Receipt(weldId, "weld", "unsupported", NotWrittenCode,
             $"groove weld `{weldId}` is valid but the Tekla bake does not write groove welds yet; no weld is placed instead");
 
+    /// <summary>
+    /// Names in `unsupported` what this bake does not write, and takes it out of the work lists: a bevel
+    /// its plate's geometry does not allow and, while the writer is off, every other bevel and every
+    /// groove weld. Only a `failed` record stops the batch; a record named here never does.
+    /// </summary>
+    /// <returns>Whether the batch may go on.</returns>
+    public static bool LeaveOutNotWritten(
+        bool writerEnabled,
+        IEnumerable<TeklaEdgePreparationPlan> plates,
+        IEnumerable<string> grooveWeldIds,
+        IDictionary<string, IDictionary<string, object>> operationById,
+        List<Tuple<string, string>> supportedOrder,
+        List<Dictionary<string, object>> unsupported,
+        IReadOnlyCollection<Dictionary<string, object>> failed)
+    {
+        if (failed.Count > 0) return false;
+        var leftOut = new List<Dictionary<string, object>>();
+        foreach (var plate in plates)
+        {
+            leftOut.AddRange(plate.LeftOutRows);
+            if (!writerEnabled)
+                leftOut.AddRange(plate.Kept.Select(bevel => NotWrittenPreparationRow(plate.PlateId, bevel.Id)));
+        }
+        if (!writerEnabled) leftOut.AddRange(grooveWeldIds.Select(NotWrittenWeldRow));
+
+        unsupported.AddRange(leftOut);
+        var leftOutIds = new HashSet<string>(leftOut.Select(row => (string)row["id"]), StringComparer.Ordinal);
+        foreach (var id in leftOutIds) operationById.Remove(id);
+        supportedOrder.RemoveAll(item => leftOutIds.Contains(item.Item1));
+        return true;
+    }
+
     internal static Dictionary<string, object> Receipt(
         string id, string kind, string status, string code, string message) =>
         new(StringComparer.Ordinal)
@@ -58,6 +90,10 @@ internal static class PreparationJson
         value = Convert.ToDouble(raw, CultureInfo.InvariantCulture);
         return !double.IsNaN(value) && !double.IsInfinity(value);
     }
+
+    /// <summary>An optional field's value, or null when it is absent. JSON `null` means absent.</summary>
+    internal static object? Optional(IDictionary<string, object> record, string field) =>
+        record.TryGetValue(field, out var raw) ? raw : null;
 
     internal static string? UnknownField(IDictionary<string, object> record, params string[] allowed) =>
         record.Keys.FirstOrDefault(key => !allowed.Contains(key, StringComparer.Ordinal));
@@ -91,7 +127,12 @@ public sealed class PreparationFace
     public const double ArcDeviationMm = 0.05;
     const double DepthToleranceMm = 1e-6;
 
+    /// <summary>The most pieces an arc is split into, whatever its radius.</summary>
+    const double MostArcPieces = 512;
+
     readonly double _angle;
+    // How far the J arc turns, from the plate plane to the slope.
+    readonly double _sweep;
 
     public PreparationFace(PreparationForm form, double depthMm, double angleDeg, double radiusMm)
     {
@@ -100,6 +141,7 @@ public sealed class PreparationFace
         AngleDeg = angleDeg;
         RadiusMm = form == PreparationForm.J ? radiusMm : 0;
         _angle = angleDeg * Math.PI / 180;
+        _sweep = Sweep(angleDeg);
     }
 
     public PreparationForm Form { get; }
@@ -108,19 +150,24 @@ public sealed class PreparationFace
     public double RadiusMm { get; }
 
     /// <summary>Height at which the J arc turns into the slope; zero for a bevel.</summary>
-    public double ArcHeightMm => RadiusMm * (1 - Math.Sin(_angle));
+    public double ArcHeightMm => ArcRise(RadiusMm, _sweep);
 
     public double MaxSetbackMm => SetbackAt(DepthMm);
+
+    static double Sweep(double angleDeg) => (90 - angleDeg) * Math.PI / 180;
+
+    /// <summary>`r(1 - cos turn)` from the half angle: `1 - cos` rounds to nothing on the flat arc of a huge radius.</summary>
+    static double ArcRise(double radiusMm, double turn)
+    {
+        var half = Math.Sin(turn / 2);
+        return radiusMm * (2 * half * half);
+    }
 
     public double SetbackAt(double h)
     {
         if (h <= 0) return 0;
-        if (h < ArcHeightMm)
-        {
-            var rest = RadiusMm - h;
-            return Math.Sqrt(Math.Max(0, RadiusMm * RadiusMm - rest * rest));
-        }
-        return RadiusMm * Math.Cos(_angle) + (h - ArcHeightMm) * Math.Tan(_angle);
+        if (h < ArcHeightMm) return Math.Sqrt(h * (2 * RadiusMm - h));
+        return RadiusMm * Math.Sin(_sweep) + (h - ArcHeightMm) * Math.Tan(_angle);
     }
 
     /// <summary>The removed section as [h, setback] points, arcs split to the given deviation.</summary>
@@ -129,13 +176,12 @@ public sealed class PreparationFace
         var points = new List<double[]> { new[] { 0.0, 0.0 } };
         if (Form == PreparationForm.J)
         {
-            var sweep = Math.PI / 2 - _angle;
-            var step = maxDeviationMm >= RadiusMm ? sweep : 2 * Math.Acos(1 - maxDeviationMm / RadiusMm);
-            var count = Math.Max(1, (int)Math.Ceiling(sweep / step));
+            var step = 4 * Math.Asin(Math.Min(1, Math.Sqrt(maxDeviationMm / RadiusMm / 2)));
+            var count = (int)Math.Max(1, Math.Min(MostArcPieces, Math.Ceiling(_sweep / step)));
             for (var i = 1; i <= count; i++)
             {
-                var turn = sweep * i / count;
-                points.Add(new[] { RadiusMm * (1 - Math.Cos(turn)), RadiusMm * Math.Sin(turn) });
+                var turn = _sweep * i / count;
+                points.Add(new[] { ArcRise(RadiusMm, turn), RadiusMm * Math.Sin(turn) });
             }
         }
         if (DepthMm > points[points.Count - 1][0] + DepthToleranceMm)
@@ -150,7 +196,7 @@ public sealed class PreparationFace
         if (!(angleDeg > 0 && angleDeg < 90)) return "angleDeg must be a number above 0 and below 90";
         if (form != PreparationForm.J) return null;
         if (!(radiusMm > 0)) return "radiusMm must be a number above 0";
-        var arcHeight = radiusMm * (1 - Math.Sin(angleDeg * Math.PI / 180));
+        var arcHeight = ArcRise(radiusMm, Sweep(angleDeg));
         return depthMm < arcHeight - DepthToleranceMm
             ? $"depthMm {PreparationJson.Text(depthMm)} is less than the {PreparationJson.Text(arcHeight)} the radius needs"
             : null;
@@ -202,16 +248,18 @@ public sealed class EdgePreparation
         if (!PreparationJson.TryNumber(record, "edge", out var edge) || edge != Math.Floor(edge)
             || edge < 0 || edge >= edgeCount)
             return $"edge must be a whole number from 0 to {edgeCount - 1}";
-        if (!record.ContainsKey("front") && !record.ContainsKey("back"))
+        var rawFront = PreparationJson.Optional(record, "front");
+        var rawBack = PreparationJson.Optional(record, "back");
+        if (rawFront == null && rawBack == null)
             return "at least one of front and back is required";
 
         PreparationFace? front = null, back = null;
-        if (record.TryGetValue("front", out var rawFront))
+        if (rawFront != null)
         {
             var problem = ReadFace(rawFront, out front);
             if (problem != null) return "front: " + problem;
         }
-        if (record.TryGetValue("back", out var rawBack))
+        if (rawBack != null)
         {
             var problem = ReadFace(rawBack, out back);
             if (problem != null) return "back: " + problem;
@@ -220,7 +268,7 @@ public sealed class EdgePreparation
         var depth = (front?.DepthMm ?? 0) + (back?.DepthMm ?? 0);
         if (depth > thicknessMm + 1e-6)
             return $"depth {PreparationJson.Text(depth)} is more than the plate thickness {PreparationJson.Text(thicknessMm)}";
-        if (record.ContainsKey("rootFaceMm"))
+        if (PreparationJson.Optional(record, "rootFaceMm") != null)
         {
             if (!PreparationJson.TryNumber(record, "rootFaceMm", out var rootFace) || rootFace < 0)
                 return "rootFaceMm must be a number of 0 or more";
@@ -242,7 +290,7 @@ public sealed class EdgePreparation
         if (rawForm as string == "bevel") form = PreparationForm.Bevel;
         else if (rawForm as string == "j") form = PreparationForm.J;
         else return "form must be `bevel` or `j`";
-        if (form == PreparationForm.Bevel && record.ContainsKey("radiusMm"))
+        if (form == PreparationForm.Bevel && PreparationJson.Optional(record, "radiusMm") != null)
             return "radiusMm is not allowed on a bevel";
         PreparationJson.TryNumber(record, "depthMm", out var depth);
         PreparationJson.TryNumber(record, "angleDeg", out var angle);
@@ -345,7 +393,7 @@ public sealed class TeklaEdgePreparationPlan
     public const string NotPossibleCode = "edge-preparation-not-possible";
 
     /// <summary>An edge this short counts as used up.</summary>
-    const double MinEdgeMm = 0.01;
+    const double MinEdgeMm = 0.001;
     const double FineDeviationMm = 0.001;
     const double CollinearSine = 1e-6;
     /// <summary>How far a cutter runs past the steel where it is free to do so.</summary>
