@@ -160,7 +160,7 @@ fn bevels_and_weld_of_a_turned_joint_are_where_the_scene_puts_them() {
         .map(|id| world(numbers(&entities[id].args[0]).try_into().unwrap()))
         .collect();
     for (point, expected) in points.iter().zip([
-        [1207.666_666_667, 2197.666_666_667, 2906.166_666_667],
+        [1_207.666_666_667, 2_197.666_666_667, 2_906.166_666_667],
         [1141.0, 2331.0, 3039.5],
     ]) {
         for axis in 0..3 {

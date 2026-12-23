@@ -14,7 +14,7 @@
 //! same edges in the same direction through the whole thickness.
 //!
 //! **Left out is not an error.** An edge that would be used up, or whose removed zone a hole
-//! reaches, keeps its square edge and is reported ([`LeftOut`]); see [`plate::PlateBody::settle`].
+//! reaches, keeps its square edge and is reported (`left_out`); see [`plate::PlateBody::settle`].
 //!
 //! Plate geometry is in the plate's own frame, `w` measured from the mid-plane along `+normal`.
 //! Weld geometry is in world millimetres. Arcs are split to at most [`ARC_DEVIATION`].
@@ -32,7 +32,7 @@ mod weld;
 pub use fit::Fit;
 pub use mesh::Mesh;
 pub use parse::parse_edge_preparation;
-pub use plate::{LeftOut, PlateBody};
+pub use plate::PlateBody;
 
 use super::geom::Vec3;
 

@@ -133,8 +133,8 @@ pub(crate) fn placed(mut scene: Value) -> Value {
 /// Corners the bevelled PL1 and the weld W1 of `joint()` share, where `placed` puts them:
 /// (288, 0, 10) and (300, 200, -4).
 pub(crate) const PLACED_CORNERS: [Vec3; 2] = [
-    [1198.666_666_667, 2188.666_666_667, 2910.666_666_667],
-    [1130.666_666_667, 2334.666_666_667, 3030.666_666_667],
+    [1_198.666_666_667, 2_188.666_666_667, 2_910.666_666_667],
+    [1_130.666_666_667, 2_334.666_666_667, 3_030.666_666_667],
 ];
 
 /// One bevel that can be made, one that reaches a plate hole, one that reaches a bolt hole, and one,
