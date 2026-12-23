@@ -152,19 +152,22 @@ internal static class BakeScene
         // addresses every record by id alone, so a collision would make two rows
         // indistinguishable to the caller.
         //
-        // Nested records are classified too. A plate's holes, a bolt array's instances and the hole
-        // effects inside each one, a grid's axes and levels are all addressable records with their
-        // own ids — exactly the set the Tekla sink accounts for. Leaving them out is not a smaller
-        // receipt, it is an unreconcilable one: a bake that cannot say what it did with every record
-        // cannot prove WHICH scene the model now holds, and this bake is retire-and-replace keyed on
-        // that identity. Which collections a record carries is decided by its KIND, so that no row is
-        // invented for an id the canonical scene never declared either.
+        // Nested records are classified too. A plate's holes and edge preparations, a bolt array's
+        // instances and the hole effects inside each one, a grid's axes and levels are all
+        // addressable records with their own ids — exactly the set the Tekla sink accounts for.
+        // Leaving them out is not a smaller receipt, it is an unreconcilable one: a bake that cannot
+        // say what it did with every record cannot prove WHICH scene the model now holds, and this
+        // bake is retire-and-replace keyed on that identity. Which collections a record carries is
+        // decided by its KIND, so that no row is invented for an id the canonical scene never
+        // declared either.
         var seen = new HashSet<string>(StringComparer.Ordinal);
         Classify(elements, "element", "member", MaterializedKinds, "unsupported-kind",
             "element kind is not supported by the SketchUp sink", pf, seen,
             (record, kind) =>
             {
-                if (kind == "plate") ClassifyNested(record, "holes", "opening", null, null, pf, seen);
+                if (kind != "plate") return;
+                ClassifyNested(record, "holes", "opening", null, null, pf, seen);
+                ClassifyNested(record, "edgePreparations", "edge-preparation", null, null, pf, seen);
             },
             (record, id, kind, supported) => PlanLabels(record, id, kind, supported, pf));
         Classify(operations, "operation", "operation", Array.Empty<string>(), "unsupported-operation",

@@ -349,6 +349,44 @@ public class BakeSceneTests : IDisposable
         Assert.Contains(pf.Failed, r => Id(r) == "p1" && Code(r) == "invalid-collection");
     }
 
+    /// <summary>A plate's bevelled edges are records of their own, reported by name like its holes.</summary>
+    [Fact]
+    public void EveryEdgePreparationIsReportedByName()
+    {
+        var pf = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"m1","kind":"member","edgePreparations":[{"id":"not-a-record"}]},
+                         {"id":"p1","kind":"plate","holes":[{"id":"p1-h0"}],
+                          "edgePreparations":[{"id":"p1-e0","edge":0},{"id":"p1-e1","edge":1}]}]}
+            """));
+
+        Assert.True(pf.Ok);
+        Assert.Equal(new[] { "p1", "p1-e0", "p1-e1", "p1-h0" },
+            pf.Unsupported.Select(Id).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        foreach (var id in new[] { "p1-e0", "p1-e1" })
+            Assert.Contains(pf.Unsupported, r => Id(r) == id && Kind(r) == "edge-preparation"
+                                                && Code(r) == "unsupported-parent");
+    }
+
+    [Fact]
+    public void EdgePreparationsFollowTheHoleRules()
+    {
+        var pf = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"dup","kind":"member"},
+                         {"id":"dup","kind":"plate","holes":[{"id":"shared"}],
+                          "edgePreparations":[{"id":"e-a"},{"id":"shared"},"nope"]},
+                         {"id":"p2","kind":"plate","edgePreparations":{"id":"nope"}}]}
+            """));
+
+        Assert.False(pf.Ok);
+        // The plate's own id is refused, and its bevels are still classified and still claim their ids.
+        Assert.Contains(pf.Unsupported, r => Id(r) == "e-a" && Kind(r) == "edge-preparation");
+        Assert.Contains(pf.Failed, r => Id(r) == "shared" && Code(r) == "duplicate-id");
+        Assert.Contains(pf.Failed, r => Kind(r) == "edge-preparation" && Code(r) == "invalid-record");
+        Assert.Contains(pf.Failed, r => Id(r) == "p2" && Code(r) == "invalid-collection");
+    }
+
     // ── receipt shape ────────────────────────────────────────────────────────
 
     [Fact]

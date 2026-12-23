@@ -487,6 +487,56 @@ public class BakeSceneRulesTests
         Assert.Contains(parsed.Failed, r => (string)r["id"] == "h-b" && (string)r["code"] == "duplicate-id");
     }
 
+    /// <summary>A plate's bevelled edges are records of their own, reported by name like its holes.</summary>
+    [Fact]
+    public void ParseScene_ReportsEveryEdgePreparationByName()
+    {
+        var parsed = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [
+            { "id": "m1", "from": [0,0,0], "to": [1000,0,0], "meta": { "profile": "W16X50" },
+              "edgePreparations": [ { "id": "not-a-record" } ] },
+            { "id": "p1", "kind": "plate", "holes": [ { "id": "p1-h0" } ],
+              "edgePreparations": [ { "id": "p1-e0", "edge": 0 }, { "id": "p1-e1", "edge": 1 } ] }
+          ]
+        }
+        """));
+
+        Assert.True(parsed.Ok);
+        Assert.Equal(new[] { "p1", "p1-e0", "p1-e1", "p1-h0" },
+            parsed.Unsupported.Select(r => (string)r["id"]).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        foreach (var id in new[] { "p1-e0", "p1-e1" })
+        {
+            var row = parsed.Unsupported.Single(r => (string)r["id"] == id);
+            Assert.Equal("edge-preparation", (string)row["kind"]);
+            Assert.Equal("unsupported-parent", (string)row["code"]);
+        }
+    }
+
+    [Fact]
+    public void ParseScene_AppliesTheHoleRulesToEdgePreparations()
+    {
+        var parsed = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [
+            { "id": "dup", "kind": "member" },
+            { "id": "dup", "kind": "plate", "holes": [ { "id": "shared" } ],
+              "edgePreparations": [ { "id": "e-a" }, { "id": "shared" }, "nope" ] },
+            { "id": "p2", "kind": "plate", "edgePreparations": { "id": "nope" } }
+          ]
+        }
+        """));
+
+        Assert.False(parsed.Ok);
+        // The plate's own id is refused, and its bevels are still classified and still claim their ids.
+        Assert.Contains(parsed.Unsupported, r => (string)r["id"] == "e-a" && (string)r["kind"] == "edge-preparation");
+        Assert.Contains(parsed.Failed, r => (string)r["id"] == "shared" && (string)r["code"] == "duplicate-id");
+        Assert.Contains(parsed.Failed, r => (string)r["kind"] == "edge-preparation" && (string)r["code"] == "invalid-record");
+        Assert.Contains(parsed.Failed, r => (string)r["id"] == "p2" && (string)r["code"] == "invalid-collection");
+    }
+
     [Fact]
     public void AppendBatchAborted_GivesEverySupportedRecordAVerdict()
     {

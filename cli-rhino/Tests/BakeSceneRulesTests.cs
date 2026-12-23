@@ -160,6 +160,53 @@ public class BakeSceneRulesTests
             r => r["id"]!.GetValue<string>() == "h-b" && r["code"]!.GetValue<string>() == "duplicate-id");
     }
 
+    /// <summary>A plate's bevelled edges are records of their own, reported by name like its holes.</summary>
+    [Fact]
+    public void EveryEdgePreparationIsReportedByName()
+    {
+        var pf = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[
+               {"id":"M","kind":"member","from":[0,0,0],"to":[1,0,0],"section":{"w":1,"d":1},
+                "edgePreparations":[{"id":"not-a-record"}]},
+               {"id":"P","kind":"plate","holes":[{"id":"PH"}],
+                "edgePreparations":[{"id":"PE0","edge":0},{"id":"PE1","edge":1}]}]}
+            """));
+
+        Assert.True(pf.Ok);
+        var rows = pf.Unsupported.OfType<JsonObject>().ToList();
+        Assert.Equal(new[] { "P", "PE0", "PE1", "PH" },
+            rows.Select(r => r["id"]!.GetValue<string>()).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        foreach (var id in new[] { "PE0", "PE1" })
+            Assert.Contains(rows, r => r["id"]!.GetValue<string>() == id
+                                       && r["kind"]!.GetValue<string>() == "edge-preparation"
+                                       && r["code"]!.GetValue<string>() == "unsupported-parent");
+    }
+
+    [Fact]
+    public void EdgePreparationsFollowTheHoleRules()
+    {
+        var pf = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[
+               {"id":"dup","kind":"member","from":[0,0,0],"to":[1,0,0],"section":{"w":1,"d":1}},
+               {"id":"dup","kind":"plate","holes":[{"id":"shared"}],
+                "edgePreparations":[{"id":"e-a"},{"id":"shared"},"nope"]},
+               {"id":"P2","kind":"plate","edgePreparations":{"id":"nope"}}]}
+            """));
+
+        Assert.False(pf.Ok);
+        // The plate's own id is refused, and its bevels are still classified and still claim their ids.
+        Assert.Contains(pf.Unsupported.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "e-a" && r["kind"]!.GetValue<string>() == "edge-preparation");
+        Assert.Contains(pf.Failed.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "shared" && r["code"]!.GetValue<string>() == "duplicate-id");
+        Assert.Contains(pf.Failed.OfType<JsonObject>(),
+            r => r["kind"]!.GetValue<string>() == "edge-preparation" && r["code"]!.GetValue<string>() == "invalid-record");
+        Assert.Contains(pf.Failed.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "P2" && r["code"]!.GetValue<string>() == "invalid-collection");
+    }
+
     [Fact]
     public void OwnershipMarkerRetiresV1AndV2WhileNewHashIsRevisionBound()
     {
