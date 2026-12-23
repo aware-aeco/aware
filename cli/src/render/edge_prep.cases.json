@@ -1,0 +1,754 @@
+{
+  "_comment": [
+    "Bevelled plate edges and groove welds that every reader must accept or refuse alike.",
+    "A case takes the scene it names and puts each value of `set` at its JSON pointer; `null` is a JSON",
+    "null, which means absent. `refused` is the field (or, where a rule is about several fields, the",
+    "value) that the refusal must name, or null when the record is sound. A sound case may also state",
+    "`leftOut` (bevels that cannot be made), `fit` and `warnings` (codes, sorted) of its weld.",
+    "Read by cli/src/render/edge_prep/tests.rs and cli-tekla/Tests/EdgePreparationSharedCaseTests.cs."
+  ],
+  "scenes": {
+    "plate": {
+      "elements": [
+        {
+          "id": "PL1",
+          "kind": "plate",
+          "frame": { "origin": [0, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+          "outline": [[0, 0], [300, 0], [300, 200], [0, 200]],
+          "thicknessMm": 20,
+          "edgePreparations": [
+            { "id": "A", "edge": 1, "front": { "form": "bevel", "depthMm": 12, "angleDeg": 45 } }
+          ]
+        }
+      ],
+      "operations": []
+    },
+    "joint": {
+      "elements": [
+        {
+          "id": "PL1",
+          "kind": "plate",
+          "frame": { "origin": [0, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+          "outline": [[0, 0], [300, 0], [300, 200], [0, 200]],
+          "thicknessMm": 20,
+          "edgePreparations": [
+            {
+              "id": "PL1-prep-1",
+              "edge": 1,
+              "front": { "form": "bevel", "depthMm": 12, "angleDeg": 45 },
+              "back": { "form": "bevel", "depthMm": 6, "angleDeg": 45 },
+              "rootFaceMm": 2
+            }
+          ]
+        },
+        {
+          "id": "PL2",
+          "kind": "plate",
+          "frame": { "origin": [303, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+          "outline": [[0, 0], [200, 0], [200, 200], [0, 200]],
+          "thicknessMm": 20
+        },
+        {
+          "id": "BB1",
+          "kind": "plate",
+          "frame": { "origin": [290, 0, -13], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+          "outline": [[0, 0], [25, 0], [25, 200], [0, 200]],
+          "thicknessMm": 6
+        }
+      ],
+      "operations": [
+        {
+          "id": "W1",
+          "kind": "weld",
+          "mainId": "PL2",
+          "secondaryId": "PL1",
+          "weldType": "groove",
+          "path": [[301.5, 0, 10], [301.5, 200, 10]],
+          "around": false,
+          "shop": true,
+          "groove": {
+            "acrossDir": [-1, 0, 0],
+            "intoDir": [0, 0, -1],
+            "jointThicknessMm": 20,
+            "penetration": "complete",
+            "rootOpeningMm": 3,
+            "arrow": {
+              "shape": "bevel",
+              "preparedPart": "secondary",
+              "depthMm": 12,
+              "angleDeg": 45,
+              "contour": "flush",
+              "finish": "grind"
+            },
+            "other": { "shape": "bevel", "preparedPart": "secondary", "depthMm": 6, "angleDeg": 45 },
+            "preparationIds": ["PL1-prep-1"],
+            "backing": { "elementId": "BB1", "removed": false },
+            "tail": "WPS-12"
+          }
+        }
+      ]
+    }
+  },
+  "cases": [
+    { "name": "a bevel", "scene": "plate", "set": {}, "refused": null, "leftOut": [] },
+    {
+      "name": "an edge number written as 1.0",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/edge": 1.0 },
+      "refused": null,
+      "leftOut": []
+    },
+    {
+      "name": "null in every optional field of a bevel",
+      "scene": "plate",
+      "set": {
+        "/elements/0/edgePreparations/0/back": null,
+        "/elements/0/edgePreparations/0/rootFaceMm": null,
+        "/elements/0/edgePreparations/0/front/radiusMm": null
+      },
+      "refused": null,
+      "leftOut": []
+    },
+    {
+      "name": "null in place of the front",
+      "scene": "plate",
+      "set": {
+        "/elements/0/edgePreparations/0/front": null,
+        "/elements/0/edgePreparations/0/back": { "form": "bevel", "depthMm": 12, "angleDeg": 45 }
+      },
+      "refused": null,
+      "leftOut": []
+    },
+    {
+      "name": "a J with an enormous radius",
+      "scene": "plate",
+      "set": {
+        "/elements/0/edgePreparations/0/front": {
+          "form": "j",
+          "depthMm": 16,
+          "angleDeg": 89.99999,
+          "radiusMm": 1e15
+        }
+      },
+      "refused": null,
+      "leftOut": ["A"]
+    },
+    {
+      "name": "two bevels that leave 0.0005 mm of an edge",
+      "scene": "plate",
+      "set": {
+        "/elements/0/outline": [[0, 0], [20.0005, 0], [20.0005, 200], [0, 200]],
+        "/elements/0/edgePreparations": [
+          { "id": "A", "edge": 1, "front": { "form": "bevel", "depthMm": 10, "angleDeg": 45 } },
+          { "id": "B", "edge": 3, "front": { "form": "bevel", "depthMm": 10, "angleDeg": 45 } }
+        ]
+      },
+      "refused": null,
+      "leftOut": ["A", "B"]
+    },
+    {
+      "name": "two bevels that leave 0.002 mm of an edge",
+      "scene": "plate",
+      "set": {
+        "/elements/0/outline": [[0, 0], [20.002, 0], [20.002, 200], [0, 200]],
+        "/elements/0/edgePreparations": [
+          { "id": "A", "edge": 1, "front": { "form": "bevel", "depthMm": 10, "angleDeg": 45 } },
+          { "id": "B", "edge": 3, "front": { "form": "bevel", "depthMm": 10, "angleDeg": 45 } }
+        ]
+      },
+      "refused": null,
+      "leftOut": []
+    },
+    {
+      "name": "an unknown field on a bevel",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/udas": [] },
+      "refused": "udas"
+    },
+    {
+      "name": "an edge the outline does not have",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/edge": 4 },
+      "refused": "edge"
+    },
+    {
+      "name": "an edge number with a fraction",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/edge": 1.5 },
+      "refused": "edge"
+    },
+    {
+      "name": "an edge number below zero",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/edge": -1 },
+      "refused": "edge"
+    },
+    {
+      "name": "an edge number as text",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/edge": "1" },
+      "refused": "edge"
+    },
+    {
+      "name": "no edge",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/edge": null },
+      "refused": "edge"
+    },
+    {
+      "name": "neither front nor back",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front": null },
+      "refused": "front"
+    },
+    {
+      "name": "a front that is not an object",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front": 12 },
+      "refused": "front"
+    },
+    {
+      "name": "an unknown field on a front",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front/size": 12 },
+      "refused": "size"
+    },
+    {
+      "name": "an unknown form",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front/form": "v" },
+      "refused": "form"
+    },
+    {
+      "name": "a bevel without depth",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front/depthMm": 0 },
+      "refused": "depthMm"
+    },
+    {
+      "name": "a bevel of 90 degrees",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front/angleDeg": 90 },
+      "refused": "angleDeg"
+    },
+    {
+      "name": "a radius on a straight bevel",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front/radiusMm": 6 },
+      "refused": "radiusMm"
+    },
+    {
+      "name": "a J without a radius",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/front/form": "j" },
+      "refused": "radiusMm"
+    },
+    {
+      "name": "a J shallower than its arc",
+      "scene": "plate",
+      "set": {
+        "/elements/0/edgePreparations/0/front": { "form": "j", "depthMm": 2, "angleDeg": 30, "radiusMm": 6 }
+      },
+      "refused": "depthMm"
+    },
+    {
+      "name": "a front and a back deeper than the plate",
+      "scene": "plate",
+      "set": {
+        "/elements/0/edgePreparations/0/back": { "form": "bevel", "depthMm": 10, "angleDeg": 45 }
+      },
+      "refused": "22"
+    },
+    {
+      "name": "a root face below zero",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/rootFaceMm": -1 },
+      "refused": "rootFaceMm"
+    },
+    {
+      "name": "a root face the depths do not leave",
+      "scene": "plate",
+      "set": { "/elements/0/edgePreparations/0/rootFaceMm": 5 },
+      "refused": "rootFaceMm"
+    },
+    { "name": "the joint W1", "scene": "joint", "set": {}, "refused": null, "leftOut": [], "fit": "checked", "warnings": [] },
+    {
+      "name": "null in every optional field of a groove weld",
+      "scene": "joint",
+      "set": {
+        "/operations/0/sizeMm": null,
+        "/operations/0/intermittent": null,
+        "/operations/0/groove/intermittent": null,
+        "/operations/0/groove/tail": null,
+        "/operations/0/groove/backing": null,
+        "/operations/0/groove/arrow/radiusMm": null,
+        "/operations/0/groove/arrow/legMm": null,
+        "/operations/0/groove/arrow/reinforcingFilletMm": null,
+        "/operations/0/groove/arrow/contour": null,
+        "/operations/0/groove/arrow/finish": null
+      },
+      "refused": null,
+      "fit": "checked",
+      "warnings": []
+    },
+    {
+      "name": "null in `removed` of a backing",
+      "scene": "joint",
+      "set": { "/operations/0/groove/backing/removed": null },
+      "refused": null,
+      "fit": "checked",
+      "warnings": []
+    },
+    {
+      "name": "null in `elementId` of a removed backing",
+      "scene": "joint",
+      "set": { "/operations/0/groove/backing": { "elementId": null, "removed": true } },
+      "refused": null
+    },
+    {
+      "name": "null in the linked bevels",
+      "scene": "joint",
+      "set": { "/operations/0/groove/preparationIds": null },
+      "refused": null,
+      "fit": "not-checked",
+      "warnings": ["groove-preparation-missing"]
+    },
+    {
+      "name": "a turned joint with directions of four decimals",
+      "scene": "joint",
+      "set": {
+        "/operations/0/path": [[0, 0, 0], [-500, 866.0254, 0]],
+        "/operations/0/groove/acrossDir": [0.866, 0.5, 0],
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "fit": "not-checked",
+      "warnings": ["groove-preparation-missing"]
+    },
+    {
+      "name": "a J groove with an enormous radius",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/arrow": {
+          "shape": "j",
+          "preparedPart": "secondary",
+          "depthMm": 16,
+          "angleDeg": 89.99999,
+          "radiusMm": 1e15
+        },
+        "/operations/0/groove/other": null,
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "fit": "not-checked"
+    },
+    {
+      "name": "a U groove with an enormous radius",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/arrow": { "shape": "u", "depthMm": 16, "angleDeg": 89.99999, "radiusMm": 1e15 },
+        "/operations/0/groove/other": null,
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "fit": "not-checked"
+    },
+    {
+      "name": "partial penetration that leaves the back bevel open",
+      "scene": "joint",
+      "set": { "/operations/0/groove/penetration": "partial", "/operations/0/groove/other": null },
+      "refused": null,
+      "fit": "checked",
+      "warnings": []
+    },
+    {
+      "name": "complete penetration that leaves the back bevel open",
+      "scene": "joint",
+      "set": { "/operations/0/groove/other": null },
+      "refused": null,
+      "fit": "differs",
+      "warnings": ["groove-misfit"]
+    },
+    {
+      "name": "a fillet leg shorter than the opening and the main part's setback",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": {
+          "shape": "bevel",
+          "preparedPart": "main",
+          "depthMm": 10,
+          "angleDeg": 45,
+          "reinforcingFilletMm": 8
+        },
+        "/operations/0/groove/other": null,
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+    },
+    {
+      "name": "a fillet leg longer than the opening and the main part's setback",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": {
+          "shape": "bevel",
+          "preparedPart": "main",
+          "depthMm": 10,
+          "angleDeg": 45,
+          "reinforcingFilletMm": 14
+        },
+        "/operations/0/groove/other": null,
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["groove-preparation-missing"]
+    },
+    {
+      "name": "an intermittent pattern",
+      "scene": "joint",
+      "set": { "/operations/0/groove/intermittent": { "lengthMm": 50, "pitchMm": 150 } },
+      "refused": null
+    },
+    {
+      "name": "an intermittent flag",
+      "scene": "joint",
+      "set": { "/operations/0/groove/intermittent": true },
+      "refused": null
+    },
+    {
+      "name": "an intermittent pattern as text",
+      "scene": "joint",
+      "set": { "/operations/0/groove/intermittent": "2-50" },
+      "refused": "intermittent"
+    },
+    {
+      "name": "no main part",
+      "scene": "joint",
+      "set": { "/operations/0/mainId": null },
+      "refused": "mainId"
+    },
+    {
+      "name": "no secondary part",
+      "scene": "joint",
+      "set": { "/operations/0/secondaryId": null },
+      "refused": "secondaryId"
+    },
+    {
+      "name": "one part welded to itself",
+      "scene": "joint",
+      "set": { "/operations/0/mainId": "PL1" },
+      "refused": "secondaryId"
+    },
+    {
+      "name": "a fillet size on a groove weld",
+      "scene": "joint",
+      "set": { "/operations/0/sizeMm": 6 },
+      "refused": "sizeMm"
+    },
+    {
+      "name": "around that is not a flag",
+      "scene": "joint",
+      "set": { "/operations/0/around": "no" },
+      "refused": "around"
+    },
+    {
+      "name": "shop that is not a flag",
+      "scene": "joint",
+      "set": { "/operations/0/shop": "no" },
+      "refused": "shop"
+    },
+    {
+      "name": "no groove on a groove weld",
+      "scene": "joint",
+      "set": { "/operations/0/groove": null },
+      "refused": "groove"
+    },
+    {
+      "name": "an unknown field on a groove",
+      "scene": "joint",
+      "set": { "/operations/0/groove/rootFaceMm": 2 },
+      "refused": "rootFaceMm"
+    },
+    {
+      "name": "a path of one point",
+      "scene": "joint",
+      "set": { "/operations/0/path": [[301.5, 0, 10]] },
+      "refused": "path"
+    },
+    {
+      "name": "a path point of two numbers",
+      "scene": "joint",
+      "set": { "/operations/0/path": [[301.5, 0, 10], [301.5, 200]] },
+      "refused": "path"
+    },
+    {
+      "name": "a path segment without length",
+      "scene": "joint",
+      "set": { "/operations/0/path": [[301.5, 0, 10], [301.5, 200, 10], [301.5, 200, 10]] },
+      "refused": "path"
+    },
+    {
+      "name": "an all-round path of two points",
+      "scene": "joint",
+      "set": { "/operations/0/around": true },
+      "refused": "path"
+    },
+    {
+      "name": "no direction across",
+      "scene": "joint",
+      "set": { "/operations/0/groove/acrossDir": null },
+      "refused": "acrossDir"
+    },
+    {
+      "name": "a direction into the joint without length",
+      "scene": "joint",
+      "set": { "/operations/0/groove/intoDir": [0, 0, 0] },
+      "refused": "intoDir"
+    },
+    {
+      "name": "a direction across that leans along the path",
+      "scene": "joint",
+      "set": { "/operations/0/groove/acrossDir": [-1, 0.1, 0] },
+      "refused": "acrossDir"
+    },
+    {
+      "name": "a direction into the joint that leans across it",
+      "scene": "joint",
+      "set": { "/operations/0/groove/intoDir": [0.1, 0, -1] },
+      "refused": "intoDir"
+    },
+    {
+      "name": "directions that do not turn with the path",
+      "scene": "joint",
+      "set": {
+        "/operations/0/path": [[0, 0, 0], [100, 0, 0], [100, 100, 0]],
+        "/operations/0/groove/acrossDir": [[0, -1, 0], [-1, 0, 0]]
+      },
+      "refused": "acrossDir"
+    },
+    {
+      "name": "a path that doubles back",
+      "scene": "joint",
+      "set": {
+        "/operations/0/path": [[0, 0, 0], [100, 0, 0], [50, 0, 0]],
+        "/operations/0/groove/acrossDir": [0, -1, 0]
+      },
+      "refused": "acrossDir"
+    },
+    {
+      "name": "a joint without thickness",
+      "scene": "joint",
+      "set": { "/operations/0/groove/jointThicknessMm": 0 },
+      "refused": "jointThicknessMm"
+    },
+    {
+      "name": "an unknown penetration",
+      "scene": "joint",
+      "set": { "/operations/0/groove/penetration": "full" },
+      "refused": "penetration"
+    },
+    {
+      "name": "no root opening",
+      "scene": "joint",
+      "set": { "/operations/0/groove/rootOpeningMm": null },
+      "refused": "rootOpeningMm"
+    },
+    {
+      "name": "a root opening below zero",
+      "scene": "joint",
+      "set": { "/operations/0/groove/rootOpeningMm": -1 },
+      "refused": "rootOpeningMm"
+    },
+    {
+      "name": "no groove on either side",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/arrow": { "shape": "fillet", "legMm": 6 },
+        "/operations/0/groove/other": null
+      },
+      "refused": "arrow"
+    },
+    {
+      "name": "two grooves deeper than the joint",
+      "scene": "joint",
+      "set": { "/operations/0/groove/jointThicknessMm": 17 },
+      "refused": "18"
+    },
+    {
+      "name": "an unknown shape",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/shape": "k" },
+      "refused": "shape"
+    },
+    {
+      "name": "an unknown field on a side",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/size": 1 },
+      "refused": "size"
+    },
+    {
+      "name": "a bevel side without its prepared part",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/preparedPart": null },
+      "refused": "preparedPart"
+    },
+    {
+      "name": "a prepared part on a V",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/shape": "v" },
+      "refused": "preparedPart"
+    },
+    {
+      "name": "an angle on a square groove",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow": { "shape": "square", "depthMm": 12, "angleDeg": 45 } },
+      "refused": "angleDeg"
+    },
+    {
+      "name": "a leg on a groove",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/legMm": 6 },
+      "refused": "legMm"
+    },
+    {
+      "name": "a depth on a fillet",
+      "scene": "joint",
+      "set": { "/operations/0/groove/other": { "shape": "fillet", "legMm": 6, "depthMm": 6 } },
+      "refused": "depthMm"
+    },
+    {
+      "name": "a fillet without a leg",
+      "scene": "joint",
+      "set": { "/operations/0/groove/other": { "shape": "fillet" } },
+      "refused": "legMm"
+    },
+    {
+      "name": "a groove without depth",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/depthMm": null },
+      "refused": "depthMm"
+    },
+    {
+      "name": "a groove of zero degrees",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/angleDeg": 0 },
+      "refused": "angleDeg"
+    },
+    {
+      "name": "a J groove without a radius",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/shape": "j" },
+      "refused": "radiusMm"
+    },
+    {
+      "name": "a U shallower than its arc",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/arrow": { "shape": "u", "depthMm": 2, "angleDeg": 30, "radiusMm": 6 }
+      },
+      "refused": "depthMm"
+    },
+    {
+      "name": "a reinforcing fillet without a leg",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/reinforcingFilletMm": 0 },
+      "refused": "reinforcingFilletMm"
+    },
+    {
+      "name": "an unknown contour",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/contour": "round" },
+      "refused": "contour"
+    },
+    {
+      "name": "an unknown finish",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/finish": "polish" },
+      "refused": "finish"
+    },
+    {
+      "name": "linked bevels that are not a list",
+      "scene": "joint",
+      "set": { "/operations/0/groove/preparationIds": "PL1-prep-1" },
+      "refused": "preparationIds"
+    },
+    {
+      "name": "a linked bevel that is not in the scene",
+      "scene": "joint",
+      "set": { "/operations/0/groove/preparationIds": ["X"] },
+      "refused": "preparationIds"
+    },
+    {
+      "name": "a bevel linked twice",
+      "scene": "joint",
+      "set": { "/operations/0/groove/preparationIds": ["PL1-prep-1", "PL1-prep-1"] },
+      "refused": "preparationIds"
+    },
+    {
+      "name": "a backing that is not an object",
+      "scene": "joint",
+      "set": { "/operations/0/groove/backing": "BB1" },
+      "refused": "backing"
+    },
+    {
+      "name": "an unknown field on a backing",
+      "scene": "joint",
+      "set": { "/operations/0/groove/backing/kind": "steel" },
+      "refused": "kind"
+    },
+    {
+      "name": "a backing that stays but is not named",
+      "scene": "joint",
+      "set": { "/operations/0/groove/backing/elementId": null },
+      "refused": "elementId"
+    },
+    {
+      "name": "a backing that is not in the scene",
+      "scene": "joint",
+      "set": { "/operations/0/groove/backing/elementId": "BB9" },
+      "refused": "elementId"
+    },
+    {
+      "name": "a removed backing that is not a flag",
+      "scene": "joint",
+      "set": { "/operations/0/groove/backing/removed": "no" },
+      "refused": "removed"
+    },
+    {
+      "name": "an empty tail",
+      "scene": "joint",
+      "set": { "/operations/0/groove/tail": "" },
+      "refused": "tail"
+    },
+    {
+      "name": "a tail that is not text",
+      "scene": "joint",
+      "set": { "/operations/0/groove/tail": 5 },
+      "refused": "tail"
+    },
+    {
+      "name": "a tail with a control character",
+      "scene": "joint",
+      "set": { "/operations/0/groove/tail": "WPS\u000712" },
+      "refused": "tail"
+    },
+    {
+      "name": "a tail of 255 bytes",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/tail": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"
+      },
+      "refused": null
+    },
+    {
+      "name": "a tail of 256 bytes",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/tail": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "refused": "tail"
+    }
+  ]
+}

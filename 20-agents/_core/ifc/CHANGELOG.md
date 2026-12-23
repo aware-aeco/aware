@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ifc.write` writes bevelled plate edges and groove welds. Each bevelled side of a plate's `edgePreparations` is an `IfcVoidingFeature` (`EDGE`) on the unchanged `IfcPlate`, with its values in `Pset_AWARE_EdgePreparation`. A bevel that would use up an edge or reach a hole is left out and named in `unsupported` (`edge-preparation-not-possible`). A `weldType: "groove"` weld is an `IfcFastener` (`WELD`) with an axis, a solid, `Pset_FastenerWeld` and `Pset_AWARE_Weld`, and its receipt row says whether it fits the bevels it names. The builtin advertises `ifc.write.edge-preparation/1` and `ifc.write.groove-weld/1`. A scene that uses neither is written as before.
+
 - `ifc.write` accepts `meta.project` for native project, site, and building attributes, postal addresses, typed sets, and optional project parties. `projectFit` reports values and set collisions. The builtin advertises `ifc.write.project-info/1`. (#930)
 
 - `ifc.write` takes a member's IFC occurrence Name from the first string in `meta.label`, `name`, or `id`. The scene `id` still determines the GlobalId, relationships, and receipt key. A member with an authored Name carries `name: true` in its receipt. The builtin advertises `ifc.write.member-label-name/1`. (#900)

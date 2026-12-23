@@ -2287,6 +2287,7 @@ pub(crate) struct BuiltinInvoker {
 }
 
 const IFC_WRITE_HANDLER: (&str, &str) = ("ifc", "write");
+const VIEWER_RENDER_HANDLER: (&str, &str) = ("viewer-3d", "render");
 
 impl BuiltinInvoker {
     pub(crate) fn command_capabilities(
@@ -2299,7 +2300,12 @@ impl BuiltinInvoker {
                 "ifc.write.typed-property-sets/1",
                 "ifc.write.member-label-name/1",
                 "ifc.write.project-info/1",
+                "ifc.write.edge-preparation/1",
+                "ifc.write.groove-weld/1",
             ]),
+            (Some(TransportKind::Builtin), VIEWER_RENDER_HANDLER) => {
+                Some(&["viewer-3d.edge-preparation/1", "viewer-3d.groove-weld/1"])
+            }
             (Some(TransportKind::Cli), ("tekla", "bake-scene"))
                 if transport
                     .cli
@@ -2331,7 +2337,7 @@ impl AgentInvoker for BuiltinInvoker {
             ("ui", "catalog") => crate::render::ui::ui_catalog(&args),
             ("ui", "render") => crate::render::ui::ui_render(&args, self.dry_run),
             ("vision", "extract") => vision_extract(args, self.dry_run).await,
-            ("viewer-3d", "render") => {
+            VIEWER_RENDER_HANDLER => {
                 crate::render::viewer_3d::viewer_3d_render(&args, self.dry_run)
             }
             IFC_WRITE_HANDLER => crate::render::ifc::ifc_write(&args, self.dry_run),

@@ -3142,8 +3142,26 @@ mod describe_tests {
         assert_ifc_write_builtin_capability("ifc.write.project-info/1");
     }
 
+    #[test]
+    fn edge_preparation_and_groove_weld_capabilities_follow_the_ifc_write_builtin() {
+        assert_ifc_write_builtin_capability("ifc.write.edge-preparation/1");
+        assert_ifc_write_builtin_capability("ifc.write.groove-weld/1");
+    }
+
+    #[test]
+    fn edge_preparation_and_groove_weld_capabilities_follow_the_viewer_render_builtin() {
+        assert_builtin_capability("viewer-3d", "render", "viewer-3d.edge-preparation/1");
+        assert_builtin_capability("viewer-3d", "render", "viewer-3d.groove-weld/1");
+    }
+
     fn assert_ifc_write_builtin_capability(expected: &str) {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../20-agents/_core/ifc");
+        assert_builtin_capability("ifc", "write", expected);
+    }
+
+    fn assert_builtin_capability(agent: &str, name: &str, expected: &str) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../20-agents/_core")
+            .join(agent);
         let mut manifest =
             crate::manifest::loader::load_agent(&root.join("manifest.yaml")).unwrap();
         let home = tempfile::tempdir().unwrap();
@@ -3172,23 +3190,23 @@ mod describe_tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|command| command["name"] == "write")
+                .find(|command| command["name"] == name)
                 .unwrap()
                 .clone()
         };
-        let write = describe(&manifest);
+        let described = describe(&manifest);
         assert!(
-            write["capabilities"]
+            described["capabilities"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|capability| capability == expected)
         );
 
-        manifest.transport.cli = Some(serde_yaml::from_str("binary: alternate-ifc").unwrap());
-        let write = describe(&manifest);
+        manifest.transport.cli = Some(serde_yaml::from_str("binary: alternate").unwrap());
+        let described = describe(&manifest);
         assert!(
-            write.get("capabilities").is_none(),
+            described.get("capabilities").is_none(),
             "CLI transport advertised builtin capabilities"
         );
     }

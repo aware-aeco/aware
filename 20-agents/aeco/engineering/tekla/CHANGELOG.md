@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17
+
+- `bake-scene` recognises bevelled plate edges (`edgePreparations`) and groove welds (`weldType: "groove"`) but does not write them yet; a later version will. Each valid one is named in `unsupported` (`tekla-bevel-groove-not-written`), a bevel that cannot be made on its plate is named with the cause (`edge-preparation-not-possible`), and the plate and the rest of the scene are still baked. A malformed record is an error. No new capability is advertised.
+
 ## 0.1.16
 
 - Add `project-info-get`, `project-info-set`, `project-info-receipt`, and `project-info-cancel` for Tekla project properties, with guarded writes, model-scoped read-back receipts, and cancellation before writes start (aware#931).

@@ -57,3 +57,34 @@ relative `path` and status `written`, `converted` (with the unit conversion), or
 (with a reason). Address lines include their zero-based index in the path. Typed property rows
 also include set and property indexes when present. A failed value is omitted from the IFC.
 Check the writer's `ifc.write.project-info/1` capability when using an independently installed runtime.
+
+# Bevelled plate edges and groove welds
+
+The scene records, `edgePreparations` on a plate and `weldType: "groove"` on a weld, are described in
+`viewer-3d`'s `scene-schema.md`. A scene that uses neither gives the same IFC bytes as before.
+Check for `ifc.write.edge-preparation/1` and `ifc.write.groove-weld/1` before sending them: an older
+writer leaves the edge square without saying so.
+
+| Scene | IFC4 |
+|---|---|
+| plate with bevels | the same `IfcPlate`, with its extrusion and round holes |
+| each bevelled side | `IfcVoidingFeature` (`EDGE`) with a closed faceted tool, joined to the plate by `IfcRelVoidsElement`; its GlobalId comes from the preparation `id` and the side |
+| bevel values | `Pset_AWARE_EdgePreparation`: `preparationId`, `edge`, `side`, `form`, `depthMm`, `angleDeg`, `radiusMm`, `rootFaceMm` |
+| groove weld | `IfcFastener` (`WELD`) with an `Axis` line and a `Body` solid, joined to both parts by `IfcRelConnectsWithRealizingElements` |
+| arrow side / other side | `Type1`, `Surface1` / `Type2`, `Surface2` in `Pset_FastenerWeld`; the weld's local Z points out of the arrow side |
+| groove depth | `s` in `Pset_FastenerWeld`, only when every groove of the weld has the same depth |
+| every authored value | `Pset_AWARE_Weld`, with the weld's `id` as `weldId` (without `path`, `acrossDir`, `intoDir` and `intermittent`) |
+
+A bevel's or groove weld's `Name` contains its `id`. When that is over the 255 bytes of an `IfcLabel`
+the `id` is cut there and gets a code that keeps it distinct; the property set holds it in full, as
+`IfcText` when it is over 255 bytes itself.
+
+`Type1` and `Type2` hold the ISO 2553 name in words, such as `single-bevel butt weld`. `contour` is
+written in IFC's words: `flush` is `plane`, `convex` is `curved` and `concave` is `hollow`.
+
+Each preparation has one row in `emitted` with `parentId` and its `features` (`side`, `ifcGuid`,
+`relationshipGuid`). A bevel that cannot be made is in `unsupported` with code
+`edge-preparation-not-possible` and the cause, and its edge stays square in the file. A weld's row has
+`fit` (`checked`, `differs` or `not-checked`), and `notCarried` when the solid does not show a value.
+The reasons are in `warnings` with a `code`. A malformed record stops the export before a file is
+written.

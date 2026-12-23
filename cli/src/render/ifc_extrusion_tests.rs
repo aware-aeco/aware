@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use super::{BuildResult, ifc_write, s_lit, try_build_ifc, validate_scene};
 
 /// One parsed `#id=ENTITY(args);` line.
-struct Entity {
-    name: String,
-    args: Vec<String>,
+pub(super) struct Entity {
+    pub name: String,
+    pub args: Vec<String>,
 }
 
 /// Split a STEP argument list at its top-level commas (quotes and nested parentheses respected).
@@ -35,7 +35,7 @@ fn split_args(text: &str) -> Vec<String> {
     out
 }
 
-fn index(doc: &str) -> BTreeMap<i64, Entity> {
+pub(super) fn index(doc: &str) -> BTreeMap<i64, Entity> {
     doc.lines()
         .filter_map(|line| {
             let rest = line.strip_prefix('#')?;
@@ -53,13 +53,13 @@ fn index(doc: &str) -> BTreeMap<i64, Entity> {
         .collect()
 }
 
-fn reference(arg: &str) -> i64 {
+pub(super) fn reference(arg: &str) -> i64 {
     arg.trim_start_matches('#')
         .parse()
         .unwrap_or_else(|_| panic!("not a reference: {arg}"))
 }
 
-fn references(arg: &str) -> Vec<i64> {
+pub(super) fn references(arg: &str) -> Vec<i64> {
     let inner = arg
         .strip_prefix('(')
         .and_then(|a| a.strip_suffix(')'))
@@ -67,12 +67,12 @@ fn references(arg: &str) -> Vec<i64> {
     split_args(inner).iter().map(|a| reference(a)).collect()
 }
 
-fn numbers(arg: &str) -> Vec<f64> {
+pub(super) fn numbers(arg: &str) -> Vec<f64> {
     let inner = arg.trim_start_matches('(').trim_end_matches(')');
     inner.split(',').map(|n| n.parse().unwrap()).collect()
 }
 
-fn string(arg: &str) -> Option<String> {
+pub(super) fn string(arg: &str) -> Option<String> {
     (arg != "$").then(|| arg.trim_matches('\'').replace("''", "'"))
 }
 

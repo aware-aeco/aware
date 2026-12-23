@@ -14,6 +14,16 @@ cuts; and structural grids with axes and elevation levels. Every element,
 operation, reference, plate hole, bolt instance and hole effect needs a unique,
 stable ID. Explicit units other than `mm` are rejected before model mutation.
 
+Bevelled plate edges (`edgePreparations` on a plate) and groove welds
+(`weldType: "groove"`) are **not written yet**. A later version will write them.
+Until then each valid one is listed in `unsupported` under its own ID with code
+`tekla-bevel-groove-not-written`; a bevel's row also has `parentId`, its plate.
+The plate is placed with square edges, no other weld is placed instead, and the
+rest of the scene is baked. A bevel that cannot be made on its plate is listed
+with code `edge-preparation-not-possible` and the cause: it would use up an edge,
+break the outline, or reach a plate hole or bolt hole. A malformed bevel or
+groove weld is an error and stops the batch before anything is written.
+
 Tekla stores one shared rectangular envelope per native Grid, while the canonical
 scene may give each axis an independent `startMm` and `endMm`. The bridge inserts
 the tightest rectangle that contains every authored segment and both families'

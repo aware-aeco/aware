@@ -20,6 +20,7 @@
 
 use crate::error::AwareError;
 use crate::json::type_name as json_type;
+use crate::render::edge_prep;
 use crate::render::geom::{
     Vec2, Vec3, add3, cross3, distance3, dot3, length3, normalized3, point_in_polygon,
     point_segment_distance, polygon_edges, polygon_is_simple_nonzero, scale3,
@@ -35,6 +36,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+#[path = "ifc_edge_prep.rs"]
+mod edge_prep_ifc;
 #[path = "ifc_project_info.rs"]
 mod project_info;
 #[path = "ifc_property_sets.rs"]
@@ -1235,6 +1238,8 @@ struct BuildResult {
     /// Neutral, deterministic (scene-order) warnings for elements whose PRESENT `xsection` was
     /// rejected and fell back to a rectangle. Empty for generic/rect scenes.
     warnings: Vec<(String, String)>,
+    /// Finished warning rows about groove welds. Empty for a scene without one.
+    weld_warnings: Vec<Value>,
     emitted: Vec<Value>,
     failed: Vec<Value>,
     unsupported: Vec<Value>,
@@ -1244,6 +1249,12 @@ struct BuildResult {
 
 /// Build the full IFC4 SPF document from a scene object. Pure (no IO) so it is directly unit-testable.
 fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
+    let prepared = edge_prep::resolve(scene, false).map_err(|error| {
+        AwareError::Validation(format!(
+            "ifc write: `scene.{}` {}",
+            error.path, error.message
+        ))
+    })?;
     let meta = scene.get("meta").and_then(Value::as_object);
     let proj_name = meta
         .and_then(|m| m.get("name"))
@@ -1497,8 +1508,13 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
     // on the target. Opening solids use twice this span so oblique axes still
     // pass completely through the product.
     let mut product_half_span_by_id: BTreeMap<String, f64> = BTreeMap::new();
+    let mut weld_warnings: Vec<Value> = Vec::new();
+    let prepared_site = edge_prep_ifc::Site {
+        ctx,
+        building: bldg_place,
+    };
 
-    for el in elements {
+    for (element_index, el) in elements.iter().enumerate() {
         let elid = el
             .get("id")
             .and_then(Value::as_str)
@@ -1691,6 +1707,16 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                     row.insert("ifcGuid".into(), Value::String(gid.clone()));
                     emitted.push(Value::Object(row));
                 }
+            }
+            if let Some(body) = prepared.plate(element_index) {
+                edge_prep_ifc::emit_preparations(
+                    &mut spf,
+                    prepared_site,
+                    body,
+                    elem,
+                    &mut emitted,
+                    &mut unsupported,
+                );
             }
             continue;
         }
@@ -1964,7 +1990,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
     // Native-operation intent creates one selectable IFC product per bolt array. The authored
     // heads, shanks, washers, and nuts remain exact solids inside that shared product.
     if let Some(operations) = scene.get("operations").and_then(Value::as_array) {
-        for op in operations {
+        for (op_index, op) in operations.iter().enumerate() {
             let op_id = op.get("id").and_then(Value::as_str).unwrap_or("");
             let op_kind = op.get("kind").and_then(Value::as_str).unwrap_or("unknown");
 
@@ -2082,6 +2108,41 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                             Value::String(format!(
                                 "boolean-cut '{op_id}' could not resolve its target or tool geometry"
                             )),
+                        );
+                        failed.push(Value::Object(row));
+                    }
+                }
+                continue;
+            }
+
+            // A groove weld has solids and its own values, and no `sizeMm`, so it goes its own way before
+            // anything about a fillet is read.
+            if let Some(resolved) = prepared.weld(op_index) {
+                let part = |id: &str| product_by_id.get(id).copied();
+                let parts = part(&resolved.weld.main_id).zip(part(&resolved.weld.secondary_id));
+                match parts.filter(|(main, secondary)| main != secondary) {
+                    Some((main, secondary)) => {
+                        let fastener = edge_prep_ifc::emit_groove_weld(
+                            &mut spf,
+                            prepared_site,
+                            op,
+                            resolved,
+                            [main, secondary],
+                            &mut emitted,
+                        );
+                        elem_ids.push(fastener);
+                        product_by_id.insert(op_id.to_owned(), fastener);
+                        weld_warnings.extend(edge_prep_ifc::weld_warnings(resolved));
+                    }
+                    None => {
+                        let mut row = receipt_row(op_id, op_kind, "failed");
+                        row.insert(
+                            "code".into(),
+                            Value::String("weld-materialization-failed".into()),
+                        );
+                        row.insert(
+                            "message".into(),
+                            Value::String(format!("weld '{op_id}' has unresolved participants")),
                         );
                         failed.push(Value::Object(row));
                     }
@@ -2768,6 +2829,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         extrusions,
         profiles: profile_counts,
         warnings,
+        weld_warnings,
         emitted,
         failed,
         unsupported,
@@ -3322,6 +3384,12 @@ fn validate_scene(scene: &Value) -> Result<(), AwareError> {
                             }
                             circles.push((center, diameter));
                         }
+                    }
+                    // Only the ids here; `edge_prep::resolve` checks the rest of each record.
+                    let preparations = el.get("edgePreparations").and_then(Value::as_array);
+                    for (index, preparation) in preparations.into_iter().flatten().enumerate() {
+                        let preparation_path = format!("{path}.edgePreparations[{index}]");
+                        require_id(preparation, &preparation_path, &mut seen)?;
                     }
                 }
                 "extrusion" => {
@@ -3912,12 +3980,23 @@ fn validate_scene(scene: &Value) -> Result<(), AwareError> {
                         "ifc write: `{path}.path` must contain at least two Vec3 points"
                     )));
                 }
-                if op.get("weldType").and_then(Value::as_str) != Some("fillet") {
-                    return Err(AwareError::Validation(format!(
-                        "ifc write: `{path}.weldType` must be `fillet`"
-                    )));
+                match op.get("weldType").and_then(Value::as_str) {
+                    Some("fillet") => {
+                        if op.get("groove").is_some_and(|groove| !groove.is_null()) {
+                            return Err(AwareError::Validation(format!(
+                                "ifc write: `{path}.groove` is only for a groove weld"
+                            )));
+                        }
+                        require_positive(op, "sizeMm", &path)?;
+                    }
+                    // `edge_prep::resolve` checks the rest of a groove weld.
+                    Some("groove") => {}
+                    _ => {
+                        return Err(AwareError::Validation(format!(
+                            "ifc write: `{path}.weldType` must be `fillet` or `groove`"
+                        )));
+                    }
                 }
-                require_positive(op, "sizeMm", &path)?;
                 for field in ["around", "shop"] {
                     if !op.get(field).is_some_and(Value::is_boolean) {
                         return Err(AwareError::Validation(format!(
@@ -4174,6 +4253,7 @@ pub fn ifc_write(args: &Value, dry_run: bool) -> Result<Value, AwareError> {
                     m.insert("code".into(), Value::String("profile-fallback".into()));
                     Value::Object(m)
                 })
+                .chain(built.weld_warnings)
                 .collect(),
         ),
     );
@@ -4935,7 +5015,7 @@ mod tests {
         assert!(closed.buf.contains("IFCPOLYLINE((#1,#2,#1))"));
     }
 
-    fn connection_scene() -> Value {
+    pub(super) fn connection_scene() -> Value {
         json!({
             "meta": { "name": "Connection and grid", "units": "mm", "sourceId": "takeoff-1", "sceneHash": "sha256:test" },
             "elements": [
@@ -7888,3 +7968,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ifc_extrusion_tests.rs"]
 mod extrusion_tests;
+
+#[cfg(test)]
+#[path = "ifc_groove_tests.rs"]
+mod groove_tests;

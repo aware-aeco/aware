@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.9 — 2026-12-23
+
+- Draws bevelled plate edges and groove welds. A plate's `edgePreparations` give an edge a bevel or J on one or both faces, mitred with its neighbours, with the round holes kept. A bevel that would use up an edge or reach a hole is left out and named in `unsupported` (`edge-preparation-not-possible`), and the rest of the scene is still drawn. A `weldType:"groove"` weld (square, V, bevel, U or J on either side, or a groove with a fillet on the other side) is drawn as a solid from its own record. Its receipt row says whether it fits the bevels it names (`fit`: `checked`, `differs` or `not-checked`) and what is not shown (`notCarried`). `partial: true` leaves only an invalid edge preparation out (`invalid-edge-preparation`). `render` advertises `viewer-3d.edge-preparation/1` and `viewer-3d.groove-weld/1`. Fillet welds and plates without bevels are drawn as before.
+
 ## 0.2.8 — 2026-11-25
 
 - A selected clip box can be turned. Three quarter arcs at its centre turn it about Z (the scene's vertical), its Y and its own X — dragging one changes only that angle, it snaps to 5°, Shift turns freely, and Esc puts it back. The face handles keep resizing it along its own, turned sides, with the opposite face held still. The Clips panel shows X/Y/Z angle fields for one selected box (any number, shown between -180° and 180°; a non-number keeps the draft and says what to type) and **Reset rotation** while it is turned. Absent or zero rotation is exactly the square box drawn before. `getClips()` reports `rotationDeg` in the scene's own axes, and a turned box in a Z-up scene cuts exactly where the same box cuts the scene's geometry (measured against the viewer's Y/Z screen conversion). Same maths, look and copy as FloLess's clip box.

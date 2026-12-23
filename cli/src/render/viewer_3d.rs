@@ -27,6 +27,7 @@
 
 use crate::error::AwareError;
 use crate::json::type_name as json_type;
+use crate::render::edge_prep::Resolved;
 use crate::render::geom::{
     cross3, distance3, dot3, length3, normalized3, point_in_polygon, point_segment_distance,
     polygon_edges, polygon_is_simple_nonzero,
@@ -37,6 +38,8 @@ use crate::render::scene_roll::{member_roll, scene_up};
 use crate::render::section_outline::{declared_envelope, parse_outline};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+mod edge_prep_view;
 
 /// The renderer shell. `__SCENE_JSON__` is replaced with the serialized scene. Every `{`/`}`
 /// here is literal (we substitute with `str::replace`, not `format!`). Proven against the
@@ -1127,7 +1130,16 @@ const _YA=new THREE.Vector3(0,1,0);
 function cylinderBetween(a,b,r,mat,segments){ const d=b.clone().sub(a), len=d.length();
   const mesh=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,segments||32,1,false),mat);
   mesh.position.copy(a).add(b).multiplyScalar(0.5); mesh.quaternion.setFromUnitVectors(_YA,d.normalize()); return mesh; }
-function plateMesh(e,up,mat){ const outline=e.outline, shape=new THREE.Shape();
+// A body that arrives as finished triangles (a bevelled plate, a groove weld), in millimetres along
+// `axes` from `origin`. The axes keep the z-up reflection, so they are the mesh's matrix (see
+// `extrusionMesh`); each triangle keeps its own flat normal, so a bevel meets the plate in a sharp line.
+function triangleMesh(m,axes,origin,up,mat){ const pos=[]; for(const i of m.indices)pos.push(m.positions[3*i],m.positions[3*i+1],m.positions[3*i+2]);
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.computeVertexNormals();
+  const mesh=new THREE.Mesh(g,mat), [U,V,N]=axes.map(a=>conv(a,up).normalize()); mesh.matrixAutoUpdate=false;
+  mesh.matrix.makeBasis(U,V,N).setPosition(conv(origin,up)); mesh.matrix.decompose(mesh.position,mesh.quaternion,mesh.scale);
+  mesh.updateMatrixWorld(true); return mesh; }
+function plateMesh(e,up,mat){ if(e._edgePrepMesh){ const f=e.frame; return triangleMesh(e._edgePrepMesh,[f.uDir,f.vDir,f.normal],f.origin,up,mat); }
+  const outline=e.outline, shape=new THREE.Shape();
   outline.forEach((p,i)=>i?shape.lineTo(p[0],p[1]):shape.moveTo(p[0],p[1])); shape.closePath();
   for(const h of (e.holes||[])){ const c=h.center||h.uv, path=new THREE.Path(); path.absarc(c[0],c[1],h.diameterMm/2,0,Math.PI*2,false); shape.holes.push(path); }
   const g=new THREE.ExtrudeGeometry(shape,{depth:e.thicknessMm,bevelEnabled:false,curveSegments:48}); g.translate(0,0,-e.thicknessMm/2);
@@ -1230,7 +1242,8 @@ function expandSceneBounds(box,S,up){ const add=P=>{if(vec3(P))box.expandByPoint
     const seg=referenceSystemSegments(R);
     for(const a of seg.axes){ box.expandByPoint(a.a); box.expandByPoint(a.b); }
     for(const l of seg.levels) for(const s of l.segments){ box.expandByPoint(s[0]); box.expandByPoint(s[1]); } }
-  for(const op of (S.operations||[])){ if(op&&op.kind==='weld'&&Array.isArray(op.path))for(const p of op.path)add(p); }
+  for(const op of (S.operations||[])){ if(op&&op.kind==='weld'&&Array.isArray(op.path))for(const p of op.path)add(p);
+    const W=op&&op._weldMesh; if(W)for(let i=0;i+2<W.positions.length;i+=3)add([0,1,2].map(k=>W.origin[k]+W.positions[i+k])); }
 }
 // Grid geometry comes from referenceSystemSegments — already in WORLD space, never conv()'d.
 // Each level is ONE switchable layer (a THREE.Group of its lines and labels), listed in `gridLevels`
@@ -1250,12 +1263,16 @@ function addReferenceSystems(S){ gridLines=[]; gridLevels=[]; for(const R of (S.
   }
 } }
 const gridLevelsShown=()=>new Set(gridLevels.filter(L=>L.group.visible).map(L=>L.id));
+// A groove weld is drawn as its solid in the weld line's colour; without one it is a line like any other weld.
+function weldObject(op,points,up){ const solid=op._weldMesh, look={color:0xf59e0b,transparent:true,opacity:0.95};
+  if(solid)return triangleMesh(solid,[[1,0,0],[0,1,0],[0,0,1]],solid.origin,up,new THREE.MeshStandardMaterial({...look,metalness:0.3,roughness:0.6}));
+  const geometry=new THREE.BufferGeometry().setFromPoints(points);
+  const material=new THREE.LineBasicMaterial(look);
+  const weld=new THREE.Line(geometry,material); return weld; }
 function addOperations(S,up){ for(const op of (S.operations||[])){ if(!op||op.kind!=='weld'||!Array.isArray(op.path))continue;
   const points=op.path.map(p=>conv(p,up)); if(points.length<2)continue;
-  const geometry=new THREE.BufferGeometry().setFromPoints(points);
-  const material=new THREE.LineBasicMaterial({color:0xf59e0b,transparent:true,opacity:0.95});
-  material.userData.baseOpacity=0.95;   // what applyDisplayMode restores after a Ghost fade
-  const weld=new THREE.Line(geometry,material); weld.userData=op; content.add(weld);
+  const weld=weldObject(op,points,up); weld.userData=op; content.add(weld);
+  weld.material.userData.baseOpacity=0.95;   // what applyDisplayMode restores after a Ghost fade
   // Legend-operable, but deliberately NOT added to `pickable`. Canvas picking would break on it:
   // box-select projects an object's ORIGIN and a weld line's geometry holds world points while the
   // object sits at the origin; clip placement aborts on a hit with no face; and highlighting
@@ -2893,6 +2910,8 @@ struct SceneReceipt {
     emitted: Vec<Value>,
     unsupported: Vec<Value>,
     warnings: Vec<Value>,
+    /// The bevels and groove welds the rows above report, for the page to draw.
+    prepared: Resolved,
 }
 
 /// One warning per drawn extrusion item that is thinner than float32 can hold at its offset from the
@@ -3417,6 +3436,17 @@ fn validate_plate(
             "renderedKind": "plate-hole"
         }));
     }
+    // Only the ids here, so a later record cannot reuse one. The records are read, and reported,
+    // once the bolt holes are known too (`edge_prep_view::classify`).
+    let preparations = object.get("edgePreparations").and_then(Value::as_array);
+    for (index, preparation) in preparations.into_iter().flatten().enumerate() {
+        let preparation_path = format!("{path}.edgePreparations[{index}]");
+        record_id(
+            object_at(preparation, &preparation_path)?,
+            &preparation_path,
+            ids,
+        )?;
+    }
     Ok(rows)
 }
 
@@ -3564,7 +3594,9 @@ fn check_scene_level(scene: &Value) -> Result<(), AwareError> {
     Ok(())
 }
 
-fn classify_scene(scene: &Value) -> Result<SceneReceipt, AwareError> {
+/// `partial` is true for a scene some records were already taken out of, where a groove weld may name
+/// an edge preparation that is gone.
+fn classify_scene(scene: &Value, partial: bool) -> Result<SceneReceipt, AwareError> {
     check_scene_level(scene)?;
     let mut ids = HashSet::new();
     let mut physical = HashMap::new();
@@ -3592,6 +3624,7 @@ fn classify_scene(scene: &Value) -> Result<SceneReceipt, AwareError> {
     }
     classify_operations(scene, &physical, &mut ids, &mut receipt)?;
     classify_reference_systems(scene, &mut ids, &mut receipt)?;
+    receipt.prepared = edge_prep_view::classify(scene, partial, &mut receipt)?;
     Ok(receipt)
 }
 
@@ -3795,10 +3828,25 @@ fn classify_operations(
                 let weld_kinds = ["member", "line", "box", "plate", "rod"];
                 relation_target(object, &path, "mainId", physical, &weld_kinds)?;
                 relation_target(object, &path, "secondaryId", physical, &weld_kinds)?;
-                if object.get("weldType").and_then(Value::as_str) != Some("fillet") {
-                    return Err(scene_error(&format!("{path}.weldType"), "must be `fillet`"));
+                match object.get("weldType").and_then(Value::as_str) {
+                    Some("fillet") => {
+                        positive_number(object.get("sizeMm"), &format!("{path}.sizeMm"))?;
+                        if object.get("groove").is_some_and(|groove| !groove.is_null()) {
+                            return Err(scene_error(
+                                &format!("{path}.groove"),
+                                "is only for a groove weld",
+                            ));
+                        }
+                    }
+                    // Its own fields are read once every plate is known; see `edge_prep_view`.
+                    Some("groove") => {}
+                    _ => {
+                        return Err(scene_error(
+                            &format!("{path}.weldType"),
+                            "must be `fillet` or `groove`",
+                        ));
+                    }
                 }
-                positive_number(object.get("sizeMm"), &format!("{path}.sizeMm"))?;
                 for field in ["around", "shop"] {
                     if !object.get(field).is_some_and(Value::is_boolean) {
                         return Err(scene_error(&format!("{path}.{field}"), "must be a boolean"));
@@ -4841,15 +4889,19 @@ fn filter_elements(
             continue;
         };
         let kind = element_kind(object);
-        // A plate is judged without its holes; each hole is judged below against the plate.
-        let holes_stripped;
-        let target = if kind == "plate" && object.contains_key("holes") {
-            holes_stripped = {
+        // A plate is judged without its holes and edge preparations; each of those is judged below
+        // against the plate.
+        let body_only;
+        let target = if kind == "plate"
+            && (object.contains_key("holes") || object.contains_key("edgePreparations"))
+        {
+            body_only = {
                 let mut copy = object.clone();
                 copy.remove("holes");
+                copy.remove("edgePreparations");
                 copy
             };
-            &holes_stripped
+            &body_only
         } else {
             object
         };
@@ -4944,6 +4996,7 @@ fn filter_elements(
             if dropped_any && let Some(object) = record.as_object_mut() {
                 object.insert("holes".into(), Value::Array(kept_holes));
             }
+            edge_prep_view::filter_preparations(&mut record, &path, &mut owned, failed);
         }
         kept.push(record);
         origin.push(index);
@@ -5012,7 +5065,7 @@ fn classify_partial(
 ) -> Result<(Value, SceneReceipt), AwareError> {
     let mut removals = 0;
     loop {
-        let error = match classify_scene(&scene) {
+        let error = match classify_scene(&scene, true) {
             Ok(receipt) => return Ok((scene, receipt)),
             Err(error) => error,
         };
@@ -5246,6 +5299,7 @@ fn plain_reason(row: &Value) -> &'static str {
         "invalid-hole" if says("wholly inside") => "it runs over the edge of the plate",
         "invalid-hole" if says("overlap or touch") => "it overlaps or touches another hole",
         "invalid-hole" => "its position or size could not be read",
+        "invalid-edge-preparation" => "it could not be read, so the edge is drawn square",
         "invalid-record" if says("innerDiameterMm must be smaller than outerDiameterMm") => {
             "its hole is as large as the washer"
         }
@@ -5368,7 +5422,10 @@ pub fn viewer_3d_render(args: &Value, dry_run: bool) -> Result<Value, AwareError
         authored_legend_problem = drawn.legend_problem;
         (std::borrow::Cow::Owned(drawn.scene), drawn.receipt)
     } else {
-        (std::borrow::Cow::Borrowed(scene), classify_scene(scene)?)
+        (
+            std::borrow::Cow::Borrowed(scene),
+            classify_scene(scene, false)?,
+        )
     };
     let scene: &Value = &scene;
 
@@ -5415,6 +5472,8 @@ pub fn viewer_3d_render(args: &Value, dry_run: bool) -> Result<Value, AwareError
             &repaired
         }
     };
+    let with_triangles = edge_prep_view::page_scene(scene, &receipt.prepared);
+    let scene = with_triangles.as_ref().unwrap_or(scene);
     let scene_json = serde_json::to_string(scene)
         .map_err(|e| AwareError::Internal(format!("viewer-3d: serialize scene: {e}")))?
         .replace('<', "\\u003C")
@@ -9613,3 +9672,7 @@ mod partial_tests {
 #[cfg(test)]
 #[path = "viewer_extrusion_tests.rs"]
 mod extrusion_tests;
+
+#[cfg(test)]
+#[path = "viewer_groove_tests.rs"]
+mod groove_tests;

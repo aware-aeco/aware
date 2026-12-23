@@ -155,7 +155,10 @@ internal static class BakeSceneRules
                 }
 
                 if (kind == "plate")
+                {
                     AddChildren(element, "holes", "opening", "plate hole", pf, seen);
+                    AddChildren(element, "edgePreparations", "edge-preparation", "plate edge preparation", pf, seen);
+                }
             }
         }
 

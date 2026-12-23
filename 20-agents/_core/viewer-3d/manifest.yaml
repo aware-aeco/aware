@@ -1,5 +1,5 @@
 agent:        viewer-3d
-version:      0.2.8
+version:      0.2.9
 display-name: 3D Viewer
 description: |
   Utility agent that renders a generic 3D scene into a single-file interactive HTML
@@ -44,8 +44,11 @@ commands:
       domain-agnostic: `elements` include rolled exact-profile members/meshes plus exact framed plates,
       round rods and bolt shanks, annular washers, and hexagonal nuts/bolt heads, and kind:"extrusion"
       walls, slabs, footings and generic extruded shapes (framed ring sets with openings, 1..8 items,
-      validated by the same parser as `ifc.write`). Plate holes and extrusion openings are rendered as real voids. `referenceSystems` render structural grid axes and elevation
-      datums; legacy `grids` labels remain supported. Operations are classified without
+      validated by the same parser as `ifc.write`). Plate holes and extrusion openings are rendered as real voids.
+      Bevelled plate edges (`edgePreparations`) and groove welds (`weldType: "groove"`) are drawn as
+      solids; check for `viewer-3d.edge-preparation/1` and `viewer-3d.groove-weld/1` in the `render`
+      command's capabilities in `aware agent describe viewer-3d --json`.
+      `referenceSystems` render structural grid axes and elevation datums; legacy `grids` labels remain supported. Operations are classified without
       duplicating their physical child geometry. The camera auto-fits the scene. No template
       needed.
     inputs:
@@ -69,8 +72,8 @@ commands:
           `elements`, `operations`, `referenceSystems`, `groups`, `grids`, `panels` arrays when
           present; each panel's `columns`/`rows` arrays; valid `meta.up` and `meta.units`).
           An invalid element is left out whole; an invalid plate hole is left off its plate (the
-          plate is kept); the first authored record owns a duplicated id; an operation or reference
-          system the strict validator refuses is left out whole (a bolt array whose washer was left
+          plate is kept), and an invalid edge preparation leaves that edge square; the
+          first authored record owns a duplicated id; an operation or reference system the strict validator refuses is left out whole (a bolt array whose washer was left
           out goes with it, never half-drawn). At most 64 whole records are removed in that second
           step, then the render fails atomically as before. The legend drops rows that named
           something left out, silently. The page shows a small "Not shown" note built from
@@ -90,7 +93,7 @@ commands:
         emitted:     array     # one identity row for every rendered/acknowledged supported id
         failed:      array     # empty unless `partial: true`; rows {id|null, status:"failed", kind, code, message, path, parentId?} for each record left out. Without `partial`, invalid supported input fails the command atomically
         unsupported: array     # explicit rows for every intentionally unsupported input id
-        warnings:    array     # geometry-preserving qualifications (empty for exact viewer geometry)
+        warnings:    array     # geometry-preserving qualifications (empty for exact viewer geometry), including a groove weld that does not fit its bevels
         output-path: string    # present only when an output-path was given (file written)
         path:        string    # alias of `output-path` (the written artifact location)
 
