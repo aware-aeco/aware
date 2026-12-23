@@ -32,7 +32,8 @@ Resistance per unit length: **Fw,Rd = fvw,d · a**, where
 | S275 | 430 N/mm² | **0.85** |
 | S355 | 490 N/mm² | **0.90** |
 | S420 (N/NL/M/ML) | 520 N/mm² | **1.00** |
-| S460 (N/NL/M/ML/Q/QL/QL1) | ~540–550 N/mm² | **1.00** |
+| S460 (N/NL/M/ML) | 540 N/mm² | **1.00** |
+| S460 (Q/QL/QL1) | ~540–550 N/mm² | **1.00** |
 
 **Note — UK/P358 difference:** SCI P358 (UK) uses fu = 410 (S275) / 470 (S355) from
 EN 10025-2 minimum, giving lower (more conservative) design strengths. The fu
