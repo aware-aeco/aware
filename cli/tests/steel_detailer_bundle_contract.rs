@@ -1,8 +1,6 @@
 //! The first-party `aware-aeco` bundle installs the current steel-detailer
 //! releases: the ones carrying the #796 limit rows (published by #825).
-//!
-//! `steel-detailer-eu` 0.4.1 (#951) corrects the S355 fu. Its registry follow-up
-//! publishes it and moves the bundle; until then the bundle installs 0.4.0.
+//! `steel-detailer-eu` 0.4.1 (#951) also corrects the S355 fu.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +22,7 @@ const DETAILERS: [(&str, &str, &str, &str); 3] = [
     ),
     (
         "steel-detailer-eu",
-        "0.4.0",
+        "0.4.1",
         "0.4.1",
         "20-agents/aeco/engineering/steel-detailer-eu",
     ),
