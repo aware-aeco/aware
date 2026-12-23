@@ -74,7 +74,8 @@ not interpolate.
 - `welds` — throat–leg (a = 0.7s), directional-method formula, βw factors (all grades),
   fu values (EN 1993-1-1 Table 3.1), minimum effective length
 - `partial-factors` — EN recommended γM0, γM1, γM2, γM3, γM3,ser (all NDP-flagged)
-- `materials` — S235/S275/S355/S420/S460 fy by thickness and fu (EN 1993-1-1 Table 3.1)
+- `materials` — S235/S275/S355/S420/S460 fy by thickness and fu (EN 1993-1-1 Table 3.1;
+  the fy rows for 16–40 mm give the lower EN 10025 product-standard value and say so)
 
 Run `aware-steel-detailer-eu lookup --list` for all rule IDs.
 

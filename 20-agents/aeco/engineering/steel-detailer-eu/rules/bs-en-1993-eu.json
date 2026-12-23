@@ -1,7 +1,7 @@
 {
   "agent": "steel-detailer-eu",
   "standard": "eurocode-3-1-8-recommended",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "last_verified": "2026-11-12",
   "sources": [
     "JRC EUR 27346 'Design of Joints' worked examples (free, DOI 10.2788/605700)",
@@ -11,6 +11,8 @@
     "BCSA Model Specification for the Purchase of Structural Bolting Assemblies (free — steelconstruction.info)",
     "Steel Buildings in Europe, Multi-Storey Part 7: Model Construction Specification (free — steelconstruction.info)",
     "EN 14399-3:2015 / EN 14399-6:2015 / ISO 4032:2012 dimension tables (free official iTeh previews — standards.iteh.ai)",
+    "ČSN EN 1993-1-1 Oprava 1 (free — technickenormy.cz/publicdoc/85905.pdf; Czech edition of EN 1993-1-1:2005/AC:2009, S355 fu 510 → 490)",
+    "ArcelorMittal catalogues A30 and H40 (free — industry.arcelormittal.com; EN 10025-2 and EN 10025-4 minimum yield strength by thickness)",
     "bauforumstahl Arbeitshilfe 5.2 'Geschraubte Verbindungen – Allgemeines' (free — reproduces EN 1090-2 Table 11)"
   ],
   "paywalled_cited_only": [
@@ -786,9 +788,9 @@
       "category": "welds",
       "rule": "Weld correlation factor βw for steel grade S355",
       "value": "0.90",
-      "units": "dimensionless (with fu = 510 N/mm²)",
-      "citation": "EN 1993-1-8:2005 Table 4.1 (JRC EUR 27346; eurocodeapplied.com)",
-      "source_quote": "EN Table 4.1: S355 → βw = 0.90, fu = 510 N/mm² (EN 1993-1-1 Table 3.1, t≤40mm); NOTE: UK P358 uses 470 N/mm²",
+      "units": "dimensionless (with fu = 490 N/mm²)",
+      "citation": "EN 1993-1-8:2005 Table 4.1 (JRC EUR 27346; eurocodeapplied.com); fu from EN 1993-1-1:2005 Table 3.1 as corrected by EN 1993-1-1:2005/AC:2009",
+      "source_quote": "EN Table 4.1: S355 → βw = 0.90, fu = 490 N/mm² (EN 1993-1-1 Table 3.1 as corrected by AC:2009, EN 10025-2, t≤40mm; 510 before the correction); NOTE: UK P358 uses 470 N/mm²",
       "ndp": false,
       "found": true
     },
@@ -839,11 +841,11 @@
     {
       "id": "weld.fillet.fu.s355",
       "category": "welds",
-      "rule": "Design fu for S355 used in weld design (EN 1993-1-1 Table 3.1, t ≤ 40 mm)",
-      "value": "510",
+      "rule": "Design fu for S355 used in weld design (EN 1993-1-1 Table 3.1, EN 10025-2 steel, t ≤ 40 mm)",
+      "value": "490",
       "units": "N/mm²",
-      "citation": "EN 1993-1-1:2005 Table 3.1 as used in EN 1993-1-8 Table 4.1 (JRC EUR 27346 Table 0.1)",
-      "source_quote": "JRC EUR 27346 Table 0.1: S355 fu = 510 N/mm² (t ≤ 40 mm) — UK P358 uses 470 from EN 10025-2 minimum",
+      "citation": "EN 1993-1-1:2005 Table 3.1 as corrected by EN 1993-1-1:2005/AC:2009 (ČSN EN 1993-1-1 Oprava 1, the Czech edition of AC:2009; eurocodeapplied.com)",
+      "source_quote": "EN 1993-1-1:2005/AC:2009, Table 3.1, EN 10025-2, S 355, fu: \"510\" is replaced by \"490\" (t ≤ 40 mm) — UK P358 uses 470 from EN 10025-2 minimum",
       "ndp": false,
       "found": true
     },
@@ -938,11 +940,11 @@
     {
       "id": "material.s235.fy.40",
       "category": "materials",
-      "rule": "S235 nominal yield strength fy for 16 mm < t ≤ 40 mm",
+      "rule": "S235 minimum yield strength fy for 16 mm < t ≤ 40 mm — EN 10025-2 product-standard value; EN 1993-1-1 Table 3.1 gives 235 up to 40 mm",
       "value": "225",
       "units": "N/mm²",
-      "citation": "EN 1993-1-1:2005 Table 3.1 (JRC EUR 27346 Table 0.1)",
-      "source_quote": "JRC EUR 27346 Table 0.1: S235 fy = 225 N/mm² for 16 < t ≤ 40 mm",
+      "citation": "EN 10025-2 (ArcelorMittal catalogue A30, read for 16–20 mm); compare EN 1993-1-1:2005 Table 3.1 (eurocodeapplied.com)",
+      "source_quote": "EN 10025-2: S235 minimum yield strength = 225 N/mm² for 16 < t ≤ 40 mm. EN 1993-1-1 Table 3.1: S235 fy = 235 N/mm² for t ≤ 40 mm. The National Annex may say which to use",
       "ndp": false,
       "found": true
     },
@@ -971,11 +973,11 @@
     {
       "id": "material.s275.fy.40",
       "category": "materials",
-      "rule": "S275 nominal yield strength fy for 16 mm < t ≤ 40 mm",
+      "rule": "S275 minimum yield strength fy for 16 mm < t ≤ 40 mm — EN 10025-2 product-standard value; EN 1993-1-1 Table 3.1 gives 275 up to 40 mm",
       "value": "265",
       "units": "N/mm²",
-      "citation": "EN 1993-1-1:2005 Table 3.1 (JRC EUR 27346 Table 0.1)",
-      "source_quote": "JRC EUR 27346 Table 0.1: S275 fy = 265 N/mm² for 16 < t ≤ 40 mm",
+      "citation": "EN 10025-2 (steelconstruction.info \"Steel material properties\"); compare EN 1993-1-1:2005 Table 3.1 (eurocodeapplied.com)",
+      "source_quote": "EN 10025-2: S275 minimum yield strength = 265 N/mm² for 16 < t ≤ 40 mm. EN 1993-1-1 Table 3.1: S275 fy = 275 N/mm² for t ≤ 40 mm. The National Annex may say which to use",
       "ndp": false,
       "found": true
     },
@@ -1004,22 +1006,22 @@
     {
       "id": "material.s355.fy.40",
       "category": "materials",
-      "rule": "S355 nominal yield strength fy for 16 mm < t ≤ 40 mm",
+      "rule": "S355 minimum yield strength fy for 16 mm < t ≤ 40 mm — EN 10025-2 product-standard value; EN 1993-1-1 Table 3.1 gives 355 up to 40 mm",
       "value": "345",
       "units": "N/mm²",
-      "citation": "EN 1993-1-1:2005 Table 3.1 (JRC EUR 27346 Table 0.1)",
-      "source_quote": "JRC EUR 27346 Table 0.1: S355 fy = 345 N/mm² for 16 < t ≤ 40 mm",
+      "citation": "EN 10025-2 (steelconstruction.info \"Steel material properties\"); compare EN 1993-1-1:2005 Table 3.1 (eurocodeapplied.com)",
+      "source_quote": "EN 10025-2: S355 minimum yield strength = 345 N/mm² for 16 < t ≤ 40 mm. EN 1993-1-1 Table 3.1: S355 fy = 355 N/mm² for t ≤ 40 mm. The National Annex may say which to use",
       "ndp": false,
       "found": true
     },
     {
       "id": "material.s355.fu.40",
       "category": "materials",
-      "rule": "S355 nominal tensile strength fu for t ≤ 40 mm (EN 1993-1-1 Table 3.1 design value)",
-      "value": "510",
+      "rule": "S355 nominal tensile strength fu for t ≤ 40 mm (EN 1993-1-1 Table 3.1 design value, EN 10025-2 steel)",
+      "value": "490",
       "units": "N/mm²",
-      "citation": "EN 1993-1-1:2005 Table 3.1 (JRC EUR 27346 Table 0.1; EN 1993-1-8 Table 4.1 βw corr.)",
-      "source_quote": "JRC EUR 27346 Table 0.1: S355 fu = 510 N/mm² (t ≤ 40 mm) — EN 10025-2 minimum is 470 N/mm²",
+      "citation": "EN 1993-1-1:2005 Table 3.1 as corrected by EN 1993-1-1:2005/AC:2009 (ČSN EN 1993-1-1 Oprava 1, the Czech edition of AC:2009; eurocodeapplied.com)",
+      "source_quote": "EN 1993-1-1:2005/AC:2009, Table 3.1, EN 10025-2, S 355, fu: \"510\" is replaced by \"490\" (t ≤ 40 mm; 470 for 40 < t ≤ 80 mm) — EN 10025-2 minimum is 470 N/mm²",
       "ndp": false,
       "found": true
     },
@@ -1037,11 +1039,11 @@
     {
       "id": "material.s420.fy.40",
       "category": "materials",
-      "rule": "S420 nominal yield strength fy for 16 mm < t ≤ 40 mm",
+      "rule": "S420 minimum yield strength fy for 16 mm < t ≤ 40 mm — EN 10025-4 product-standard value; EN 1993-1-1 Table 3.1 gives 420 up to 40 mm",
       "value": "400",
       "units": "N/mm²",
-      "citation": "EN 1993-1-1:2005 Table 3.1 (JRC EUR 27346 Table 0.1)",
-      "source_quote": "JRC EUR 27346 Table 0.1: S420 fy = 400 N/mm² for 16 < t ≤ 40 mm",
+      "citation": "EN 10025-4 (ArcelorMittal catalogue H40, S420M/ML); compare EN 1993-1-1:2005 Table 3.1 (eurocodeapplied.com)",
+      "source_quote": "EN 10025-4: S420M/ML minimum yield strength = 400 N/mm² for 16 < t ≤ 40 mm. EN 1993-1-1 Table 3.1: S420M/ML fy = 420 N/mm² for t ≤ 40 mm. The National Annex may say which to use",
       "ndp": false,
       "found": true
     },
@@ -1070,11 +1072,11 @@
     {
       "id": "material.s460.fy.40",
       "category": "materials",
-      "rule": "S460 nominal yield strength fy for 16 mm < t ≤ 40 mm",
+      "rule": "S460 minimum yield strength fy for 16 mm < t ≤ 40 mm — EN 10025-4 product-standard value; EN 1993-1-1 Table 3.1 gives 460 up to 40 mm",
       "value": "440",
       "units": "N/mm²",
-      "citation": "EN 1993-1-1:2005 Table 3.1 (JRC EUR 27346 Table 0.1)",
-      "source_quote": "JRC EUR 27346 Table 0.1: S460 fy = 440 N/mm² for 16 < t ≤ 40 mm",
+      "citation": "EN 10025-4 (ArcelorMittal catalogue H40, S460M/ML); compare EN 1993-1-1:2005 Table 3.1 (eurocodeapplied.com)",
+      "source_quote": "EN 10025-4: S460M/ML minimum yield strength = 440 N/mm² for 16 < t ≤ 40 mm. EN 1993-1-1 Table 3.1: S460M/ML fy = 460 N/mm² for t ≤ 40 mm. The National Annex may say which to use",
       "ndp": false,
       "found": true
     },

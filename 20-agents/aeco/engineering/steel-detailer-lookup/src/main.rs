@@ -408,4 +408,92 @@ mod tests {
         );
         assert!(rules_in_category(&rules, "nonexistent").is_empty());
     }
+
+    /// The rule file and skills that ship with the EU agent, not a fixture.
+    const EU_RULES: &str = include_str!("../../steel-detailer-eu/rules/bs-en-1993-eu.json");
+    const EU_GRADES: &str = include_str!("../../steel-detailer-eu/skills/steel-grades.md");
+    const EU_WELDS: &str = include_str!("../../steel-detailer-eu/skills/weld-fillet.md");
+
+    /// EN 10025-2 rows of EN 1993-1-1:2005 Table 3.1 for t ≤ 40 mm, as corrected
+    /// by EN 1993-1-1:2005/AC:2009 (S355 fu 510 → 490): grade, fy, fu.
+    const TABLE_3_1: [(&str, &str, &str); 3] = [
+        ("s235", "235", "360"),
+        ("s275", "275", "430"),
+        ("s355", "355", "490"),
+    ];
+
+    fn eu_rule(id: &str) -> serde_json::Value {
+        let db: serde_json::Value = serde_json::from_str(EU_RULES).unwrap();
+        find_rule(db["rules"].as_array().unwrap(), id)
+            .unwrap_or_else(|| panic!("no EU rule {id}"))
+            .clone()
+    }
+
+    #[test]
+    fn eu_fy_and_fu_match_the_corrected_table_3_1() {
+        for (grade, fy, fu) in TABLE_3_1 {
+            for (id, want) in [
+                (format!("material.{grade}.fy.16"), fy),
+                (format!("material.{grade}.fu.40"), fu),
+                (format!("weld.fillet.fu.{grade}"), fu),
+            ] {
+                assert_eq!(eu_rule(&id)["value"], json!(want), "{id}");
+            }
+
+            // The βw row states the fu it goes with, so it must state the same one.
+            let id = format!("weld.fillet.bw.{grade}");
+            let bw = eu_rule(&id);
+            let fu_text = format!("fu = {fu} N/mm²");
+            for field in ["units", "source_quote"] {
+                let text = bw[field].as_str().unwrap();
+                assert!(text.contains(&fu_text), "{id} {field}: {text}");
+            }
+        }
+    }
+
+    /// For 16 < t ≤ 40 mm the product standard steps fy down and Table 3.1 does
+    /// not. The agent serves the lower value, so the row has to say which it is.
+    #[test]
+    fn eu_fy_16_to_40_rows_name_the_product_standard_and_the_table_3_1_value() {
+        for (grade, value, table_fy, standard) in [
+            ("s235", "225", "235", "EN 10025-2"),
+            ("s275", "265", "275", "EN 10025-2"),
+            ("s355", "345", "355", "EN 10025-2"),
+            ("s420", "400", "420", "EN 10025-4"),
+            ("s460", "440", "460", "EN 10025-4"),
+        ] {
+            let id = format!("material.{grade}.fy.40");
+            let row = eu_rule(&id);
+            assert_eq!(row["value"], json!(value), "{id}");
+            assert!(
+                row["citation"].as_str().unwrap().starts_with(standard),
+                "{id}"
+            );
+            let rule = row["rule"].as_str().unwrap();
+            assert!(
+                rule.contains(&format!("Table 3.1 gives {table_fy}")),
+                "{id}: {rule}"
+            );
+        }
+    }
+
+    /// The skills repeat these numbers in prose, which is what the AI reads.
+    #[test]
+    fn eu_skills_state_the_corrected_fu() {
+        for row in [
+            "| **S235** | 360 | 360 |",
+            "| **S275** | 430 | 410 |",
+            "| **S355** | 490 | 470 |",
+        ] {
+            assert!(EU_GRADES.contains(row), "steel-grades.md lacks {row}");
+        }
+        for (grade, _, fu) in TABLE_3_1 {
+            let row = format!("| {} | {fu} N/mm² |", grade.to_uppercase());
+            assert!(EU_WELDS.contains(&row), "weld-fillet.md lacks {row}");
+        }
+        // (490/√3) / (0.90 × 1.25)
+        let fvwd = (490.0 / 3f64.sqrt() / (0.90 * 1.25)).round();
+        let row = format!("| S355 | (490/√3) / (0.90 × 1.25) = **{fvwd} N/mm²** |");
+        assert!(EU_WELDS.contains(&row), "weld-fillet.md lacks {row}");
+    }
 }
