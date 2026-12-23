@@ -7,7 +7,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Agent id, version the bundle pins, version the manifest declares, folder.
+/// Agent id, last published version, version the manifest declares, folder.
+/// Once the index serves the manifest version, the bundle must pin that one.
 const DETAILERS: [(&str, &str, &str, &str); 3] = [
     (
         "steel-detailer-us",
@@ -52,7 +53,12 @@ fn first_party_bundle_installs_the_current_steel_detailer_releases() {
         .as_array()
         .expect("aware-aeco bundle must list agents");
 
-    for (id, version, manifest_version, relative) in DETAILERS {
+    for (id, published, manifest_version, relative) in DETAILERS {
+        let version = if index["agents"][id]["versions"][manifest_version].is_object() {
+            manifest_version
+        } else {
+            published
+        };
         let pinned: Vec<&str> = agents
             .iter()
             .filter_map(|entry| entry.as_str())

@@ -20,7 +20,7 @@ Resistance per unit length: **Fw,Rd = fvw,d · a**, where
   - S235: **fu = 360 N/mm²**; S275: **fu = 430 N/mm²**; S355: **fu = 490 N/mm²**
     (470 for 40 < t ≤ 80 mm; older tables print 510, which AC:2009 replaced;
     Table 3.1 still gives 510 for S355H hollow sections)
-  - S420: **fu = 520 N/mm²**; S460: **fu ≈ 540–550 N/mm²** (EN 10025-3/4 grade dependent)
+  - S420: **fu = 520 N/mm²**; S460: **fu = 540 N/mm²** (N/NL and M/ML, EN 10025-3/4)
 - **βw** = correlation factor from EN 1993-1-8:2005 Table 4.1 (see below)
 - **γM2 = 1.25** (EN recommended; ⚠ NDP — fvw,d changes if country NA adopts a different γM2)
 
@@ -35,8 +35,8 @@ Resistance per unit length: **Fw,Rd = fvw,d · a**, where
 | S460 (N/NL/M/ML/Q/QL/QL1) | ~540–550 N/mm² | **1.00** |
 
 **Note — UK/P358 difference:** SCI P358 (UK) uses fu = 410 (S275) / 470 (S355) from
-EN 10025-2 minimum, giving lower (more conservative) design strengths. The EN
-Table 4.1 values above (430/490) are the nominal design values from EN 1993-1-1 Table 3.1.
+EN 10025-2 minimum, giving lower (more conservative) design strengths. The fu
+values above (430/490) are the nominal values from EN 1993-1-1 Table 3.1 with AC:2009; Table 4.1 gives only βw.
 When working to a UK NA, use P358 values and the `steel-detailer-uk` agent.
 
 ### Indicative design strengths fvw,d (at γM2 = 1.25, directional/longitudinal component)
