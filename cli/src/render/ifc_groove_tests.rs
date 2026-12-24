@@ -10,7 +10,9 @@ use super::extrusion_tests::{Entity, index, numbers, reference, references, stri
 use super::tests::connection_scene;
 use super::{BuildResult, ifc_write, try_build_ifc, validate_scene};
 use crate::render::edge_prep::Mesh;
-use crate::render::edge_prep::member_tests::{channel_column, extent, flange_joint, sloped_joint};
+use crate::render::edge_prep::member_tests::{
+    channel_column, coped_flange_joint, extent, flange_joint, sloped_joint,
+};
 use crate::render::edge_prep::tests::{
     PLACED_CORNERS, change, crowded, has_point, joint, near, one_sided, placed, unequal, volume,
     wide_baseline, wide_baseline_scene,
@@ -628,6 +630,16 @@ fn an_inner_bevel_never_cuts_past_the_flange() {
     let warning = row(&built.weld_warnings, "B1-prep-1");
     assert_eq!(warning["code"], "web-in-the-way");
     assert_eq!(warning["kind"], "edge-preparation");
+    assert_eq!(warning["parentId"], "B1");
+}
+
+#[test]
+fn a_bevel_that_a_cope_takes_a_part_of_is_written_with_a_warning() {
+    let built = build(&coped_flange_joint());
+    assert!(built.unsupported.is_empty(), "{:?}", built.unsupported);
+    row(&built.emitted, "B1-prep-1");
+    let warning = row(&built.weld_warnings, "B1-prep-1");
+    assert_eq!(warning["code"], "bevel-partly-cut");
     assert_eq!(warning["parentId"], "B1");
 }
 

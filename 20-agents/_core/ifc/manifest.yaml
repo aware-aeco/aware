@@ -1,5 +1,5 @@
 agent:        ifc
-version:      0.1.10
+version:      0.1.11
 display-name: IFC Writer
 description: |
   Utility agent that writes a generic 3D scene to a universal IFC4 file (STEP / .ifc).

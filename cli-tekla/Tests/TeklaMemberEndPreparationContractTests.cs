@@ -94,8 +94,54 @@ public sealed class TeklaMemberEndPreparationContractTests
         if (made) return;
         var row = Assert.Single(plan.LeftOutRows);
         Assert.Equal("end-not-cut", row["code"]);
-        Assert.Contains("its `plane` is neither the end of the member nor a face of a box cut there", (string)row["message"]);
+        Assert.Contains("the box cuts do not remove the whole top flange from the member's end up to its `plane`",
+            (string)row["message"]);
     }
+
+    [Theory]
+    // The end cut stops at x = 60, where `plane` is. A box takes the top flange from x = 10 to `to` and
+    // from y = `side` to 90. The bevel runs from x = 60 to 66.93.
+    [InlineData(110, -90, false, false)]
+    [InlineData(110, 0, true, true)]
+    [InlineData(64, -90, true, true)]
+    // No more than 0.5 mm goes, or the box only meets the end.
+    [InlineData(60.4, -90, true, false)]
+    [InlineData(110, 89.6, true, false)]
+    [InlineData(60, -90, true, false)]
+    public void ASecondCutTakesTheBevelOrAPartOfIt(double to, double side, bool made, bool warned)
+    {
+        var plan = EndCutAndCope(to, side);
+
+        Assert.Equal(made ? 1 : 0, plan.Kept.Count);
+        if (!made)
+        {
+            var row = Assert.Single(plan.LeftOutRows);
+            Assert.Equal("end-not-cut", row["code"]);
+            Assert.Contains("a box cut has removed the top flange there", (string)row["message"]);
+        }
+        Assert.Equal(warned ? 1 : 0, plan.Warnings().Count);
+        if (!warned) return;
+        var warning = plan.Warnings()[0];
+        Assert.Equal("bevel-partly-cut", warning["code"]);
+        Assert.Equal("warning", warning["status"]);
+        Assert.Equal("a box cut removes a part of the bevel of end preparation `prep-1` on the top flange at the start of member `B1`",
+            warning["message"]);
+    }
+
+    [Fact]
+    public void OfTwoFacesNearTheStatedPlaneTheClosestIsTheEnd()
+    {
+        var plan = Plan(
+            new[] { Record(("front", Bevel(12, 30)), ("plane", Plane(P(110.4, 0, 0), P(-1, 0, 0)))) },
+            Box(P(10, -90, 186), P(110, 90, 200)), second: Box(P(10, -90, 186), P(110.3, 90, 200)));
+
+        Assert.Contains(Assert.Single(plan.Cutters).Section, point => Near(point, P(110.3, 0, 188)));
+    }
+
+    /// <summary>The start bevel at x = 60, where a box ends the whole section, with a cope of the top flange.</summary>
+    static TeklaMemberEndPlan EndCutAndCope(double to, double side) => Plan(
+        new[] { Record(("front", Bevel(12, 30)), ("plane", Plane(P(60, 0, 0), P(-1, 0, 0)))) },
+        Box(P(-90, -90, -200), P(60, 90, 200)), second: Box(P(10, side, 186), P(to, 90, 200)));
 
     [Theory]
     // At the top the leaning cut is 35 mm inside the member, at the bottom 35 mm outside it.
@@ -424,6 +470,20 @@ public sealed class TeklaMemberEndPreparationContractTests
         Assert.Equal("bevel-partly-cut", warning!["code"]);
     }
 
+    [Fact]
+    public void ABevelThatACopeTakesHalfOfIsComparedWithTheOtherHalf()
+    {
+        // Half of 7482.46 is 3741.23.
+        var plan = EndCutAndCope(110, 0);
+        var none = Array.Empty<double[]>();
+
+        Assert.Null(plan.NativeDifference("prep-1", 100_000, 100_000 - SquareEndMm3 / 2, none, out var warning));
+        Assert.Null(warning);
+        // The whole bevel is too much here, and nothing is too little.
+        Assert.Contains("where 3741.2", plan.NativeDifference("prep-1", 100_000, 100_000 - SquareEndMm3, none, out _));
+        Assert.Contains("removed 0 mm3", plan.NativeDifference("prep-1", 100_000, 100_000, none, out _));
+    }
+
     /// <summary>The plan on a Tekla profile 180 wide that reaches `half` to either side in depth.</summary>
     static TeklaMemberEndPlan Native(double flangeThickness, double webThickness, double half, out List<Dictionary<string, object>> warnings)
     {
@@ -443,7 +503,8 @@ public sealed class TeklaMemberEndPreparationContractTests
         double rot = 0,
         double[]? from = null,
         double[]? to = null,
-        IDictionary<string, object>? member = null)
+        IDictionary<string, object>? member = null,
+        IDictionary<string, object>? second = null)
     {
         double[] start = from ?? From, end = to ?? To;
         var section = MemberSection.FromMember(member ?? Section("i"));
@@ -451,7 +512,7 @@ public sealed class TeklaMemberEndPreparationContractTests
         Assert.Empty(errors);
         var roll = new TeklaMemberRollContract().CreatePlan(start, end, rot);
         return new TeklaMemberEndPlan("B1", start, end, roll.RolledX, roll.RolledY, section, preparations,
-            operation == null ? Array.Empty<IDictionary<string, object>>() : new[] { operation }, true);
+            new[] { operation, second }.OfType<IDictionary<string, object>>(), true);
     }
 
     static IDictionary<string, object> Section(string shape, double tf = 14) => Json(

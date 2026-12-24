@@ -24,6 +24,7 @@
 
 use serde_json::{Map, Value};
 
+mod convex;
 mod fit;
 mod member;
 #[cfg(test)]
@@ -54,7 +55,7 @@ const MOST_ARC_PIECES: f64 = 512.0;
 /// Receipt code of a preparation the plate's geometry does not allow.
 pub const NOT_POSSIBLE: &str = "edge-preparation-not-possible";
 
-/// Receipt code of an end preparation whose `plane` no end or box cut of the member makes.
+/// Receipt code of an end preparation whose part does not end at its `plane` or is cut away there.
 pub const END_NOT_CUT: &str = "end-not-cut";
 
 /// Why a record is not a valid one: the field, from the scene's root, and the rule it breaks.

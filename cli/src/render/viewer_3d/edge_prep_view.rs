@@ -59,14 +59,15 @@ pub(super) fn classify(
         );
         receipt
             .warnings
-            .extend(body.preparations.iter().filter_map(|preparation| {
-                let note = body.note(preparation)?;
-                Some(json!({
-                    "status": "warning",
-                    "code": note.code,
-                    "id": preparation.id,
-                    "message": note.message
-                }))
+            .extend(body.preparations.iter().flat_map(|preparation| {
+                body.notes(preparation).into_iter().map(|note| {
+                    json!({
+                        "status": "warning",
+                        "code": note.code,
+                        "id": preparation.id,
+                        "message": note.message
+                    })
+                })
             }));
     }
     for resolved in &resolved.welds {

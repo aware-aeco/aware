@@ -45,6 +45,16 @@ public sealed class EdgePreparationSharedCaseTests
         if (expected["removedMm3"] is { } removed)
             Assert.Equal(removed.GetValue<double>(),
                 members.Sum(member => member.Kept.Sum(kept => member.RemovedMm3(kept.Id))), 2);
+        // A plate's volume is checked by the Rust reader alone; this contract has no body for it.
+        if (members.Count > 0 && expected["volumeMm3"] is { } volume)
+            Assert.InRange(members.Sum(member => member.BodyMm3()),
+                volume.GetValue<double>() - 0.1, volume.GetValue<double>() + 0.1);
+        if (expected["bevelLeftMm3"] is { } left)
+            Assert.Equal(left.GetValue<double>(), members.Sum(member =>
+                member.Kept.Sum(kept => member.RemovedMm3(kept.Id) - member.CutAwayMm3(kept.Id))), 2);
+        if (expected["endWarnings"] is { } endWarnings)
+            Assert.Equal(Texts(endWarnings),
+                members.SelectMany(member => member.Warnings()).Select(row => (string)row["code"]).ToList());
         if (expected["fit"] != null) Assert.Equal((string)expected["fit"]!, fit);
         if (expected["warnings"] != null) Assert.Equal(Texts(expected["warnings"]!), warnings);
     }

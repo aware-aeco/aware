@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11 — 2026-12-24
+
+- Judges a bevelled member end by all box cuts of the member together. A bevel on a flange or web that a second cut has removed is now left out (`end-not-cut`); before, it was reported as made. An end that two or more cuts make together is now bevelled. A bevel that a cut removes a part of is drawn with a `bevel-partly-cut` warning. The `end-not-cut` message no longer says that `plane` is not a face of a box cut when it is one. Steel no thicker than 0.5 mm counts as removed, with and without `plane`.
+
 ## 0.2.10 — 2026-12-24
 
 - Draws bevelled member ends. A member's `endPreparations` bevel the end of a flange or the web (`i`, `channel`, and the flange and web of a `tee`), square or on the sloped face of a box `boolean-cut`, and turn with the member. The member is then drawn as one closed body that ends at that face. A bevel on another section, one that would use up the part or reach a hole, or one whose `plane` no end or cut makes (`end-not-cut`) is left out by name, and the end stays square. A groove weld may name an end preparation in `preparationIds` and is then `checked` against it. `web-in-the-way` warns about a bevel on a flange's inner face and about a weld that runs through the web. `render` advertises `viewer-3d.member-end-preparation/1`. A member without the field is drawn as before.
