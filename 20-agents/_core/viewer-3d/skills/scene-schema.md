@@ -306,7 +306,8 @@ A member may carry one weld preparation per end and part of its section. The mem
   must be that end, or a face of a box `boolean-cut` on this member, to 0.5 mm and 0.1 degree. All box
   cuts of the member count together: between them they must remove the whole part from the member's end
   up to `plane`, for example an end cut and a cope behind it. Steel no thicker than 0.5 mm counts as
-  removed. A box cut that makes the bevel too, or goes no more than 0.5 mm past it, does not count.
+  removed. A box cut that makes a bevel too, or goes no more than 0.5 mm past it (less on a very
+  shallow bevel), takes nothing from that bevel.
 - On a sloped end `depthMm` stays the depth through the flange or web, and `angleDeg` is measured from
   the end plane.
 - Sections `i` and `channel` have all three parts, `tee` has `topFlange` and `web`. A flange bevel never

@@ -109,6 +109,44 @@
       ]
     }
   },
+  "bevelTable": {
+    "_comment": [
+      "Every pair of these cuts on a front and a back bevel, and every cut on one bevel alone, at both ends",
+      "of both flanges and with the cuts in both orders. The boxes are for the start of the top flange (z",
+      "from 186 to 200, end at x = 10); the far end is mirrored at x = 1505 and the bottom flange at z = 0.",
+      "A box ends the steel at the plane through `point` facing `out`; `half` is its size along Y, along the",
+      "plane and along `out`. `takes` is what a detailer must be told is gone from that bevel: all of every",
+      "bevel gives `end-not-cut`, otherwise a part or all of one gives `bevel-partly-cut`. `left` is the",
+      "share of the bevel that no box takes: 0.5 x 6 x 6 x tan 30 x 180 = 1870.615 for the whole front one,",
+      "0.5 x 5 x 5 x tan 30 x 180 = 1299.038 for the back one (read in C# only)."
+    ],
+    "front": {
+      "cut": { "form": "bevel", "depthMm": 6, "angleDeg": 30 },
+      "volumeMm3": 1870.615,
+      "boxes": [
+        { "name": "no cut", "takes": "nothing", "left": 1, "box": null },
+        { "name": "a box on the bevel", "takes": "nothing", "left": 0, "box": { "point": [11.73205080757, 0, 197.0], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a box 0.3 mm past it", "takes": "nothing", "left": 0, "box": { "point": [11.991858428705, 0, 196.85], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a box 1.5 mm past half of it", "takes": "part", "left": 0.5, "box": { "point": [11.299038105676, 100, 193.25], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over half of it", "takes": "part", "left": 0.5, "box": { "point": [40, 100, 204], "out": [-1, 0, 0], "half": [100, 10, 30] } },
+        { "name": "a box 1.5 mm past it", "takes": "all", "left": 0, "box": { "point": [11.299038105676, 0, 193.25], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over all of it", "takes": "all", "left": 0, "box": { "point": [40, 0, 204], "out": [-1, 0, 0], "half": [100, 10, 30] } }
+      ]
+    },
+    "back": {
+      "cut": { "form": "bevel", "depthMm": 5, "angleDeg": 30 },
+      "volumeMm3": 1299.038,
+      "boxes": [
+        { "name": "no cut", "takes": "nothing", "left": 1, "box": null },
+        { "name": "a box on the bevel", "takes": "nothing", "left": 0, "box": { "point": [11.443375672975, 0, 188.5], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a box 0.3 mm past it", "takes": "nothing", "left": 0, "box": { "point": [11.70318329411, 0, 188.65], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a box 1.5 mm past half of it", "takes": "part", "left": 0.5, "box": { "point": [11.299038105676, 100, 191.75], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over half of it", "takes": "part", "left": 0.5, "box": { "point": [40, 100, 181], "out": [-1, 0, 0], "half": [100, 10, 30] } },
+        { "name": "a box 1.5 mm past it", "takes": "all", "left": 0, "box": { "point": [11.299038105676, 0, 191.75], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over all of it", "takes": "all", "left": 0, "box": { "point": [40, 0, 181], "out": [-1, 0, 0], "half": [100, 10, 30] } }
+      ]
+    }
+  },
   "cases": [
     {
       "name": "the example of the plan",
@@ -657,6 +695,54 @@
       "removedMm3": 10184.459,
       "bevelLeftMm3": 0,
       "endWarnings": []
+    },
+    {
+      "name": "a box cut 1.5 mm past the back bevel takes only that one",
+      "note": "The box ends at the root of the front bevel, which stays whole: 0.5 x 6 x 6 x tan 30 x 180 = 1870.615. The back bevel, 0.5 x 5 x 5 x tan 30 x 180 = 1299.038, is gone.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/elements/0/endPreparations/0/front": { "form": "bevel", "depthMm": 6, "angleDeg": 30 },
+        "/elements/0/endPreparations/0/back": { "form": "bevel", "depthMm": 5, "angleDeg": 30 },
+        "/elements/0/endPreparations/0/rootFaceMm": 3,
+        "/operations": [
+          { "id": "BACK", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box", "frame": { "origin": [-6.021469970012, 0, 181.75], "uDir": [0.5, 0, -0.866025403784], "vDir": [0, -1, 0], "normal": [-0.866025403784, 0, -0.5] }, "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null, "removedMm3": 3169.653, "bevelLeftMm3": 1870.6149, "endWarnings": ["web-in-the-way", "bevel-partly-cut"]
+    },
+    {
+      "name": "two box cuts 1.5 mm past the two bevels leave neither",
+      "note": "Each box ends at the root of the other bevel and takes its own; the two meet at x = 10.866, so nothing of the end is left.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/elements/0/endPreparations/0/front": { "form": "bevel", "depthMm": 6, "angleDeg": 30 },
+        "/elements/0/endPreparations/0/back": { "form": "bevel", "depthMm": 5, "angleDeg": 30 },
+        "/elements/0/endPreparations/0/rootFaceMm": 3,
+        "/operations": [
+          { "id": "BACK", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box", "frame": { "origin": [-6.021469970012, 0, 181.75], "uDir": [0.5, 0, -0.866025403784], "vDir": [0, -1, 0], "normal": [-0.866025403784, 0, -0.5] }, "halfExtents": [20, 100, 20] } },
+          { "id": "FRONT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box", "frame": { "origin": [-6.021469970012, 0, 203.25], "uDir": [-0.5, 0, -0.866025403784], "vDir": [0, -1, 0], "normal": [-0.866025403784, 0, 0.5] }, "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null, "leftOut": { "B1-prep-1": "end-not-cut" }
+    },
+    {
+      "name": "at the far end two box cuts 1.5 mm past the two bevels leave neither",
+      "note": "As at the start, mirrored: the two boxes meet at x = 2999.134.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/elements/0/endPreparations/0/end": "end",
+        "/elements/0/endPreparations/0/front": { "form": "bevel", "depthMm": 6, "angleDeg": 30 },
+        "/elements/0/endPreparations/0/back": { "form": "bevel", "depthMm": 5, "angleDeg": 30 },
+        "/elements/0/endPreparations/0/rootFaceMm": 3,
+        "/operations": [
+          { "id": "BACK", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box", "frame": { "origin": [3016.021469970012, 0, 181.75], "uDir": [0.5, 0, 0.866025403784], "vDir": [0, -1, 0], "normal": [0.866025403784, 0, -0.5] }, "halfExtents": [20, 100, 20] } },
+          { "id": "FRONT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box", "frame": { "origin": [3016.021469970012, 0, 203.25], "uDir": [-0.5, 0, 0.866025403784], "vDir": [0, -1, 0], "normal": [0.866025403784, 0, 0.5] }, "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null, "leftOut": { "B1-prep-1": "end-not-cut" }
     },
     {
       "name": "a cope that leaves 0.3 mm of the flange at the end",

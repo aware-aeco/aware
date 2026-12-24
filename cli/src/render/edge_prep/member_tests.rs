@@ -1091,6 +1091,107 @@ fn every_shared_case_is_read_as_it_states() {
     }
 }
 
+/// `bevelTable` of the shared cases: every pair of box cuts on two bevels, at each end of each flange.
+#[test]
+fn every_pair_of_cuts_on_two_bevels_is_reported_as_the_table_states() {
+    let shared: Value =
+        serde_json::from_str(include_str!("../member_end_prep.cases.json")).unwrap();
+    let table = &shared["bevelTable"];
+    // `None` is a side without a bevel.
+    let choices = |side: &str| -> Vec<Option<Value>> {
+        let boxes = table[side]["boxes"].as_array().unwrap();
+        std::iter::once(None)
+            .chain(boxes.iter().cloned().map(Some))
+            .collect()
+    };
+    let mut wrong = Vec::new();
+    let mut tried = 0;
+    for (front, back) in choices("front")
+        .iter()
+        .flat_map(|front| {
+            choices("back")
+                .into_iter()
+                .map(move |back| (front.clone(), back))
+        })
+        .filter(|(front, back)| front.is_some() || back.is_some())
+    {
+        for (end, part, backwards) in [
+            ("start", "topFlange", false),
+            ("start", "topFlange", true),
+            ("start", "bottomFlange", false),
+            ("start", "bottomFlange", true),
+            ("end", "topFlange", false),
+            ("end", "topFlange", true),
+            ("end", "bottomFlange", false),
+            ("end", "bottomFlange", true),
+        ] {
+            let mut record = json!({ "id": "A", "end": end, "part": part });
+            let mut cuts = Vec::new();
+            for (side, chosen) in [("front", &front), ("back", &back)] {
+                let Some(chosen) = chosen else { continue };
+                record[side] = table[side]["cut"].clone();
+                if chosen["box"].is_null() {
+                    continue;
+                }
+                let read = |key: &str| -> Vec3 {
+                    std::array::from_fn(|axis| chosen["box"][key][axis].as_f64().unwrap())
+                };
+                let (mut point, mut out) = (read("point"), read("out"));
+                if end == "end" {
+                    (point[0], out[0]) = (3010.0 - point[0], -out[0]);
+                }
+                if part == "bottomFlange" {
+                    (point[2], out[2]) = (-point[2], -out[2]);
+                }
+                let mut cut = box_cut(point, out, read("half"));
+                cut["id"] = json!(side);
+                cuts.push(cut);
+            }
+            if backwards {
+                cuts.reverse();
+            }
+            let takes: Vec<&str> = [&front, &back]
+                .into_iter()
+                .flatten()
+                .map(|chosen| chosen["takes"].as_str().unwrap())
+                .collect();
+            let expected = if takes.iter().all(|takes| *takes == "all") {
+                "end-not-cut"
+            } else if takes.iter().any(|takes| *takes != "nothing") {
+                "bevel-partly-cut"
+            } else {
+                "made"
+            };
+            let body = body(&scene(beam(json!([record])), json!(cuts)));
+            let partly = body
+                .preparations
+                .iter()
+                .flat_map(|one| body.notes(one))
+                .any(|note| note.code == "bevel-partly-cut");
+            let found = match body.left_out.first() {
+                Some(left) => left.code,
+                None if partly => "bevel-partly-cut",
+                None => "made",
+            };
+            tried += 1;
+            if found != expected {
+                let name = |chosen: &Option<Value>| {
+                    chosen
+                        .as_ref()
+                        .map_or(json!("no bevel"), |one| one["name"].clone())
+                };
+                wrong.push(format!(
+                    "{end} {part}, backwards {backwards}, front {}, back {}: {found}, not {expected}",
+                    name(&front),
+                    name(&back)
+                ));
+            }
+        }
+    }
+    assert_eq!(tried, 504);
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
 #[test]
 fn a_member_without_end_preparations_resolves_to_nothing() {
     for empty in [Value::Null, json!([])] {

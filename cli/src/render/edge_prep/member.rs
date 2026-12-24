@@ -749,16 +749,17 @@ fn bevel_face(section: &EndSection, curve: &[Vec2], inside: f64) -> Option<[Vec3
     Some([at(root, near), at(root, far), at(top, far), at(top, near)])
 }
 
-/// The box cuts that take more than the bevels of `one` at `plane` take anyway. A box that makes such a
-/// bevel too, or goes no more than the tolerance past it, is not one of them.
-fn cuts_besides(one: &EndPreparation, slab: &Slab, plane: &Plane, cuts: &[BoxCut]) -> Vec<BoxCut> {
-    let section = EndSection::new(slab, plane);
+/// The box cuts that take more than this one bevel at `plane` takes anyway. A box that makes the bevel
+/// too, or goes no more than the tolerance past it, is not one of them. A box can be one for the front
+/// bevel and not for the back one, so each side is asked by itself.
+fn cuts_besides(
+    section: &EndSection,
+    curve: &[Vec2],
+    plane: &Plane,
+    cuts: &[BoxCut],
+) -> Vec<BoxCut> {
     let mut others = cuts.to_vec();
-    for (face, side) in one.sides() {
-        let curve = section.curve(face, side).unwrap_or_default();
-        let Some(corners) = bevel_face(&section, &curve, 0.0) else {
-            continue;
-        };
+    if let Some(corners) = bevel_face(section, curve, 0.0) {
         let from_root = |corner: Vec3| add3(corner, scale3(corners[0], -1.0));
         let across = cross3(from_root(corners[1]), from_root(corners[3]));
         let outward = scale3(across, dot3(across, plane.normal).signum());
@@ -778,7 +779,6 @@ fn bevel_is_partly_cut(
     cuts: &[BoxCut],
 ) -> Result<bool, String> {
     let section = EndSection::new(slab, plane);
-    let others = cuts_besides(one, slab, plane, cuts);
     let (mut left, mut partly) = (false, false);
     for (face, side) in one.sides() {
         let curve = section.curve(face, side).unwrap_or_default();
@@ -792,6 +792,7 @@ fn bevel_is_partly_cut(
             left = true;
             continue;
         };
+        let others = cuts_besides(&section, &curve, plane, cuts);
         let into_steel = add3(behind[0], scale3(inner[0], -1.0));
         let inner = Piece::flat(inner);
         let tolerance = PLANE_DISTANCE.min(inner.width() / 2.0);
@@ -1015,7 +1016,12 @@ impl MemberBody {
                 offset: square.offset - PLANE_DISTANCE,
                 ..square
             };
-            let others = cuts_besides(one, slab, &square, cuts);
+            // A box that makes either bevel does not end the member.
+            let section = EndSection::new(slab, &square);
+            let others = one.sides().fold(cuts.to_vec(), |left, (face, side)| {
+                let curve = section.curve(face, side).unwrap_or_default();
+                cuts_besides(&section, &curve, &square, &left)
+            });
             if !gone(slab, Piece::flat(end_corners(slab, &inside)), &others) {
                 return Ok((square, Vec::new()));
             }
