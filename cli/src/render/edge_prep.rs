@@ -1,4 +1,5 @@
-//! Bevelled plate edges (`edgePreparations` on a plate) and groove welds (`weldType:"groove"`).
+//! Bevelled plate edges (`edgePreparations` on a plate), bevelled member ends (`endPreparations` on
+//! a member) and groove welds (`weldType:"groove"`).
 //!
 //! One module shared by every Rust sink that reads them (`viewer-3d`, `ifc.write`), so an edge one
 //! sink can cut is an edge the other can cut, and both give the same reason when it cannot be done.
@@ -15,13 +16,18 @@
 //!
 //! **Left out is not an error.** An edge that would be used up, or whose removed zone a hole
 //! reaches, keeps its square edge and is reported (`left_out`); see [`plate::PlateBody::settle`].
+//! A member end works the same way; see [`member::MemberBody`].
 //!
 //! Plate geometry is in the plate's own frame, `w` measured from the mid-plane along `+normal`.
+//! Member geometry is in the member's frame: section width, section depth, and along from `from`.
 //! Weld geometry is in world millimetres. Arcs are split to at most [`ARC_DEVIATION`].
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 mod fit;
+mod member;
+#[cfg(test)]
+pub(crate) mod member_tests;
 mod mesh;
 mod parse;
 mod plate;
@@ -30,11 +36,13 @@ pub(crate) mod tests;
 mod weld;
 
 pub use fit::Fit;
+pub use member::{EndPreparation, MemberBody, MemberEnd, MemberPart};
 pub use mesh::Mesh;
-pub use parse::parse_edge_preparation;
+pub use parse::{parse_edge_preparation, parse_end_preparation};
 pub use plate::PlateBody;
 
 use super::geom::Vec3;
+use super::scene_roll::{SceneUp, scene_up};
 
 /// The largest distance in mm between a J's true arc and the straight pieces that stand for it.
 pub const ARC_DEVIATION: f64 = 0.05;
@@ -45,6 +53,9 @@ const MOST_ARC_PIECES: f64 = 512.0;
 
 /// Receipt code of a preparation the plate's geometry does not allow.
 pub const NOT_POSSIBLE: &str = "edge-preparation-not-possible";
+
+/// Receipt code of an end preparation whose `plane` no end or box cut of the member makes.
+pub const END_NOT_CUT: &str = "end-not-cut";
 
 /// Why a record is not a valid one: the field, from the scene's root, and the rule it breaks.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -99,6 +110,14 @@ pub struct SideCut {
 }
 
 impl SideCut {
+    /// The same prepared face on an end tilted by the angle with cosine `cos`: its depth measured
+    /// along the end instead of through the thickness.
+    fn along_slope(&self, cos: f64) -> Self {
+        // The tilted depth is the larger one, so a J that fitted still does.
+        Self::new(self.form, self.depth / cos, self.angle, self.radius)
+            .unwrap_or_else(|_| self.clone())
+    }
+
     /// `Err` is the least depth a J of this radius and angle needs.
     fn new(form: Form, depth: f64, angle: f64, radius: Option<f64>) -> Result<Self, f64> {
         let slope = angle.to_radians().tan();
@@ -154,10 +173,10 @@ impl SideCut {
     }
 }
 
-/// Which plate face a side of a preparation is on.
+/// Which face of the steel a side of a preparation is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Face {
-    /// The `+normal` face.
+    /// A plate's `+normal` face, a flange's outer face or a web's `+w` face.
     Front,
     Back,
 }
@@ -192,10 +211,17 @@ impl EdgePreparation {
 
     /// The prepared faces, front first.
     pub fn sides(&self) -> impl Iterator<Item = (Face, &SideCut)> {
-        [Face::Front, Face::Back]
-            .into_iter()
-            .filter_map(|face| self.side(face).map(|cut| (face, cut)))
+        prepared_faces(&self.front, &self.back)
     }
+}
+
+fn prepared_faces<'a>(
+    front: &'a Option<SideCut>,
+    back: &'a Option<SideCut>,
+) -> impl Iterator<Item = (Face, &'a SideCut)> {
+    [(Face::Front, front), (Face::Back, back)]
+        .into_iter()
+        .filter_map(|(face, cut)| cut.as_ref().map(|cut| (face, cut)))
 }
 
 /// The part of a joint a groove face or a bevel belongs to.
@@ -409,7 +435,15 @@ pub struct ResolvedPlate {
     pub body: PlateBody,
 }
 
-/// A groove weld with its solid bodies and how it fits the plates.
+/// A member with end preparations, as far as its geometry allows them.
+#[derive(Debug, Clone)]
+pub struct ResolvedMember {
+    /// Index in the scene's `elements`.
+    pub element: usize,
+    pub body: MemberBody,
+}
+
+/// A groove weld with its solid bodies and how it fits the bevels it names.
 #[derive(Debug, Clone)]
 pub struct ResolvedWeld {
     /// Index in the scene's `operations`.
@@ -421,16 +455,30 @@ pub struct ResolvedWeld {
     pub notes: Vec<Note>,
 }
 
-/// Every edge preparation and groove weld of a scene. Empty for a scene that uses neither.
+/// Every edge and end preparation and groove weld of a scene. Empty for a scene that uses none.
 #[derive(Debug, Clone, Default)]
 pub struct Resolved {
     pub plates: Vec<ResolvedPlate>,
+    pub members: Vec<ResolvedMember>,
     pub welds: Vec<ResolvedWeld>,
 }
 
 impl Resolved {
     pub fn is_empty(&self) -> bool {
-        self.plates.is_empty() && self.welds.is_empty()
+        self.plates.is_empty() && self.members.is_empty() && self.welds.is_empty()
+    }
+
+    pub fn member(&self, element: usize) -> Option<&MemberBody> {
+        self.members
+            .iter()
+            .find(|member| member.element == element)
+            .map(|member| &member.body)
+    }
+
+    /// Whether `id` is a preparation of this scene, cut or left out.
+    fn knows(&self, id: &str) -> bool {
+        self.plates.iter().any(|plate| plate.body.knows(id))
+            || self.members.iter().any(|member| member.body.knows(id))
     }
 
     pub fn plate(&self, element: usize) -> Option<&PlateBody> {
@@ -453,14 +501,39 @@ fn records<'a>(scene: &'a Value, field: &str) -> &'a [Value] {
         .unwrap_or_default()
 }
 
+/// The records of `field` on one element, or `None` when it has none.
+fn authored<'a>(
+    element: &'a Map<String, Value>,
+    field: &str,
+    path: &str,
+) -> Result<Option<&'a [Value]>, RecordError> {
+    match element.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(list)) => Ok(Some(list.as_slice()).filter(|list| !list.is_empty())),
+        Some(_) => Err(RecordError::new(path, "must be an array")),
+    }
+}
+
+/// Whether an element is drawn from its section along `from`-`to`. Without a `kind` it is, unless it
+/// has the fields of another kind.
+fn is_member(element: &Value) -> bool {
+    match element.get("kind").and_then(Value::as_str) {
+        Some("member" | "line" | "box") => true,
+        None | Some("") => ["positions", "indices", "at"]
+            .iter()
+            .all(|field| element.get(field).is_none()),
+        Some(_) => false,
+    }
+}
+
 /// Whether an operation is a groove weld, malformed or not.
 pub fn is_groove_weld(operation: &Value) -> bool {
     operation.get("kind").and_then(Value::as_str) == Some("weld")
         && operation.get("weldType").and_then(Value::as_str) == Some("groove")
 }
 
-/// Work out every bevelled plate and groove weld of a scene whose plates, holes and other records
-/// the sink has already checked.
+/// Work out every bevelled plate, bevelled member end and groove weld of a scene whose plates,
+/// members, holes and other records the sink has already checked.
 ///
 /// `lenient` is for a partial view, where a broken preparation has been taken out of the scene: a
 /// weld that names it is then `not-checked` rather than an error.
@@ -469,10 +542,22 @@ pub fn resolve(scene: &Value, lenient: bool) -> Result<Resolved, RecordError> {
     let operations = records(scene, "operations");
     let mut resolved = Resolved::default();
     for (element, record) in elements.iter().enumerate() {
+        let path = format!("elements[{element}]");
+        if is_member(record) {
+            let up = || -> Result<SceneUp, RecordError> {
+                scene_up(scene, true, "scene")
+                    .map_err(|error| RecordError::new("meta.up", error.to_string()))
+            };
+            if let Some(mut body) = MemberBody::from_record(record, &path, operations, up)? {
+                body.settle();
+                resolved.members.push(ResolvedMember { element, body });
+            }
+            continue;
+        }
         if record.get("kind").and_then(Value::as_str) != Some("plate") {
             continue;
         }
-        let body = PlateBody::from_record(record, &format!("elements[{element}]"), operations)?;
+        let body = PlateBody::from_record(record, &path, operations)?;
         if let Some(mut body) = body {
             body.settle();
             resolved.plates.push(ResolvedPlate { element, body });
@@ -487,8 +572,14 @@ pub fn resolve(scene: &Value, lenient: bool) -> Result<Resolved, RecordError> {
         check_references(&weld, &path, elements, &resolved, lenient)
             .map_err(|error| error.about("weld", &weld.id))?;
         let (bodies, mut notes) = weld::weld_bodies(&weld);
-        let (fit, fit_notes) = fit::check_fit(&weld, &resolved.plates);
+        let (fit, fit_notes) = fit::check_fit(&weld, &resolved.plates, &resolved.members);
         notes.extend(fit_notes);
+        notes.extend(
+            resolved
+                .members
+                .iter()
+                .filter_map(|member| member.body.web_in_the_way(&weld)),
+        );
         resolved.welds.push(ResolvedWeld {
             operation,
             weld,
@@ -526,7 +617,7 @@ fn check_references(
         return Ok(());
     }
     for (index, id) in weld.preparation_ids.iter().enumerate() {
-        if !resolved.plates.iter().any(|plate| plate.body.knows(id)) {
+        if !resolved.knows(id) {
             return Err(RecordError::new(
                 format!("{path}.groove.preparationIds[{index}]"),
                 format!("references unknown edge preparation `{id}`"),

@@ -1,0 +1,265 @@
+{
+  "_comment": [
+    "Bevelled member ends that every reader must accept, leave out or refuse alike.",
+    "A case takes the scene it names and puts each value of `set` at its JSON pointer; `null` is a JSON",
+    "null, which means absent. `refused` is the field (or, where a rule is about several fields, the",
+    "value) that the refusal must name, or null when the record is sound. A sound case may also state",
+    "`leftOut` (the code of every bevel that is not made, by id; without it none is left out),",
+    "`volumeMm3` of the finished member, `removedMm3` that the bevel took off it, and `fit` and `warnings`",
+    "(codes) of its weld.",
+    "The beam holds (2 x 180 x 14 + 372 x 9) x 2990 = 25080120 mm3; a cut at x = 110 leaves 24241320.",
+    "Its bevel removes 0.5 x 12 x 12 tan 30 x 180 = 7482.459, on an end leaning 10 degrees towards it",
+    "72 (tan 40 - tan 10) 180 = 8589.534, and away from it 72 (tan 20 + tan 10) 180 = 7002.252.",
+    "Read by cli/src/render/edge_prep/member_tests.rs and by cli-tekla/Tests/EdgePreparationSharedCaseTests.cs."
+  ],
+  "scenes": {
+    "joint": {
+      "elements": [
+        {
+          "id": "B1",
+          "kind": "member",
+          "role": "beam",
+          "from": [10, 0, 0],
+          "to": [3000, 0, 0],
+          "section": { "w": 180, "d": 400 },
+          "xsection": { "shape": "i", "d": 400, "bf": 180, "tw": 9, "tf": 14 },
+          "endPreparations": [
+            {
+              "id": "B1-prep-1",
+              "end": "start",
+              "part": "topFlange",
+              "front": { "form": "bevel", "depthMm": 12, "angleDeg": 30 },
+              "rootFaceMm": 2,
+              "plane": { "origin": [10, 0, 0], "normal": [-1, 0, 0] }
+            }
+          ]
+        },
+        {
+          "id": "C1",
+          "kind": "member",
+          "role": "column",
+          "from": [-96, 0, -1000],
+          "to": [-96, 0, 1000],
+          "section": { "w": 200, "d": 300 }
+        }
+      ],
+      "operations": [
+        {
+          "id": "W2",
+          "kind": "weld",
+          "mainId": "C1",
+          "secondaryId": "B1",
+          "weldType": "groove",
+          "path": [[7, -90, 200], [7, 90, 200]],
+          "around": false,
+          "shop": false,
+          "groove": {
+            "acrossDir": [1, 0, 0],
+            "intoDir": [0, 0, -1],
+            "jointThicknessMm": 14,
+            "penetration": "complete",
+            "rootOpeningMm": 6,
+            "arrow": { "shape": "bevel", "preparedPart": "secondary", "depthMm": 12, "angleDeg": 30 },
+            "other": { "shape": "fillet", "legMm": 14 },
+            "preparationIds": ["B1-prep-1"]
+          }
+        }
+      ]
+    },
+    "cut": {
+      "elements": [
+        {
+          "id": "B1",
+          "kind": "member",
+          "role": "beam",
+          "from": [10, 0, 0],
+          "to": [3000, 0, 0],
+          "section": { "w": 180, "d": 400 },
+          "xsection": { "shape": "i", "d": 400, "bf": 180, "tw": 9, "tf": 14 },
+          "endPreparations": [
+            {
+              "id": "B1-prep-1",
+              "end": "start",
+              "part": "topFlange",
+              "front": { "form": "bevel", "depthMm": 12, "angleDeg": 30 },
+              "plane": { "origin": [110, 0, 0], "normal": [-0.984807753012, 0, 0.173648177667] }
+            }
+          ]
+        }
+      ],
+      "operations": [
+        {
+          "id": "CUT",
+          "kind": "boolean-cut",
+          "targetId": "B1",
+          "tool": {
+            "kind": "box",
+            "frame": {
+              "origin": [-86.9615506024, 0, 34.7296355334],
+              "uDir": [0, 1, 0],
+              "vDir": [-0.173648177667, 0, -0.984807753012],
+              "normal": [-0.984807753012, 0, 0.173648177667]
+            },
+            "halfExtents": [300, 500, 200]
+          }
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "the example of the plan",
+      "scene": "joint",
+      "set": {},
+      "refused": null,
+      "volumeMm3": 25072637.541,
+      "removedMm3": 7482.459,
+      "fit": "checked",
+      "warnings": ["web-in-the-way"]
+    },
+    {
+      "name": "no plane means the end of the member",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/plane": null },
+      "refused": null,
+      "volumeMm3": 25072637.541,
+      "removedMm3": 7482.459,
+      "fit": "checked"
+    },
+    {
+      "name": "a bevel on the bottom flange",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/part": "bottomFlange" },
+      "refused": null,
+      "volumeMm3": 25072637.541,
+      "removedMm3": 7482.459
+    },
+    {
+      "name": "an end leaning towards the bevel",
+      "scene": "cut",
+      "set": {},
+      "refused": null,
+      "volumeMm3": 24232730.466,
+      "removedMm3": 8589.534
+    },
+    {
+      "name": "the same end seen from the bottom flange leans away from the bevel",
+      "scene": "cut",
+      "set": { "/elements/0/endPreparations/0/part": "bottomFlange" },
+      "refused": null,
+      "volumeMm3": 24234317.748,
+      "removedMm3": 7002.252
+    },
+    {
+      "name": "a plane without its cut",
+      "scene": "cut",
+      "set": { "/operations": [] },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" },
+      "volumeMm3": 25080120
+    },
+    {
+      "name": "a cut on another member",
+      "scene": "cut",
+      "set": { "/operations/0/targetId": "B2" },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" }
+    },
+    {
+      "name": "a plane one millimetre off the end",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/plane/origin": [11, 0, 0] },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" },
+      "fit": "not-checked",
+      "warnings": ["groove-preparation-missing"]
+    },
+    {
+      "name": "a hollow section",
+      "scene": "joint",
+      "set": { "/elements/0/xsection": { "shape": "rhs", "d": 400, "b": 180, "t": 9 } },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "edge-preparation-not-possible" },
+      "fit": "not-checked"
+    },
+    {
+      "name": "a double angle",
+      "scene": "joint",
+      "set": {
+        "/elements/0/xsection": {
+          "shape": "double-angle", "d": 400, "b": 85, "t": 9, "gap": 10, "orientation": "llbb"
+        }
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "edge-preparation-not-possible" }
+    },
+    {
+      "name": "no section shape",
+      "scene": "joint",
+      "set": { "/elements/0/xsection": null },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "edge-preparation-not-possible" }
+    },
+    {
+      "name": "a weld at another angle",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/angleDeg": 35 },
+      "refused": null,
+      "fit": "differs"
+    },
+    {
+      "name": "an unknown end",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/end": "from" },
+      "refused": "end"
+    },
+    {
+      "name": "an unknown part",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/part": "flange" },
+      "refused": "part"
+    },
+    {
+      "name": "an unknown field",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/edge": 1 },
+      "refused": "edge"
+    },
+    {
+      "name": "no side at all",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/front": null },
+      "refused": "front"
+    },
+    {
+      "name": "deeper than the flange",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/front/depthMm": 15 },
+      "refused": "15"
+    },
+    {
+      "name": "deeper than the web",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/part": "web" },
+      "refused": "12"
+    },
+    {
+      "name": "a root face that does not add up",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/rootFaceMm": 3 },
+      "refused": "rootFaceMm"
+    },
+    {
+      "name": "a plane that faces into the member",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/plane/normal": [1, 0, 0] },
+      "refused": "normal"
+    },
+    {
+      "name": "a plane without a direction",
+      "scene": "joint",
+      "set": { "/elements/0/endPreparations/0/plane/normal": [0, 0, 0] },
+      "refused": "normal"
+    }
+  ]
+}

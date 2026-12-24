@@ -279,6 +279,56 @@ is an error like any other. A `boolean-cut` is independent and may cross a bevel
 Send these fields only to a runtime whose `aware agent describe <agent> --json` lists the
 capability: an older one draws the edge square without saying so.
 
+### Bevelled member ends (`endPreparations`)
+
+A member may carry one weld preparation per end and part of its section. The member stays as it is
+**before** bevelling; a preparation only removes steel.
+
+```jsonc
+{ "id":"B1", "kind":"member", "role":"beam", "from":[10,0,0], "to":[3000,0,0],
+  "section":{"w":180,"d":400},
+  "xsection":{"shape":"i","d":400,"bf":180,"tw":9,"tf":14},
+  "endPreparations":[
+    { "id":"B1-prep-1", "end":"start", "part":"topFlange",
+      "front":{"form":"bevel","depthMm":12,"angleDeg":30}, "rootFaceMm":2,
+      "plane":{"origin":[10,0,0],"normal":[-1,0,0]} } ] }
+```
+
+- `end` is `start` (at `from`) or `end` (at `to`).
+- `part` is `topFlange` (the section's +d side), `bottomFlange` (−d) or `web`. They turn with `rot`, so
+  the top flange of a turned member need not be on top. A second record for the same end and part is
+  an error.
+- `front` is the outer face of a flange, or the web's +w side; `back` is the opposite face. Their fields
+  and `rootFaceMm` follow the rules for plates, with the thickness of the flange or the web.
+- `from` and `to` stay the ends before any cut. `plane` is where the end really is after cutting:
+  `origin` is any point on it, and `normal` points out of the member (an inward one is an error).
+  Without it the end is square at `from` or `to`. `plane` never cuts anything: it must be that end, or a
+  face of a box `boolean-cut` on this member, to 0.5 mm and 0.1 degree.
+- On a sloped end `depthMm` stays the depth through the flange or web, and `angleDeg` is measured from
+  the end plane.
+- Sections `i` and `channel` have all three parts, `tee` has `topFlange` and `web`. A flange bevel never
+  changes the web.
+
+**A bevel that cannot be made is left out, not an error**, and the end stays square. Its row goes to
+`unsupported` with the member as `parentId` and a message naming the member, the preparation and the cause:
+
+| `code` | Cause |
+|---|---|
+| `edge-preparation-not-possible` | another section shape or no `xsection`; a part the section does not have; no steel left between the two ends; a hole at that place; a slope that does not fit a sloped end |
+| `end-not-cut` | `plane` is neither the end of the member nor a face of a box `boolean-cut` on it |
+
+A malformed record is an error, as on a plate. A preparation with a `back` on a flange is made with a
+`web-in-the-way` warning, because the web crosses that face: it needs an access hole.
+
+| Sink | `endPreparations` |
+|---|---|
+| `viewer-3d` | drawn on the member, which then ends at `plane`; capability `viewer-3d.member-end-preparation/1` |
+| `ifc.write` | one `IfcVoidingFeature` (`EDGE`) per bevelled side, on the unchanged member; capability `ifc.write.member-end-preparation/1` |
+| Revit, Rhino and SketchUp bakes | not made: a square member and one `unsupported` row per record |
+| Tekla bake | see the `tekla` agent's `bake-scene` page |
+
+Send the field only to a runtime that lists the capability, as for plates.
+
 ## Extruded elements: walls, slabs and footings (`kind:"extrusion"`)
 
 A planar shape with optional openings extruded along a direction, with an optional building class.
@@ -465,15 +515,19 @@ row:
 | `not-checked` | a sloped face has no linked bevel, or a linked bevel could not be made (`groove-preparation-missing` warning), or the groove has no sloped face |
 
 The weld is written in all three cases. Plates of different thickness are not a misfit: the slope is
-compared, not the bevel's total depth. Members cannot carry preparations, so a weld to a prepared
-beam end is `not-checked`.
+compared, not the bevel's total depth. `preparationIds` may also name a member's end preparations. On a
+sloped end the weld's depths and `jointThicknessMm` are measured along the end: a flange depth divided by
+the cosine of the lean.
 
 Other warnings: `groove-zero-volume` (a root or square groove with no opening has no volume; the rest
 of the weld is still a solid), `fillet-leg-short` (the fillet does not reach the secondary part; its leg
 starts on the main part, so it must be longer than the root opening plus the setback at the surface of
-each slope on that side, whether on the main part, the secondary part or both) and
+each slope on that side, whether on the main part, the secondary part or both),
 `groove-path-too-tight` (the section does not fit between two corners of the path, so the weld is a
-line and values).
+line and values), `groove-section-not-solid` (the outline of the section does not enclose one clean
+face, so the weld is a line and values) and `web-in-the-way` (a weld linked to a flange preparation runs
+through the web of that member: it needs an access hole, a backing bar, or a separate weld on each side
+of the web).
 
 | Sink | Groove weld |
 |---|---|
@@ -537,7 +591,8 @@ Successful output is:
 
 An edge preparation's row is `{"id":"PL1-prep-1","status":"emitted","kind":"edge-preparation",
 "parentId":"PL1","renderedKind":"bevelled-edge"}`; one that was left out is in `unsupported` with the
-same `parentId`. A groove weld's row has `renderedKind:"weld-solid"` (`"weld-path"` when it has no
+same `parentId`. A member's end preparation has the same row with the member as `parentId`. A groove
+weld's row has `renderedKind:"weld-solid"` (`"weld-path"` when it has no
 solid), `fit`, and `notCarried` when something is left out.
 
 `emitted`, `failed`, `unsupported`, and `warnings` are always present on success. Every input
@@ -586,8 +641,8 @@ survives (a left-out record is not in the page's scene JSON).
 
 `path` is where the author wrote the record. `id` is `null` when the record has no usable id.
 `code` is one of `invalid-record` (an element failed its own rules), `invalid-hole` (a plate hole
-was left off its plate; the plate is kept), `invalid-edge-preparation` (that edge stays square; the
-plate and its other bevels are kept, and a weld linked to it is `not-checked`), `duplicate-id`
+was left off its plate; the plate is kept), `invalid-edge-preparation` (that edge or member end stays
+square; the plate or member and its other bevels are kept, and a weld linked to it is `not-checked`), `duplicate-id`
 (the first authored record keeps the id), `depends-on-failed` (an operation named something left out, so it goes whole: a bolt array is
 never half-drawn), `rejected` (the strict check refused an operation or element for another
 reason, e.g. two bolt arrays claiming one part: the earlier one wins) and

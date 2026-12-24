@@ -25,6 +25,14 @@ public static class TeklaBevelGrooveFeature
         return row;
     }
 
+    public static Dictionary<string, object> NotWrittenMemberEndRow(string memberId, string preparationId)
+    {
+        var row = Receipt(preparationId, "edge-preparation", "unsupported", NotWrittenCode,
+            $"end preparation `{preparationId}` on member `{memberId}` is valid but the Tekla bake does not write bevels yet; the member is placed with a square end");
+        row["parentId"] = memberId;
+        return row;
+    }
+
     public static Dictionary<string, object> NotWrittenWeldRow(string weldId) =>
         Receipt(weldId, "weld", "unsupported", NotWrittenCode,
             $"groove weld `{weldId}` is valid but the Tekla bake does not write groove welds yet; no weld is placed instead");
@@ -264,12 +272,29 @@ public sealed class EdgePreparation
         if (!PreparationJson.TryNumber(record, "edge", out var edge) || edge != Math.Floor(edge)
             || edge < 0 || edge >= edgeCount)
             return $"edge must be a whole number from 0 to {edgeCount - 1}";
+        var problem = ReadSides(record, thicknessMm, "plate", out var front, out var back);
+        if (problem == null) preparation = new EdgePreparation(id, (int)edge, front, back);
+        return problem;
+    }
+
+    /// <summary>
+    /// The two sides and the root face of one record. A null thickness, for a member end whose section
+    /// gives none, checks everything but the sizes against it.
+    /// </summary>
+    internal static string? ReadSides(
+        IDictionary<string, object> record,
+        double? thicknessMm,
+        string steel,
+        out PreparationFace? front,
+        out PreparationFace? back)
+    {
+        front = null;
+        back = null;
         var rawFront = PreparationJson.Optional(record, "front");
         var rawBack = PreparationJson.Optional(record, "back");
         if (rawFront == null && rawBack == null)
             return "at least one of front and back is required";
 
-        PreparationFace? front = null, back = null;
         if (rawFront != null)
         {
             var problem = ReadFace(rawFront, out front);
@@ -282,16 +307,15 @@ public sealed class EdgePreparation
         }
 
         var depth = (front?.DepthMm ?? 0) + (back?.DepthMm ?? 0);
-        if (depth > thicknessMm + 1e-6)
-            return $"depth {PreparationJson.Text(depth)} is more than the plate thickness {PreparationJson.Text(thicknessMm)}";
+        if (thicknessMm is { } full && depth > full + 1e-6)
+            return $"depth {PreparationJson.Text(depth)} is more than the {steel} thickness {PreparationJson.Text(full)}";
         if (PreparationJson.Optional(record, "rootFaceMm") != null)
         {
             if (!PreparationJson.TryNumber(record, "rootFaceMm", out var rootFace) || rootFace < 0)
                 return "rootFaceMm must be a number of 0 or more";
-            if (Math.Abs(depth + rootFace - thicknessMm) > RootFaceToleranceMm + 1e-9)
-                return $"front depth + back depth + rootFaceMm is {PreparationJson.Text(depth + rootFace)}, not the plate thickness {PreparationJson.Text(thicknessMm)}";
+            if (thicknessMm is { } whole && Math.Abs(depth + rootFace - whole) > RootFaceToleranceMm + 1e-9)
+                return $"front depth + back depth + rootFaceMm is {PreparationJson.Text(depth + rootFace)}, not the {steel} thickness {PreparationJson.Text(whole)}";
         }
-        preparation = new EdgePreparation(id, (int)edge, front, back);
         return null;
     }
 
@@ -341,7 +365,22 @@ public sealed class PlateHole
     /// A bolt's `holeEffects` entry. Centre and unit axis are in plate coordinates, with w from the
     /// mid-plane. Null when the hole passes beside the plate. A slanted hole gets its widest radius.
     /// </summary>
-    public static PlateHole? FromBolt(string id, double[] centre, double[] axis, double diameterMm, double thicknessMm)
+    public static PlateHole? FromBolt(string id, double[] centre, double[] axis, double diameterMm, double thicknessMm) =>
+        Through($"bolt hole `{id}`", centre, axis, diameterMm, thicknessMm, null);
+
+    /// <summary>A cylinder cut that runs `reachMm` along its unit axis from its centre. Null when it misses the steel.</summary>
+    internal static PlateHole? FromCylinder(
+        string id, double[] centre, double[] axis, double diameterMm, double thicknessMm, double reachMm) =>
+        Through($"cylinder cut `{id}`", centre, axis, diameterMm, thicknessMm, reachMm);
+
+    /// <summary>Whether the hole meets a zone of the same plane, given by its corners.</summary>
+    internal bool Reaches(double[][] zone) =>
+        TeklaEdgePreparationPlan.InsideOrOn(From, zone)
+        || Enumerable.Range(0, zone.Length).Min(i =>
+            TeklaEdgePreparationPlan.SegmentDistance(From, To, zone[i], zone[(i + 1) % zone.Length])) <= RadiusMm + 1e-6;
+
+    static PlateHole? Through(
+        string name, double[] centre, double[] axis, double diameterMm, double thicknessMm, double? reachMm)
     {
         var radius = diameterMm / 2;
         var half = thicknessMm / 2;
@@ -357,8 +396,13 @@ public sealed class PlateHole
             (start, end) = ((-half - centre[2]) / axis[2], (half - centre[2]) / axis[2]);
             radius /= Math.Abs(axis[2]);
         }
+        if (reachMm is { } reach)
+        {
+            (start, end) = (Math.Max(0, Math.Min(start, end)), Math.Min(reach, Math.Max(start, end)));
+            if (start >= end) return null;
+        }
         return new PlateHole(
-            $"bolt hole `{id}`",
+            name,
             new[] { centre[0] + axis[0] * start, centre[1] + axis[1] * start },
             new[] { centre[0] + axis[0] * end, centre[1] + axis[1] * end },
             radius);
@@ -712,14 +756,8 @@ public sealed class TeklaEdgePreparationPlan
                 EdgePoint(edge, _length[edge] + EndShift(edge, setbacks), setbacks[edge]),
                 EdgePoint(edge, StartShift(edge, setbacks), setbacks[edge]),
             };
-            foreach (var hole in _holes)
-            {
-                var distance = InsideOrOn(hole.From, removed)
-                    ? 0
-                    : Enumerable.Range(0, 4).Min(i =>
-                        SegmentDistance(hole.From, hole.To, removed[i], removed[(i + 1) % 4]));
-                if (distance <= hole.RadiusMm + 1e-6) return hole;
-            }
+            var reached = _holes.FirstOrDefault(hole => hole.Reaches(removed));
+            if (reached != null) return reached;
         }
         return null;
     }
@@ -889,7 +927,7 @@ public sealed class TeklaEdgePreparationPlan
 
     double SectionArea(double z) => Math.Abs(SignedArea(Section(Setbacks(_active, z, CutterSetback), out _)));
 
-    static double SignedArea(IReadOnlyList<double[]> points)
+    internal static double SignedArea(IReadOnlyList<double[]> points)
     {
         double twice = 0;
         for (var i = 0; i < points.Count; i++)
@@ -924,14 +962,18 @@ public sealed class TeklaEdgePreparationPlan
         return ClipAxis(polygon, 1, maxY, -1);
     }
 
-    static List<double[]> ClipAxis(List<double[]> polygon, int axis, double limit, int keep)
+    static List<double[]> ClipAxis(List<double[]> polygon, int axis, double limit, int keep) =>
+        ClipWhere(polygon, point => keep * (point[axis] - limit));
+
+    /// <summary>The part of a polygon where a linear function is not negative.</summary>
+    internal static List<double[]> ClipWhere(List<double[]> polygon, Func<double[], double> inside)
     {
         var result = new List<double[]>();
         for (var i = 0; i < polygon.Count; i++)
         {
             var a = polygon[i];
             var b = polygon[(i + 1) % polygon.Count];
-            double da = keep * (a[axis] - limit), db = keep * (b[axis] - limit);
+            double da = inside(a), db = inside(b);
             if (da >= 0) result.Add(a);
             if ((da > 0 && db < 0) || (da < 0 && db > 0))
             {
@@ -942,7 +984,7 @@ public sealed class TeklaEdgePreparationPlan
         return result;
     }
 
-    static bool InsideOrOn(double[] point, IReadOnlyList<double[]> polygon)
+    internal static bool InsideOrOn(double[] point, IReadOnlyList<double[]> polygon)
     {
         var inside = false;
         for (var i = 0; i < polygon.Count; i++)
@@ -967,7 +1009,7 @@ public sealed class TeklaEdgePreparationPlan
         return Distance(point, new[] { a[0] + dx * t, a[1] + dy * t });
     }
 
-    static double SegmentDistance(double[] a, double[] b, double[] c, double[] d)
+    internal static double SegmentDistance(double[] a, double[] b, double[] c, double[] d)
     {
         double ac = Side(a, b, c), ad = Side(a, b, d), ca = Side(c, d, a), cb = Side(c, d, b);
         if (((ac > 0 && ad < 0) || (ac < 0 && ad > 0)) && ((ca > 0 && cb < 0) || (ca < 0 && cb > 0))) return 0;

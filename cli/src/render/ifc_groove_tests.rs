@@ -10,6 +10,7 @@ use super::extrusion_tests::{Entity, index, numbers, reference, references, stri
 use super::tests::connection_scene;
 use super::{BuildResult, ifc_write, try_build_ifc, validate_scene};
 use crate::render::edge_prep::Mesh;
+use crate::render::edge_prep::member_tests::{channel_column, extent, flange_joint, sloped_joint};
 use crate::render::edge_prep::tests::{
     PLACED_CORNERS, change, crowded, has_point, joint, near, one_sided, placed, unequal, volume,
     wide_baseline, wide_baseline_scene,
@@ -514,4 +515,191 @@ fn a_weld_without_its_bevel_is_written_with_a_warning() {
     let warning = row(out["warnings"].as_array().unwrap(), "W1");
     assert_eq!(warning["code"], "groove-preparation-missing");
     assert_eq!(warning["kind"], "weld");
+}
+
+// ───────────────────────────── member ends ─────────────────────────────
+
+/// The only solid of one bevelled side, which must cut `steel`.
+fn end_tool(entities: &Entities, steel: i64, name: &str) -> Mesh {
+    let feature = product(entities, "IFCVOIDINGFEATURE", name);
+    assert_eq!(entities[&feature].args[8], ".EDGE.", "{name}");
+    let cuts_steel = entities.values().any(|e| {
+        e.name == "IFCRELVOIDSELEMENT"
+            && reference(&e.args[4]) == steel
+            && reference(&e.args[5]) == feature
+    });
+    assert!(cuts_steel, "{name}");
+    let mut tools = solids(entities, feature);
+    assert_eq!(tools.len(), 1, "{name}");
+    assert!(volume(&tools[0]) > 0.0, "{name}");
+    tools.remove(0)
+}
+
+#[test]
+fn a_member_end_is_cut_by_its_own_feature() {
+    let out = ifc_write(&json!({ "scene": flange_joint() }), true).unwrap();
+    let emitted = out["emitted"].as_array().unwrap();
+    let preparation = row(emitted, "B1-prep-1");
+    assert_eq!(preparation["kind"], "edge-preparation");
+    assert_eq!(preparation["parentId"], "B1");
+    assert_eq!(preparation["entityType"], "IfcVoidingFeature");
+    assert_eq!(preparation["features"].as_array().unwrap().len(), 1);
+    assert_eq!(preparation["features"][0]["side"], "front");
+    assert_eq!(row(emitted, "W2")["fit"], "checked");
+    let warnings = out["warnings"].as_array().unwrap();
+    assert_eq!(row(warnings, "W2")["code"], "web-in-the-way");
+
+    let built = build(&flange_joint());
+    let entities = index(&built.doc);
+    let beam = product(&entities, "IFCBEAM", "B1");
+    let tool = end_tool(&entities, beam, "B1-prep-1 front");
+    // The slope runs from (10, 188) to (10 + 12 tan 30, 200); the tool reaches 1 mm past the steel
+    // above, on both sides and in front of the end.
+    for y in [-91.0, 91.0] {
+        assert!(has_point(&tool, [10.0, y, 188.0]));
+        assert!(has_point(&tool, [16.928_203_230, y, 200.0]));
+    }
+    for (axis, [low, high]) in [
+        (0, [9.0, 16.928_203]),
+        (1, [-91.0, 91.0]),
+        (2, [188.0, 201.0]),
+    ] {
+        near(extent(&tool, axis)[0], low, 1.0e-5);
+        near(extent(&tool, axis)[1], high, 1.0e-5);
+    }
+
+    let feature = product(&entities, "IFCVOIDINGFEATURE", "B1-prep-1 front");
+    let own = properties(&entities, feature, "Pset_AWARE_EdgePreparation");
+    for (name, value) in [
+        ("preparationId", "IFCIDENTIFIER('B1-prep-1')"),
+        ("end", "IFCLABEL('start')"),
+        ("part", "IFCLABEL('topFlange')"),
+        ("side", "IFCLABEL('front')"),
+        ("form", "IFCLABEL('bevel')"),
+        ("depthMm", "IFCLENGTHMEASURE(12.0)"),
+        ("angleDeg", "IFCREAL(30.0)"),
+        ("rootFaceMm", "IFCLENGTHMEASURE(2.0)"),
+    ] {
+        assert_eq!(own[name], value, "{name}");
+    }
+    assert!(!own.contains_key("edge"));
+
+    // The GUIDs come from the ids, not from the place in the scene.
+    let mut longer = flange_joint();
+    longer["elements"].as_array_mut().unwrap().insert(
+        0,
+        json!({ "id": "M0", "kind": "member", "from": [0,900,0], "to": [500,900,0],
+                "section": { "w": 100, "d": 100 } }),
+    );
+    assert_eq!(row(&build(&longer).emitted, "B1-prep-1"), preparation);
+}
+
+#[test]
+fn the_weld_of_a_flange_has_the_volumes_of_the_plan() {
+    let entities = index(&build(&flange_joint()).doc);
+    let weld = product(&entities, "IFCFASTENER", "Groove weld W2");
+    let volumes: Vec<f64> = solids(&entities, weld).iter().map(volume).collect();
+    // The fillet stands on the groove, so the two are one solid.
+    assert_eq!(volumes.len(), 1);
+    // (6 x 14 + 0.5 x 12 x 12 tan 30) x 180 for the groove, and 0.5 x 14 x 14 x 180 for the fillet.
+    near(volumes[0], 22_602.459 + 17_640.0, 0.01);
+}
+
+#[test]
+fn an_inner_bevel_never_cuts_past_the_flange() {
+    let mut scene = flange_joint();
+    let inner = json!({ "form": "bevel", "depthMm": 4, "angleDeg": 45 });
+    let preparation = "/elements/0/endPreparations/0";
+    change(&mut scene, &format!("{preparation}/back"), Some(inner));
+    let outer_depth = format!("{preparation}/front/depthMm");
+    change(&mut scene, &outer_depth, Some(json!(8)));
+    let built = build(&scene);
+    let entities = index(&built.doc);
+    let beam = product(&entities, "IFCBEAM", "B1");
+    // The inner face of the flange is at z = 186; below it is only web.
+    let tool = end_tool(&entities, beam, "B1-prep-1 back");
+    near(extent(&tool, 2)[0], 186.0, 1.0e-6);
+    near(extent(&tool, 2)[1], 190.0, 1.0e-6);
+    near(extent(&tool, 0)[1], 14.0, 1.0e-6);
+    end_tool(&entities, beam, "B1-prep-1 front");
+
+    let preparation = row(&built.emitted, "B1-prep-1");
+    assert_eq!(preparation["features"].as_array().unwrap().len(), 2);
+    let warning = row(&built.weld_warnings, "B1-prep-1");
+    assert_eq!(warning["code"], "web-in-the-way");
+    assert_eq!(warning["kind"], "edge-preparation");
+    assert_eq!(warning["parentId"], "B1");
+}
+
+#[test]
+fn a_column_and_a_plumb_cut_end_are_bevelled_where_they_are() {
+    // The column runs from (0, 0, 2000) down, its `w` along X and its `d` along -Y, so the slope of
+    // the top flange starts 10 deep at y = -90 and reaches y = -100 at z = 1990.
+    let built = build(&channel_column());
+    assert!(built.unsupported.is_empty(), "{:?}", built.unsupported);
+    let entities = index(&built.doc);
+    let column = product(&entities, "IFCCOLUMN", "C2");
+    let top = end_tool(&entities, column, "T front");
+    assert!(has_point(&top, [41.0, -90.0, 2000.0]));
+    assert!(has_point(&top, [41.0, -100.0, 1990.0]));
+    let web = end_tool(&entities, column, "V front");
+    assert!(has_point(&web, [-32.0, -88.0, 1995.0]));
+    near(extent(&web, 1)[0], -88.0, 1.0e-6);
+    near(extent(&web, 1)[1], 88.0, 1.0e-6);
+
+    // The root line of the sloped beam's top flange, on the cut at x = 200.
+    let built = build(&sloped_joint());
+    assert!(built.unsupported.is_empty(), "{:?}", built.unsupported);
+    assert_eq!(row(&built.emitted, "W2")["fit"], "checked");
+    let entities = index(&built.doc);
+    let beam = product(&entities, "IFCBEAM", "B1");
+    let tool = end_tool(&entities, beam, "B1-prep-1 front");
+    assert!(has_point(&tool, [200.0, 91.0, 385.0]));
+    end_tool(&entities, beam, "B1-prep-2 front");
+}
+
+#[test]
+fn an_end_that_cannot_be_bevelled_stays_square_by_name() {
+    for (field, value, code) in [
+        (
+            "/elements/0/endPreparations/0/plane/origin",
+            Some(json!([60, 0, 0])),
+            "end-not-cut",
+        ),
+        (
+            "/elements/0/xsection",
+            None,
+            "edge-preparation-not-possible",
+        ),
+    ] {
+        let mut scene = flange_joint();
+        change(&mut scene, field, value);
+        let built = build(&scene);
+        assert!(built.failed.is_empty(), "{:?}", built.failed);
+        assert_eq!(built.unsupported.len(), 1, "{:?}", built.unsupported);
+        let left = row(&built.unsupported, "B1-prep-1");
+        assert_eq!(left["code"], code);
+        assert_eq!(left["parentId"], "B1");
+        let message = left["message"].as_str().unwrap();
+        assert!(message.contains("`B1-prep-1`") && message.contains("`B1`"));
+        assert!(!built.doc.contains(".EDGE."));
+        assert_eq!(built.doc.matches("IFCBEAM(").count(), 1);
+        assert_eq!(row(&built.emitted, "W2")["fit"], "not-checked");
+    }
+}
+
+#[test]
+fn a_member_with_an_empty_list_is_written_as_without_it() {
+    let mut plain = flange_joint();
+    change(&mut plain, "/elements/0/endPreparations", None);
+    plain["operations"] = json!([]);
+    let expected = build(&plain);
+    assert!(!expected.doc.contains("Pset_AWARE_EdgePreparation"));
+    for empty in [Value::Null, json!([])] {
+        let mut same = plain.clone();
+        same["elements"][0]["endPreparations"] = empty;
+        let same = build(&same);
+        assert_eq!(same.doc, expected.doc);
+        assert_eq!(same.emitted, expected.emitted);
+    }
 }

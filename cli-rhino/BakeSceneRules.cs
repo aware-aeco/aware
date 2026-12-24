@@ -159,6 +159,12 @@ internal static class BakeSceneRules
                     AddChildren(element, "holes", "opening", "plate hole", pf, seen);
                     AddChildren(element, "edgePreparations", "edge-preparation", "plate edge preparation", pf, seen);
                 }
+                else if (kind is "member" or "line" or "box")
+                {
+                    // Only a `member` is drawn here; under the other two the parent is what is missing.
+                    AddChildren(element, "endPreparations", "edge-preparation", "member end preparation", pf, seen,
+                        kind == "member" ? preparationId => EndPreparationRow(id, preparationId) : null);
+                }
             }
         }
 
@@ -399,8 +405,9 @@ internal static class BakeSceneRules
         return null;
     }
 
+    /// <param name="childRow">The row of a child whose parent IS drawn. Null when the parent is not.</param>
     static void AddChildren(JsonObject parent, string key, string kind, string label,
-                            Preflight pf, HashSet<string> seen)
+                            Preflight pf, HashSet<string> seen, Func<string, JsonObject>? childRow = null)
     {
         if (!parent.ContainsKey(key)) return;
         if (parent[key] is not JsonArray children)
@@ -419,9 +426,20 @@ internal static class BakeSceneRules
             }
             var id = Str(child, "id");
             if (AcceptId(id, kind, pf, seen))
-                pf.Unsupported.Add(Row(id, kind, "unsupported", "unsupported-parent",
-                    "parent record is unsupported by the Rhino member sink"));
+                pf.Unsupported.Add(childRow is not null
+                    ? childRow(id)
+                    : Row(id, kind, "unsupported", "unsupported-parent",
+                        "parent record is unsupported by the Rhino member sink"));
         }
+    }
+
+    /// <summary>The row of a bevelled member end: the member is drawn, the bevel is not.</summary>
+    static JsonObject EndPreparationRow(string memberId, string preparationId)
+    {
+        var row = Row(preparationId, "edge-preparation", "unsupported", "unsupported-end-preparation",
+            $"end preparation `{preparationId}` on member `{memberId}` is not made: the Rhino bake does not bevel member ends, and this one stays square");
+        row["parentId"] = memberId;
+        return row;
     }
 
     static bool AcceptId(string id, string kind, Preflight pf, HashSet<string> seen)

@@ -1984,6 +1984,17 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             row.insert("zeroFrame".into(), Value::String("vertical-seed".into()));
         }
         emitted.push(Value::Object(row));
+        if let Some(body) = prepared.member(element_index) {
+            edge_prep_ifc::emit_end_preparations(
+                &mut spf,
+                prepared_site,
+                body,
+                elem,
+                &mut emitted,
+                &mut unsupported,
+            );
+            weld_warnings.extend(edge_prep_ifc::end_warnings(body));
+        }
     }
 
     // ── Phase 4: spatial containment ──
@@ -3414,6 +3425,11 @@ fn validate_scene(scene: &Value) -> Result<(), AwareError> {
                     }
                     member_roll(el.get("rot"), &format!("{path}.rot"), "ifc write")?;
                     validate_member_labels(el, id)?;
+                    let preparations = el.get("endPreparations").and_then(Value::as_array);
+                    for (index, preparation) in preparations.into_iter().flatten().enumerate() {
+                        let preparation_path = format!("{path}.endPreparations[{index}]");
+                        require_id(preparation, &preparation_path, &mut seen)?;
+                    }
                 }
                 "rod" | "bolt-shank" => {
                     let axis = el.get("axis").and_then(Value::as_object).ok_or_else(|| {

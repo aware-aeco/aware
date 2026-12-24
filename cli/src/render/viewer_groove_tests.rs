@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 
 use super::viewer_3d_render;
 use crate::render::edge_prep::Mesh;
+use crate::render::edge_prep::member_tests::{
+    CHANNEL_COLUMN, channel_column, flange_joint, sloped_joint,
+};
 use crate::render::edge_prep::tests::{
     PLACED_CORNERS, change, crowded, has_point, joint, near, one_sided, placed, unequal, volume,
     wide_baseline, wide_baseline_scene,
@@ -513,4 +516,213 @@ fn partial_mode_leaves_out_only_the_bevel_that_cannot_be_read() {
             1.0e-3,
         );
     }
+}
+
+// ───────────────────────────── member ends ─────────────────────────────
+
+/// `w`, `d` and the length of a level beam along X.
+const LEVEL: [Vec3; 3] = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+
+/// The triangles of a member as the page places them: along `w`, `d` and its length, from `from`.
+fn member_mesh(member: &Value, axes: [Vec3; 3]) -> Mesh {
+    page_mesh(&member["_edgePrepMesh"], axes, vector(&member["from"]))
+}
+
+#[test]
+fn a_bevelled_member_end_is_drawn_and_its_weld_checked() {
+    let out = render(&flange_joint());
+    let preparation = row(&out, "emitted", "B1-prep-1");
+    assert_eq!(preparation["kind"], "edge-preparation");
+    assert_eq!(preparation["parentId"], "B1");
+    assert_eq!(preparation["renderedKind"], "bevelled-edge");
+    assert_eq!(row(&out, "emitted", "W2")["fit"], "checked");
+    assert_eq!(row(&out, "warnings", "W2")["code"], "web-in-the-way");
+    assert_eq!(out["warnings"].as_array().unwrap().len(), 1);
+
+    let drawn = embedded(&out);
+    let beam = member_mesh(&drawn["elements"][0], LEVEL);
+    // 8 388 x 2 990 - 0.5 x 12 x 12 tan 30 x 180.
+    near(volume(&beam), 25_072_637.541, 0.1);
+    for corner in [[10.0, 90.0, 188.0], [16.928_203_230, -90.0, 200.0]] {
+        assert!(has_point(&beam, corner), "{corner:?}");
+    }
+    // The fillet of 17 640 and the groove of 22 602.459, two solids in one list of triangles.
+    let weld = weld_mesh(&drawn["operations"][0]);
+    near(volume(&weld), 40_242.459, 0.01);
+    // The column has no bevel and is drawn as before.
+    assert!(drawn["elements"][1].get("_edgePrepMesh").is_none());
+}
+
+#[test]
+fn the_page_places_and_measures_the_triangles_of_a_member() {
+    let out = render(&flange_joint());
+    let html = out["html"].as_str().unwrap();
+    for code in [
+        "else if(e._edgePrepMesh){ rollFrame=orientMember(new THREE.Object3D(),e,up);",
+        "mesh=triangleMesh(e._edgePrepMesh,[f.x,f.y,f.axis],e.from,up,mat); }",
+        // Fit and maxDim take in the finished body.
+        "if(e._edgePrepMesh&&e.kind!=='plate'){ const F=memberFrame(e,up),",
+    ] {
+        assert!(html.contains(code), "{code}");
+    }
+}
+
+#[test]
+fn a_member_is_drawn_from_its_cut_and_in_its_own_axes() {
+    // The bevelled end of the sloped beam is on the cut at x = 200: 8 388 x 4 750 less the bevels of
+    // 20 620.11 and 8 158.58. The viewer draws no other part of a cut and keeps saying so.
+    let out = render(&sloped_joint());
+    assert_eq!(out["unsupported"].as_array().unwrap().len(), 1);
+    row(&out, "unsupported", "CUT");
+    assert_eq!(row(&out, "emitted", "W2")["fit"], "checked");
+    let axes = [[0.0, 1.0, 0.0], [-0.6, 0.0, 0.8], [0.8, 0.0, 0.6]];
+    let beam = member_mesh(&embedded(&out)["elements"][0], axes);
+    near(volume(&beam), 39_814_221.31, 0.1);
+    assert!(has_point(&beam, [200.0, 90.0, 385.0]));
+    let is_kept = |point: &Vec3| point[0] > 200.0 - 1.0e-6;
+    assert!(beam.positions.iter().all(is_kept));
+
+    // A channel column drawn downwards: `w` is X and `d` is -Y.
+    let out = render(&channel_column());
+    let axes = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+    let column = member_mesh(&embedded(&out)["elements"][0], axes);
+    near(volume(&column), CHANNEL_COLUMN, 0.01);
+    assert!(has_point(&column, [40.0, -100.0, 1990.0]));
+    assert_eq!(row(&out, "warnings", "U")["code"], "web-in-the-way");
+}
+
+#[test]
+fn a_y_up_member_end_is_placed_in_its_own_axes() {
+    // `flange_joint()` with its z as y and its y as -z.
+    let mut scene = flange_joint();
+    scene["meta"]["up"] = json!("y");
+    scene["elements"][1]["from"] = json!([-96, -1000, 0]);
+    scene["elements"][1]["to"] = json!([-96, 1000, 0]);
+    scene["operations"][0]["path"] = json!([[7, 200, 90], [7, 200, -90]]);
+    scene["operations"][0]["groove"]["intoDir"] = json!([0, -1, 0]);
+    let out = render(&scene);
+    assert_eq!(row(&out, "emitted", "W2")["fit"], "checked");
+    assert_eq!(row(&out, "warnings", "W2")["code"], "web-in-the-way");
+    let axes = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+    let beam = member_mesh(&embedded(&out)["elements"][0], axes);
+    near(volume(&beam), 25_072_637.541, 0.1);
+    assert!(has_point(&beam, [16.928_203_230, 200.0, 90.0]));
+}
+
+#[test]
+fn an_end_that_cannot_be_bevelled_is_drawn_square_by_name() {
+    for (field, value, code) in [
+        (
+            "/elements/0/endPreparations/0/plane/origin",
+            Some(json!([60, 0, 0])),
+            "end-not-cut",
+        ),
+        (
+            "/elements/0/xsection",
+            None,
+            "edge-preparation-not-possible",
+        ),
+    ] {
+        let mut scene = flange_joint();
+        change(&mut scene, field, value);
+        let out = render(&scene);
+        assert_eq!(out["unsupported"].as_array().unwrap().len(), 1);
+        let left = row(&out, "unsupported", "B1-prep-1");
+        assert_eq!(left["code"], code);
+        assert_eq!(left["parentId"], "B1");
+        let message = left["message"].as_str().unwrap();
+        assert!(message.contains("`B1-prep-1`") && message.contains("`B1`"));
+        row(&out, "emitted", "B1");
+        assert_eq!(row(&out, "emitted", "W2")["fit"], "not-checked");
+        let drawn = embedded(&out);
+        assert!(drawn["elements"][0].get("_edgePrepMesh").is_none());
+    }
+}
+
+#[test]
+fn both_sinks_refuse_a_malformed_end_preparation_in_the_same_words() {
+    let preparation = "/elements/0/endPreparations/0";
+    for (field, value, expected) in [
+        ("part", json!("flange"), "must be one of `topFlange`"),
+        ("edge", json!(1), "has an unknown field `edge`"),
+        (
+            "front/depthMm",
+            json!(15),
+            "goes 15 mm deep in a flange 14 mm thick",
+        ),
+        (
+            "plane/normal",
+            json!([1, 0, 0]),
+            "must point out of the member at its start",
+        ),
+    ] {
+        let mut scene = flange_joint();
+        change(&mut scene, &format!("{preparation}/{field}"), Some(value));
+        let args = json!({ "scene": scene });
+        let viewer = reason(
+            viewer_3d_render(&args, true).unwrap_err(),
+            "viewer-3d render: `",
+        );
+        let ifc = reason(ifc_write(&args, true).unwrap_err(), "ifc write: `scene.");
+        assert_eq!(viewer, ifc, "{field}");
+        assert!(viewer.contains(expected), "{field}: {viewer}");
+    }
+
+    let mut scene = flange_joint();
+    change(&mut scene, &format!("{preparation}/id"), Some(json!("C1")));
+    let args = json!({ "scene": scene });
+    let viewer = viewer_3d_render(&args, true).unwrap_err().to_string();
+    assert!(viewer.contains("must be globally unique"), "{viewer}");
+    let ifc = ifc_write(&args, true).unwrap_err().to_string();
+    assert!(ifc.contains("duplicate scene record id `C1`"), "{ifc}");
+}
+
+#[test]
+fn partial_mode_leaves_out_only_the_member_end_that_cannot_be_read() {
+    for (field, value, code) in [
+        ("end", json!("middle"), "invalid-edge-preparation"),
+        ("id", json!("B1"), "duplicate-id"),
+    ] {
+        let mut scene = flange_joint();
+        let pointer = format!("/elements/0/endPreparations/0/{field}");
+        change(&mut scene, &pointer, Some(value));
+        let good = json!({ "id": "GOOD", "end": "end", "part": "web",
+                           "front": { "form": "bevel", "depthMm": 6, "angleDeg": 45 } });
+        let list = &mut scene["elements"][0]["endPreparations"];
+        list.as_array_mut().unwrap().push(good);
+        assert!(viewer_3d_render(&json!({ "scene": scene }), true).is_err());
+
+        let out = render_partial(&scene);
+        let failed = out["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["code"], code);
+        assert_eq!(failed[0]["kind"], "edge-preparation");
+        assert_eq!(failed[0]["parentId"], "B1");
+        assert_eq!(failed[0]["path"], "elements[0].endPreparations[0]");
+        for id in ["B1", "GOOD", "C1", "W2"] {
+            row(&out, "emitted", id);
+        }
+        assert_eq!(row(&out, "emitted", "W2")["fit"], "not-checked");
+        // Only the web's bevel: 0.5 x 6 x 6 x 372 = 6 696.
+        let beam = member_mesh(&embedded(&out)["elements"][0], LEVEL);
+        near(volume(&beam), 25_073_424.0, 0.1);
+    }
+}
+
+#[test]
+fn a_member_with_an_empty_list_or_authored_triangles_is_drawn_as_before() {
+    let mut plain = flange_joint();
+    change(&mut plain, "/elements/0/endPreparations", None);
+    plain["operations"] = json!([]);
+    let expected = render(&plain);
+    assert_eq!(embedded(&expected), plain);
+
+    let mut empty = plain.clone();
+    empty["elements"][0]["endPreparations"] = json!([]);
+    assert_eq!(render(&empty)["emitted"], expected["emitted"]);
+
+    let mut fake = plain.clone();
+    fake["elements"][0]["_edgePrepMesh"] =
+        json!({ "positions": [0,0,0, 1,0,0, 0,1,0], "indices": [0,1,2] });
+    assert_eq!(embedded(&render(&fake)), plain);
 }

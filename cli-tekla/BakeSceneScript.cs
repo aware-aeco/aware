@@ -153,6 +153,9 @@ foreach (var raw in elements) {
         var holes=list(el,"holes"); if(el.ContainsKey("holes")&&holes==null)failed.Add(row(id,"opening","failed","invalid-collection","plate holes must be an array"));else if (holes!=null) foreach(var hr in holes) { var h=hr as IDictionary<string,object>; if(h==null){failed.Add(row(id,"opening","failed","invalid-record","plate hole must be an object"));continue;} string hid=str(h,"id"); if(acceptId(hid,"opening",h)) supportedOrder.Add(Tuple.Create(hid,"opening")); }
         var bevels=list(el,"edgePreparations"); if(bevels==null&&el.TryGetValue("edgePreparations",out var bevelsValue)&&bevelsValue!=null)failed.Add(row(id,"edge-preparation","failed","invalid-collection","plate edgePreparations must be an array"));else if (bevels!=null) foreach(var br in bevels) { var b=br as IDictionary<string,object>; if(b==null){failed.Add(row(id,"edge-preparation","failed","invalid-record","plate edge preparation must be an object"));continue;} string bid=str(b,"id"); if(acceptId(bid,"edge-preparation",b)) supportedOrder.Add(Tuple.Create(bid,"edge-preparation")); }
     }
+    if (kind=="member" || kind=="line" || kind=="box") {
+        var ends=list(el,"endPreparations"); if(ends==null&&el.TryGetValue("endPreparations",out var endsValue)&&endsValue!=null)failed.Add(row(id,"edge-preparation","failed","invalid-collection","member endPreparations must be an array"));else if (ends!=null) foreach(var er in ends) { var e=er as IDictionary<string,object>; if(e==null){failed.Add(row(id,"edge-preparation","failed","invalid-record","member end preparation must be an object"));continue;} string eid=str(e,"id"); if(acceptId(eid,"edge-preparation",e)) supportedOrder.Add(Tuple.Create(eid,"edge-preparation")); }
+    }
 }
 var operationById = new Dictionary<string,IDictionary<string,object>>(StringComparer.Ordinal);
 foreach (var raw in operations) {
@@ -225,6 +228,21 @@ foreach(var pair in elementById){
         else read.Add(bevel);
     }
     if(read.Count>0)bevelsByPlate[pair.Key]=read;
+}
+// Bevelled member ends follow the same rules. A member that failed above has no roll plan and is named already.
+var endBevelsByMember = new Dictionary<string,List<AwareTekla.EndPreparation>>(StringComparer.Ordinal);
+var memberSections = new Dictionary<string,AwareTekla.MemberSection>(StringComparer.Ordinal);
+foreach(var pair in elementById){
+    string memberKind=str(pair.Value,"kind").ToLowerInvariant();if(memberKind!=""&&memberKind!="member"&&memberKind!="line"&&memberKind!="box")continue;
+    var rawEnds=list(pair.Value,"endPreparations");if(rawEnds==null)continue;
+    var records=rawEnds.Cast<object>().Select(raw=>raw as IDictionary<string,object>).Where(record=>record!=null).ToList();
+    foreach(var record in records)bevelPlateById[str(record,"id")]=pair.Key;
+    if(!memberRollPlans.ContainsKey(pair.Key))continue;
+    var section=AwareTekla.MemberSection.FromMember(pair.Value);memberSections[pair.Key]=section;
+    var memberFrom=vector(list(pair.Value,"from"));var memberTo=vector(list(pair.Value,"to"));List<KeyValuePair<string,string>> endErrors;
+    var readEnds=AwareTekla.EndPreparation.ReadAll(records,new[]{memberFrom.X,memberFrom.Y,memberFrom.Z},new[]{memberTo.X,memberTo.Y,memberTo.Z},section,out endErrors);
+    foreach(var endError in endErrors)failed.Add(row(endError.Key,"edge-preparation","failed","invalid-geometry",endError.Value));
+    if(readEnds.Count>0)endBevelsByMember[pair.Key]=readEnds;
 }
 var elementKinds = elements.Cast<IDictionary<string,object>>().ToDictionary(el=>str(el,"id"),el=>str(el,"kind"),StringComparer.Ordinal);
 var grooveWelds = new Dictionary<string,AwareTekla.GrooveWeld>(StringComparer.Ordinal);
@@ -326,6 +344,7 @@ foreach(var pair in elementById){string labelKind=str(pair.Value,"kind").ToLower
 // leave the work lists here, as an unsupported grid does, so none of them can stop the batch.
 var bevelPlates = new Dictionary<string,AwareTekla.PreparedPlatePlacement>(StringComparer.Ordinal);
 var bevelPlans = new List<AwareTekla.TeklaEdgePreparationPlan>();
+var memberEndPlans = new Dictionary<string,AwareTekla.TeklaMemberEndPlan>(StringComparer.Ordinal);
 bool writeBevels=AwareTekla.TeklaBevelGrooveFeature.WriterEnabled;
 if(failed.Count==0){
     foreach(var pair in bevelsByPlate){
@@ -343,10 +362,15 @@ if(failed.Count==0){
         bevelPlans.Add(plan);
         if(writeBevels)bevelPlates[pair.Key]=new AwareTekla.PreparedPlatePlacement(plan,new[]{origin.X,origin.Y,origin.Z},new[]{u.X,u.Y,u.Z},new[]{v.X,v.Y,v.Z},new[]{n.X,n.Y,n.Z});
     }
+    foreach(var pair in endBevelsByMember){
+        var memberFrom=vector(list(elementById[pair.Key],"from"));var memberTo=vector(list(elementById[pair.Key],"to"));var rollPlan=memberRollPlans[pair.Key];
+        memberEndPlans[pair.Key]=new AwareTekla.TeklaMemberEndPlan(pair.Key,new[]{memberFrom.X,memberFrom.Y,memberFrom.Z},new[]{memberTo.X,memberTo.Y,memberTo.Z},rollPlan.RolledX,rollPlan.RolledY,memberSections[pair.Key],pair.Value,operationById.Values,writeBevels);
+    }
 }
 
 AwareTekla.TeklaBevelGrooveFeature.LeaveOut(leftOutWelds,operationById,supportedOrder,unsupported,failed);
 AwareTekla.TeklaBevelGrooveFeature.LeaveOutNotWritten(writeBevels,bevelPlans,grooveWelds.Keys,operationById,supportedOrder,unsupported,failed);
+AwareTekla.TeklaBevelGrooveFeature.LeaveOut(memberEndPlans.Values.SelectMany(plan=>plan.RowsLeftOut(writeBevels)).ToList(),operationById,supportedOrder,unsupported,failed);
 if(failed.Count>0){appendBatchAborted("Batch was aborted because another supported record failed preflight.");return new{ok=false,sourceId,sceneHash,materializationHash,attemptId,emitted=new object[0],failed,unsupported,warnings};}
 
 string expectedModelPath=args!=null&&args.TryGetValue("expectedModelPath",out var expectedModelValue)?text(expectedModelValue).Trim():"";
@@ -665,6 +689,40 @@ try {
             cutter.Class=BooleanPart.BooleanOperativeClassName;cutter.Name="AWARE BOOLEAN TOOL";labelBeforeInsert(cutter);if(!cutter.Insert())throw new Exception(id+": Boolean operative tool insert failed");tagTransientAfterInsert(cutter,id+":tool");var cut=new BooleanPart{Father=parts[target],Type=BooleanPart.BooleanTypeEnum.BOOLEAN_CUT};cut.SetOperativePart(cutter);labelBeforeInsert(cut);if(!cut.Insert())throw new Exception(id+": native BooleanPart insert failed");tagAfterInsert(cut,id);if(!cutter.Delete())throw new Exception(id+": transient Boolean tool deletion failed");staged.Remove(cutter);nativeById[id]=cut;}
     }
 
+    // Member ends are bevelled last, where the end cuts and copes have left the real end. The cutters are
+    // placed on the profile Tekla has, not on the authored section; what that profile does not allow is
+    // left out by name here, and the member keeps its square end.
+    Func<Solid,Tuple<double,List<double[]>>> measureSolid = solid => {
+        var faces=new List<AwareTekla.SolidFacePolygon>();var points=new List<double[]>();var faceEnumerator=solid.GetFaceEnumerator();
+        while(faceEnumerator.MoveNext()){var face=faceEnumerator.Current as Face;if(face==null)continue;var loops=new List<List<double[]>>();var loopEnumerator=face.GetLoopEnumerator();while(loopEnumerator.MoveNext()){var loop=loopEnumerator.Current as Loop;if(loop==null)continue;var loopPoints=new List<double[]>();var vertices=loop.GetVertexEnumerator();while(vertices.MoveNext()){var p=vertices.Current as Point;if(p!=null)loopPoints.Add(new[]{p.X,p.Y,p.Z});}loops.Add(loopPoints);points.AddRange(loopPoints);}faces.Add(new AwareTekla.SolidFacePolygon(new[]{face.Normal.X,face.Normal.Y,face.Normal.Z},loops));}
+        return Tuple.Create(AwareTekla.TeklaEdgePreparationPlan.SolidVolume(faces),points);
+    };
+    foreach(var memberId in memberEndPlans.Keys.ToList()){
+        if(memberEndPlans[memberId].Kept.Count==0)continue;activeId=memberId;
+        var beam=m.SelectModelObject(new Identifier(parts[memberId].Identifier.GUID)) as Beam;if(beam==null)throw new Exception(memberId+": member GUID read-back failed before its ends are bevelled");
+        double flangeThickness=0,webThickness=0;if(!beam.GetReportProperty("PROFILE.FLANGE_THICKNESS",ref flangeThickness))flangeThickness=0;if(!beam.GetReportProperty("PROFILE.WEB_THICKNESS",ref webThickness))webThickness=0;
+        var uncut=measureSolid(beam.GetSolid(Solid.SolidCreationTypeEnum.RAW)).Item2;
+        List<Dictionary<string,object>> profileWarnings;
+        var plan=memberEndPlans[memberId].OnNativeProfile(beam.Profile.ProfileString,flangeThickness,webThickness,uncut,operationById.Values,out profileWarnings);memberEndPlans[memberId]=plan;
+        AwareTekla.TeklaBevelGrooveFeature.LeaveOut(plan.LeftOutRows,operationById,supportedOrder,unsupported,failed);
+        warnings.AddRange(profileWarnings);warnings.AddRange(plan.Warnings());
+        foreach(var preparation in plan.Kept){
+            string id=preparation.Id;activeId=id;double before=measureSolid(beam.GetSolid()).Item1;
+            foreach(var cutter in plan.Cutters.Where(candidate=>candidate.PreparationId==id)){
+                var tool=new ContourPlate();tool.Profile.ProfileString="PL"+mm(cutter.LengthMm);tool.Position.Depth=Position.DepthEnum.MIDDLE;tool.Class=BooleanPart.BooleanOperativeClassName;tool.Name="AWARE BEVEL TOOL";
+                foreach(var corner in cutter.Section)tool.AddContourPoint(new ContourPoint(new Point(corner[0],corner[1],corner[2]),new Chamfer()));
+                labelBeforeInsert(tool);if(!tool.Insert())throw new Exception(id+": bevel operative tool insert failed");tagTransientAfterInsert(tool,id+":tool");
+                var cut=new BooleanPart{Father=beam,Type=BooleanPart.BooleanTypeEnum.BOOLEAN_CUT};cut.SetOperativePart(tool);labelBeforeInsert(cut);if(!cut.Insert())throw new Exception(id+": BooleanPart bevel insert failed");tagAfterInsert(cut,id);
+                if(!tool.Delete())throw new Exception(id+": transient bevel tool deletion failed");staged.Remove(tool);
+                List<Tuple<string,string>> sideCuts;if(!bevelCutsById.TryGetValue(id,out sideCuts))bevelCutsById[id]=sideCuts=new List<Tuple<string,string>>();sideCuts.Add(Tuple.Create(cutter.Side,cut.Identifier.GUID.ToString()));
+            }
+            beam=m.SelectModelObject(new Identifier(parts[memberId].Identifier.GUID)) as Beam;if(beam==null)throw new Exception(id+": bevelled member GUID read-back failed");
+            var after=measureSolid(beam.GetSolid());Dictionary<string,object> partlyCut;
+            string solidDifference=plan.NativeDifference(id,before,after.Item1,after.Item2,out partlyCut);if(solidDifference!=null)throw new Exception(solidDifference);
+            if(partlyCut!=null)warnings.Add(partlyCut);
+        }
+    }
+
     // Structural grids are inserted without modifying similarly named user grids.
     foreach(var pair in referenceById){string id=pair.Key;activeId=id;var rf=pair.Value;var origin=list(rf,"origin");var originPoint=point(origin);var plan=gridPlans[id];var envelope=plan.Envelope;bool isMagnetic=rf.TryGetValue("isMagnetic",out var im)&&Convert.ToBoolean(im);var g=new Grid{Name=String.IsNullOrWhiteSpace(str(rf,"name"))?id:str(rf,"name"),Origin=originPoint,CoordinateX=plan.CoordinateX,CoordinateY=plan.CoordinateY,CoordinateZ=plan.CoordinateZ,LabelX=plan.LabelX,LabelY=plan.LabelY,LabelZ=plan.LabelZ,ExtensionLeftX=plan.ExtensionLeftX,ExtensionRightX=plan.ExtensionRightX,ExtensionLeftY=plan.ExtensionLeftY,ExtensionRightY=plan.ExtensionRightY,ExtensionLeftZ=0,ExtensionRightZ=0,IsMagnetic=isMagnetic};labelBeforeInsert(g);if(!g.Insert())throw new Exception(id+": native Grid insert failed");tagAfterInsert(g,id);var rb=m.SelectModelObject(new Identifier(g.Identifier.GUID)) as Grid;if(rb==null)throw new Exception(id+": authoritative Grid GUID read-back failed");double rbXStart=plan.MinYOffsetMm-rb.ExtensionLeftX,rbXEnd=plan.MaxYOffsetMm+rb.ExtensionRightX,rbYStart=plan.MinXOffsetMm-rb.ExtensionLeftY,rbYEnd=plan.MaxXOffsetMm+rb.ExtensionRightY;if(Distance.PointToPoint(rb.Origin,originPoint)>0.1||rb.CoordinateX!=plan.CoordinateX||rb.CoordinateY!=plan.CoordinateY||rb.CoordinateZ!=plan.CoordinateZ||rb.LabelX!=plan.LabelX||rb.LabelY!=plan.LabelY||rb.LabelZ!=plan.LabelZ||Math.Abs(rbXStart-envelope.XFamilyStartMm)>0.1||Math.Abs(rbXEnd-envelope.XFamilyEndMm)>0.1||Math.Abs(rbYStart-envelope.YFamilyStartMm)>0.1||Math.Abs(rbYEnd-envelope.YFamilyEndMm)>0.1||Math.Abs(rb.ExtensionLeftZ)>0.1||Math.Abs(rb.ExtensionRightZ)>0.1||rb.IsMagnetic!=isMagnetic)throw new Exception(id+": Grid origin/coordinate/label/envelope/magnetism read-back differs from the authored grid");var nativePlanes=new List<GridPlane>();var childEnumerator=rb.GetChildren();while(childEnumerator.MoveNext()){var nativePlane=childEnumerator.Current as GridPlane;if(nativePlane!=null)nativePlanes.Add(nativePlane);}if(nativePlanes.Count!=plan.Children.Count)throw new Exception(id+": native Grid automatic plane count differs from the authored grid");foreach(var expectedChild in plan.Children){var matches=nativePlanes.Where(nativePlane=>{if(nativePlane.Label!=expectedChild.NativeLabel||nativePlane.Plane==null)return false;var normal=unit(cross(nativePlane.Plane.AxisX,nativePlane.Plane.AxisY));var expectedAxis=expectedChild.Family=="x"?new Vector(1,0,0):expectedChild.Family=="y"?new Vector(0,1,0):new Vector(0,0,1);double actualCoordinate=expectedChild.Family=="x"?nativePlane.Plane.Origin.X:expectedChild.Family=="y"?nativePlane.Plane.Origin.Y:nativePlane.Plane.Origin.Z;double expectedCoordinate=expectedChild.Family=="x"?originPoint.X+expectedChild.OffsetMm:expectedChild.Family=="y"?originPoint.Y+expectedChild.OffsetMm:originPoint.Z+expectedChild.OffsetMm;return Math.Abs(actualCoordinate-expectedCoordinate)<=0.1&&Math.Abs(dot(normal,expectedAxis))>=1-1e-9;}).ToList();if(matches.Count!=1)throw new Exception(expectedChild.Id+": native Grid automatic plane label/coordinate/orientation association differs from the parent Grid plan");nativePlanes.Remove(matches[0]);}if(nativePlanes.Count!=0)throw new Exception(id+": unmatched native Grid automatic plane remains after verification");}
 
@@ -702,7 +760,7 @@ try {
     if(scenePlaneChanged){if(!scenePlaneHandler.SetCurrentTransformationPlane(previousScenePlane))throw new Exception("failed to restore the user's prior work plane after the committed bake");scenePlaneChanged=false;}
     foreach(var item in supportedOrder){string id=item.Item1;string kind=item.Item2;var o=resolveNative(id,out var realizedBy);if(o==null)throw new Exception(id+": supported record was not classified by the materializer");var r=row(id,kind,"emitted","","");r["nativeGuid"]=o.Identifier.GUID.ToString();if(!String.IsNullOrEmpty(realizedBy))r["realizedBy"]=realizedBy;if(profileById.ContainsKey(id))r["profile"]=profileById[id];string lineRequested;if(lineProfileById.TryGetValue(id,out lineRequested)){r["profileResolution"]="placeholder-line";r["requestedProfile"]=lineRequested;r["nativeProfile"]=lineProfilePlaceholder;bool byPolicy=lineByPolicyIds.Contains(id);string lineCode=byPolicy?"profile-sent-as-line":"profile-not-in-catalogue";r["warning"]=lineCode;var lineWarning=row(id,kind,"warning",lineCode,byPolicy?"Profile \u201C"+lineRequested+"\u201D was sent as a profile-less line, as reviewed. Select it in Tekla and give it a profile.":"Profile \u201C"+lineRequested+"\u201D is not in the open Tekla model's catalogue, so this member was created as a profile-less line. Select it in Tekla and give it a profile.");lineWarning["requestedProfile"]=lineRequested;lineWarning["nativeProfile"]=lineProfilePlaceholder;warnings.Add(lineWarning);}if(memberRollById.ContainsKey(id)){r["rot"]=memberRollById[id];r["nativeRotation"]=nativeRotationById[id];r["nativeRotationOffset"]=nativeRotationOffsetById[id];}AwareTekla.TeklaDoubleAnglePlan emittedAnglePlan;List<string> legGuids;AwareTekla.TeklaMemberRollPlan emittedRollPlan;IDictionary<string,object> emittedElement;if(doubleAnglePlans.TryGetValue(id,out emittedAnglePlan)){if(!doubleAngleLegGuids.TryGetValue(id,out legGuids)||!memberRollPlans.TryGetValue(id,out emittedRollPlan)||!elementById.TryGetValue(id,out emittedElement)||legGuids.Count!=emittedAnglePlan.Legs.Length)throw new Exception(id+": double-angle bookkeeping is inconsistent after commit; the pair is in the model but cannot be reported");var emittedMeta=obj(emittedElement,"meta");string requestedProfile=str(emittedElement,"profile");if(String.IsNullOrWhiteSpace(requestedProfile)&&emittedMeta!=null)requestedProfile=str(emittedMeta,"profile");r["profile"]=requestedProfile;r["legProfile"]=emittedAnglePlan.LegProfile;r["rot"]=emittedRollPlan.NormalizedDegrees;r["nativeGuids"]=legGuids;r["legs"]=emittedAnglePlan.Legs.Select((leg,index)=>{var legRow=new Dictionary<string,object>(StringComparer.Ordinal){{"suffix",leg.Suffix},{"nativeGuid",legGuids[index]},{"reversedAxis",leg.ReversedAxis},{"offsetMm",leg.OffsetMm}};string legRotation;double legRotationOffset;if(nativeRotationById.TryGetValue(id+"#"+leg.Suffix,out legRotation))legRow["nativeRotation"]=legRotation;if(nativeRotationOffsetById.TryGetValue(id+"#"+leg.Suffix,out legRotationOffset))legRow["nativeRotationOffset"]=legRotationOffset;return (object)legRow;}).ToList();gridWarningJournal.Queue(row(id,kind,"warning","tekla-double-angle-materialized-as-pair","Tekla has no native double-angle profile, so requested `"+requestedProfile+"` was materialized as two `"+emittedAnglePlan.LegProfile+"` parts "+String.Join(" and ",legGuids.ToArray())+" separated by the authored gap."));}AwareTekla.TeklaSingleAnglePlan emittedSinglePlan;if(singleAnglePlans.TryGetValue(id,out emittedSinglePlan))r["reversedAxis"]=emittedSinglePlan.ReversedAxis;AwareTekla.TeklaMemberLabelReport labelReport;if(labelReports.TryGetValue(id,out labelReport)){labelReport.ApplyTo(r);warnings.AddRange(labelReport.Warnings(id,kind));}if(udaReports.TryGetValue(id,out var udaReport))r["udas"]=udaReport;
         List<Tuple<string,string>> emittedCuts;if(bevelCutsById.TryGetValue(id,out emittedCuts)){r["parentId"]=bevelPlateById[id];r["nativeGuid"]=emittedCuts[0].Item2;r["nativeGuids"]=emittedCuts.Select(sideCut=>sideCut.Item2).ToList();r["sides"]=emittedCuts.Select(sideCut=>(object)new Dictionary<string,object>{{"side",sideCut.Item1},{"nativeGuid",sideCut.Item2}}).ToList();}
-        AwareTekla.GrooveWeld emittedGroove;if(grooveWelds.TryGetValue(id,out emittedGroove)){var groovePlan=new AwareTekla.TeklaGrooveWeldPlan(emittedGroove);var fit=AwareTekla.GrooveFit.Check(emittedGroove,bevelPlates.Values);r["fit"]=fit.Status;if(groovePlan.NotCarriedRows.Count>0)r["notCarried"]=groovePlan.NotCarriedRows;warnings.AddRange(groovePlan.Warnings());warnings.AddRange(fit.Warnings());}
+        AwareTekla.GrooveWeld emittedGroove;if(grooveWelds.TryGetValue(id,out emittedGroove)){var groovePlan=new AwareTekla.TeklaGrooveWeldPlan(emittedGroove);var fit=AwareTekla.GrooveFit.Check(emittedGroove,bevelPlates.Values,memberEndPlans.Values);warnings.AddRange(memberEndPlans.Values.Select(endPlan=>endPlan.WebInTheWay(emittedGroove)).Where(note=>note!=null));r["fit"]=fit.Status;if(groovePlan.NotCarriedRows.Count>0)r["notCarried"]=groovePlan.NotCarriedRows;warnings.AddRange(groovePlan.Warnings());warnings.AddRange(fit.Warnings());}
         emitted.Add(r);}
     Func<IDictionary<string,object>,string> legacyMemberRole=e=>{string role=str(e,"role").ToLowerInvariant();if(String.IsNullOrEmpty(role))role=str(e,"group").ToLowerInvariant();return role;};var legacyMembers=elementById.Values.Where(e=>{string kind=str(e,"kind").ToLowerInvariant();return String.IsNullOrEmpty(kind)||kind=="member"||kind=="line"||kind=="box";}).ToList();int columns=legacyMembers.Count(e=>legacyMemberRole(e)=="column"),beams=legacyMembers.Count(e=>legacyMemberRole(e)!="column"&&legacyMemberRole(e)!="brace");string modelName;try{modelName=m.GetInfo().ModelName;}catch{modelName="Tekla model";}
     int nativeCount=nativeRecordIdByGuid.Count;

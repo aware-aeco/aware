@@ -48,7 +48,7 @@ pub(crate) fn has_point(mesh: &Mesh, point: Vec3) -> bool {
         .any(|have| length3(from_to(*have, point)) < 1.0e-6)
 }
 
-fn bevel(depth: f64, angle: f64) -> Value {
+pub(super) fn bevel(depth: f64, angle: f64) -> Value {
     json!({ "form": "bevel", "depthMm": depth, "angleDeg": angle })
 }
 
@@ -196,7 +196,7 @@ pub(crate) fn crowded() -> Value {
     })
 }
 
-fn resolved(scene: &Value) -> Resolved {
+pub(super) fn resolved(scene: &Value) -> Resolved {
     resolve(scene, false).unwrap_or_else(|error| panic!("{} {}", error.path, error.message))
 }
 
@@ -205,11 +205,11 @@ fn only_plate(record: Value) -> PlateBody {
     resolved(&scene).plates.remove(0).body
 }
 
-fn only_weld(scene: &Value) -> ResolvedWeld {
+pub(super) fn only_weld(scene: &Value) -> ResolvedWeld {
     resolved(scene).welds.remove(0)
 }
 
-fn weld_volume(weld: &ResolvedWeld) -> f64 {
+pub(super) fn weld_volume(weld: &ResolvedWeld) -> f64 {
     weld.bodies.iter().map(volume).sum()
 }
 

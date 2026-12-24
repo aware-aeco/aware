@@ -1,10 +1,11 @@
-//! Reading and checking `edgePreparations` records and groove weld operations.
+//! Reading and checking `edgePreparations` and `endPreparations` records and groove weld operations.
 
 use serde_json::{Map, Value};
 
+use super::member::part_thickness;
 use super::{
-    Backing, EdgePreparation, Form, GrooveShape, GrooveWeld, Part, RecordError, SideCut, SideKind,
-    WeldSide,
+    Backing, EdgePreparation, EndPreparation, Form, GrooveShape, GrooveWeld, MemberEnd, MemberPart,
+    Part, RecordError, SideCut, SideKind, WeldSide,
 };
 use crate::render::geom::{Vec3, add3, cross3, distance3, dot3, normalized3, scale3};
 
@@ -235,6 +236,23 @@ fn read_edge_preparation(
                 ),
             )
         })?;
+    let (front, back, root_face) = read_sides(&fields, "plate", Some(thickness))?;
+    Ok(EdgePreparation {
+        id: id.to_owned(),
+        edge,
+        front,
+        back,
+        root_face,
+    })
+}
+
+/// The `front`, the `back` and the root face of a preparation.
+type Sides = (Option<SideCut>, Option<SideCut>, Option<f64>);
+
+/// The sides of a preparation in steel of `thickness`; a member whose section cannot be bevelled
+/// has none to compare with.
+fn read_sides(fields: &Fields, steel: &str, thickness: Option<f64>) -> Result<Sides, RecordError> {
+    let path = fields.path.as_str();
     let side = |key: &str| -> Result<Option<SideCut>, RecordError> {
         let Some(side) = fields.get(key) else {
             return Ok(None);
@@ -257,14 +275,16 @@ fn read_edge_preparation(
         .flatten()
         .map(|cut| cut.depth)
         .sum();
-    if depth > thickness + DEPTH_TOLERANCE {
+    if let Some(thickness) = thickness
+        && depth > thickness + DEPTH_TOLERANCE
+    {
         return Err(RecordError::new(
             path,
-            format!("goes {depth} mm deep in a plate {thickness} mm thick"),
+            format!("goes {depth} mm deep in a {steel} {thickness} mm thick"),
         ));
     }
     let root_face = fields.optional_number("rootFaceMm", true)?;
-    if let Some(root_face) = root_face
+    if let (Some(root_face), Some(thickness)) = (root_face, thickness)
         && (depth + root_face - thickness).abs() > ROOT_FACE_TOLERANCE + 1.0e-9
     {
         return Err(fields.error(
@@ -275,13 +295,75 @@ fn read_edge_preparation(
             ),
         ));
     }
-    Ok(EdgePreparation {
+    Ok((front, back, root_face))
+}
+
+/// One record of `endPreparations` on `member`, whose axis the sink has already checked.
+pub fn parse_end_preparation(
+    value: &Value,
+    path: &str,
+    member: &Value,
+) -> Result<EndPreparation, RecordError> {
+    let fields = Fields::open(value, path.to_owned())?;
+    let id = fields.required_text("id")?;
+    read_end_preparation(value, path, id, member)
+        .map_err(|error| error.about("end preparation", id))
+}
+
+fn read_end_preparation(
+    value: &Value,
+    path: &str,
+    id: &str,
+    member: &Value,
+) -> Result<EndPreparation, RecordError> {
+    let fields = Fields::closed(
+        value,
+        path.to_owned(),
+        &["id", "end", "part", "front", "back", "rootFaceMm", "plane"],
+    )?;
+    let end = fields.required_choice("end", &MemberEnd::ALL.map(|end| (end.name(), end)))?;
+    let part = fields.required_choice("part", &MemberPart::ALL.map(|part| (part.name(), part)))?;
+    let (front, back, root_face) = read_sides(&fields, part.steel(), part_thickness(member, part))?;
+    Ok(EndPreparation {
         id: id.to_owned(),
-        edge,
+        end,
+        part,
         front,
         back,
         root_face,
+        plane: read_end_plane(&fields, end, member)?,
     })
+}
+
+/// The stated end plane as its origin and its unit normal, which must point out of the member.
+fn read_end_plane(
+    fields: &Fields,
+    end: MemberEnd,
+    member: &Value,
+) -> Result<Option<(Vec3, Vec3)>, RecordError> {
+    let Some(plane) = fields.get("plane") else {
+        return Ok(None);
+    };
+    let plane = Fields::closed(plane, fields.at("plane"), &["origin", "normal"])?;
+    let vector = |key: &str| {
+        plane.get(key).and_then(read_vector).ok_or_else(|| {
+            plane.error(key, "is required and must contain exactly 3 finite numbers")
+        })
+    };
+    let origin = vector("origin")?;
+    let normal = normalized3(vector("normal")?)
+        .ok_or_else(|| plane.error("normal", "must not have zero length"))?;
+    let point = |key: &str| member.get(key).and_then(read_vector);
+    if let (Some(from), Some(to)) = (point("from"), point("to"))
+        && let Some(axis) = normalized3(add3(to, scale3(from, -1.0)))
+        && dot3(axis, normal) * end.outward() <= SQUARE_TOLERANCE
+    {
+        return Err(plane.error(
+            "normal",
+            format!("must point out of the member at its {}", end.name()),
+        ));
+    }
+    Ok(Some((origin, normal)))
 }
 
 /// A `weldType:"groove"` operation. References to other records are checked by the caller.

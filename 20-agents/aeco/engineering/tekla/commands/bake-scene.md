@@ -24,6 +24,16 @@ with code `edge-preparation-not-possible` and the cause: it would use up an edge
 break the outline, or reach a plate hole or bolt hole. A malformed bevel or
 groove weld is an error and stops the batch before anything is written.
 
+Bevelled member ends (`endPreparations` on a member) are **not written yet**
+either. The member is placed with a square end, and each valid bevel is listed in
+`unsupported` with the same code `tekla-bevel-groove-not-written` and its member
+as `parentId`. One that cannot be made is listed with the cause: code
+`edge-preparation-not-possible` when the section has no such flange or web (a
+double angle, for example), or when the bevel would leave no steel or reach a bolt
+hole or cylinder cut; code `end-not-cut` when its `plane` is neither the end of
+the member nor a face of a box cut there. A malformed record is an error, as for
+a plate.
+
 A Tekla weld joins one part to one other part. A fillet or groove weld whose
 `mainId` or `secondaryId` is an element that Tekla does not hold as one part is
 listed in `unsupported` with code `tekla-weld-participant-not-one-part`, and the

@@ -1042,7 +1042,9 @@ commands:
           bolt-shank, washer, nut, and bolt-head. Supported operations are bolt-array,
           weld, and finite cylindrical boolean-cut. A weld to an element that Tekla does not
           hold as one part (a double-angle member, a mesh, an extrusion) is left out and named
-          in `unsupported`. Structural grids include stable-id
+          in `unsupported`. Bevelled plate edges (`edgePreparations`), bevelled member ends
+          (`endPreparations`) and groove welds are checked but not written yet: each is named
+          in `unsupported` and the part is placed square. Structural grids include stable-id
           X/Y axes and elevation levels. Per-axis startMm/endMm values are preserved
           by the tightest non-truncating shared Tekla Grid envelope; when that native
           rectangle extends one or more authored axes, the result carries a

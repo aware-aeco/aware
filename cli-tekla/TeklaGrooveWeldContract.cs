@@ -189,6 +189,61 @@ public sealed class GrooveWeld
     public double RootFaceMm =>
         Math.Max(0, JointThicknessMm - (Arrow?.DepthMm ?? 0) - (Other?.DepthMm ?? 0));
 
+    /// <summary>
+    /// The weld's section as closed outlines of [across, depth] points: each groove, the root zone of a
+    /// complete penetration weld, and each fillet. They meet without overlap.
+    /// </summary>
+    internal List<List<double[]>> SectionBodies()
+    {
+        var half = RootOpeningMm / 2;
+        var bodies = new List<List<double[]>>();
+        foreach (var isArrow in new[] { true, false })
+        {
+            var side = isArrow ? Arrow : Other;
+            if (side == null) continue;
+            var surface = isArrow ? 0 : JointThicknessMm;
+            var outward = isArrow ? -1 : 1;
+            var setback = side.Prepares("main") ? side.Face!.MaxSetbackMm : 0;
+            if (side.IsGroove)
+            {
+                var body = Slope(side, "main");
+                var secondary = Slope(side, "secondary");
+                secondary.Reverse();
+                body.AddRange(secondary);
+                bodies.Add(body);
+
+                List<double[]> Slope(GrooveSide groove, string part)
+                {
+                    var away = part == "main" ? -1 : 1;
+                    var profile = groove.Prepares(part)
+                        ? groove.Face!.Profile(PreparationFace.ArcDeviationMm)
+                        : new[] { new[] { 0.0, 0 }, new[] { groove.DepthMm, 0 } };
+                    return profile.Select(point => new[]
+                    {
+                        away * (half + point[1]), surface - outward * (groove.DepthMm - point[0]),
+                    }).ToList();
+                }
+            }
+            var leg = side.IsGroove ? side.ReinforcingFilletMm : side.LegMm;
+            if (!(leg > 0)) continue;
+            // A fillet lies on the secondary part and stands against the main part.
+            var x = -half - setback;
+            bodies.Add(new List<double[]>
+            {
+                new[] { x, surface }, new[] { x + leg, surface }, new[] { x, surface + outward * leg },
+            });
+        }
+        if (IsComplete && RootFaceMm > 0)
+        {
+            double top = Arrow?.DepthMm ?? 0, bottom = top + RootFaceMm;
+            bodies.Add(new List<double[]>
+            {
+                new[] { -half, top }, new[] { half, top }, new[] { half, bottom }, new[] { -half, bottom },
+            });
+        }
+        return bodies;
+    }
+
     /// <param name="operation">The weld operation as authored.</param>
     /// <param name="elementIds">Ids of every element in the scene.</param>
     /// <param name="preparationIds">Ids of every edge preparation in the scene.</param>
@@ -493,32 +548,34 @@ public sealed class GrooveFit
         return rows;
     }
 
-    public static GrooveFit Check(GrooveWeld weld, IEnumerable<PreparedPlatePlacement> plates)
+    public static GrooveFit Check(
+        GrooveWeld weld,
+        IEnumerable<PreparedPlatePlacement> plates,
+        IEnumerable<TeklaMemberEndPlan>? members = null)
     {
         var fit = new GrooveFit(weld);
-        fit.Run(plates.ToList());
+        fit.Run(plates.ToList(), members?.ToList() ?? new List<TeklaMemberEndPlan>());
         return fit;
     }
 
-    void Run(List<PreparedPlatePlacement> plates)
+    void Run(List<PreparedPlatePlacement> plates, List<TeklaMemberEndPlan> members)
     {
         var links = new List<Link>();
         var leftOut = false;
         foreach (var id in _weld.PreparationIds)
         {
-            var plate = plates.FirstOrDefault(candidate => candidate.Plan.Find(id) != null);
-            var preparation = plate?.Plan.Find(id);
-            if (plate == null || preparation == null || !plate.Plan.IsKept(preparation))
+            var link = PlateLink.Find(plates, id) ?? MemberLink.Find(members, id);
+            if (link == null)
             {
                 leftOut = true;
                 _unprepared.Add($"linked bevel `{id}` was left out");
                 continue;
             }
-            links.Add(new Link(plate, preparation));
-            if (plate.Plan.PlateId != _weld.MainId && plate.Plan.PlateId != _weld.SecondaryId)
-                _differences.Add($"bevel `{id}` is on plate `{plate.Plan.PlateId}`, which is neither part of the weld");
+            links.Add(link);
+            if (!IsPart(link))
+                _differences.Add($"bevel `{id}` is on {link.PartKind} `{link.PartId}`, which is neither part of the weld");
         }
-        // The plate has a square edge there, so there is nothing left to compare.
+        // The steel has a square edge there, so there is nothing left to compare.
         if (leftOut)
         {
             _differences.Clear();
@@ -536,7 +593,7 @@ public sealed class GrooveFit
             {
                 if (!side.Prepares(part)) continue;
                 var partId = part == "main" ? _weld.MainId : _weld.SecondaryId;
-                var candidates = links.Where(link => link.Plate.Plan.PlateId == partId).ToList();
+                var candidates = links.Where(link => link.PartId == partId).ToList();
                 if (candidates.Count == 0)
                 {
                     _unprepared.Add($"the {(isArrow ? "arrow" : "other")} side slopes into {part} part `{partId}`, which has no linked bevel");
@@ -549,7 +606,7 @@ public sealed class GrooveFit
                     foreach (var link in candidates)
                     {
                         var outward = part == "main" ? -1 : 1;
-                        if (RunsAlong(link, _weld.Segments[i], outward)) atJoint.Add(link.Preparation.Id);
+                        if (RunsAlong(link, _weld.Segments[i], outward)) atJoint.Add(link.PreparationId);
                         var comparison = Compare(link, side.Face!, i, isArrow, outward);
                         if (best == null || comparison.Rank < best.Rank) best = comparison;
                     }
@@ -561,56 +618,43 @@ public sealed class GrooveFit
         }
         foreach (var link in links)
         {
-            if (link.Plate.Plan.PlateId != _weld.MainId && link.Plate.Plan.PlateId != _weld.SecondaryId) continue;
+            if (!IsPart(link)) continue;
             // Partial penetration may leave a bevel open; complete penetration fills every one.
-            if (!_weld.IsComplete && atJoint.Contains(link.Preparation.Id)) continue;
-            if (link.Preparation.Front != null && !used.Contains(link.FaceKey(true)))
-                _differences.Add($"the front bevel of `{link.Preparation.Id}` is not part of this weld");
-            if (link.Preparation.Back != null && !used.Contains(link.FaceKey(false)))
-                _differences.Add($"the back bevel of `{link.Preparation.Id}` is not part of this weld");
+            if (!_weld.IsComplete && atJoint.Contains(link.PreparationId)) continue;
+            if (link.Face(true) != null && !used.Contains(link.FaceKey(true)))
+                _differences.Add($"the front bevel of `{link.PreparationId}` is not part of this weld");
+            if (link.Face(false) != null && !used.Contains(link.FaceKey(false)))
+                _differences.Add($"the back bevel of `{link.PreparationId}` is not part of this weld");
         }
         Status = _differences.Count > 0 ? "differs" : compared && _unprepared.Count == 0 ? "checked" : "not-checked";
     }
 
+    bool IsPart(Link link) => link.PartId == _weld.MainId || link.PartId == _weld.SecondaryId;
+
     // Whether the bevel is meant for this segment at all, however far it is off in detail.
-    static bool RunsAlong(Link link, GrooveSegment segment, int outward)
-    {
-        var plan = link.Plate.Plan;
-        var edge = link.Preparation.Edge;
-        return Math.Abs(GrooveWeld.Dot(link.Plate.Direction(plan.EdgeAlong(edge)), segment.Direction)) >= SameRunCosine
-            && GrooveWeld.Dot(link.Plate.Direction(plan.EdgeInward(edge)), segment.Across) * outward >= SameRunCosine;
-    }
+    static bool RunsAlong(Link link, GrooveSegment segment, int outward) =>
+        Math.Abs(GrooveWeld.Dot(link.Along, segment.Direction)) >= SameRunCosine
+        && GrooveWeld.Dot(link.Inward, segment.Across) * outward >= SameRunCosine;
 
     // `outward` is the way the bevel recedes along acrossDir: -1 on the main part, +1 on the secondary part.
     Comparison Compare(Link link, PreparationFace wanted, int index, bool isArrow, int outward)
     {
-        var plan = link.Plate.Plan;
-        var preparation = link.Preparation;
         var segment = _weld.Segments[index];
-        var edge = preparation.Edge;
-        var along = link.Plate.Direction(plan.EdgeAlong(edge));
-        var name = $"bevel `{preparation.Id}`";
-        var arrowNormal = -GrooveWeld.Dot(link.Plate.Normal, segment.Into);
+        var name = $"bevel `{link.PreparationId}`";
+        var arrowNormal = -GrooveWeld.Dot(link.Normal, segment.Into);
         var front = (isArrow ? arrowNormal : -arrowNormal) > 0;
         var result = new Comparison(link.FaceKey(front));
 
-        var parallel = GrooveWeld.Dot(along, segment.Direction);
-        if (Math.Abs(parallel) < ParallelCosine)
+        if (Math.Abs(GrooveWeld.Dot(link.Along, segment.Direction)) < ParallelCosine)
             return result.Stop(3, $"{name} does not run along path segment {index}");
         if (Math.Abs(arrowNormal) < ParallelCosine
-            || GrooveWeld.Dot(link.Plate.Direction(plan.EdgeInward(edge)), segment.Across) * outward < ParallelCosine)
+            || GrooveWeld.Dot(link.Inward, segment.Across) * outward < ParallelCosine)
             return result.Stop(2, $"{name} does not face path segment {index}");
-        var face = front ? preparation.Front : preparation.Back;
+        var face = link.Face(front);
         if (face == null)
             return result.Stop(1, $"{name} is not on the {(isArrow ? "arrow" : "other")} side of the weld");
 
-        var half = plan.ThicknessMm / 2;
-        var edgeStart = plan.EdgeStart(edge);
-        var root = link.Plate.ToWorld(new[]
-        {
-            edgeStart[0], edgeStart[1], front ? half - face.DepthMm : face.DepthMm - half,
-        });
-        var offset = GrooveWeld.Minus(root, segment.Start);
+        var offset = GrooveWeld.Minus(link.Root(front), segment.Start);
         var gap = outward * GrooveWeld.Dot(offset, segment.Across);
         if (Math.Abs(gap - _weld.RootOpeningMm / 2) > ToleranceMm)
             result.Differences.Add($"{name} is {PreparationJson.Text(gap)} mm from the path, not half the root opening ({PreparationJson.Text(_weld.RootOpeningMm / 2)} mm)");
@@ -629,11 +673,10 @@ public sealed class GrooveFit
 
         // The bevelled face gets shorter or longer with height where edges meet at a corner, and so does the
         // weld where its path turns, so both ends of the slope are compared.
-        var edgeBase = GrooveWeld.Dot(GrooveWeld.Minus(link.Plate.ToWorld(new[] { edgeStart[0], edgeStart[1], 0 }), segment.Start), segment.Direction);
         foreach (var h in new[] { 0, Math.Min(face.DepthMm, wanted.DepthMm) })
         {
-            var range = plan.AlongRange(edge, front ? plan.ThicknessMm - face.DepthMm + h : face.DepthMm - h);
-            double first = edgeBase + parallel * range[0], second = edgeBase + parallel * range[1];
+            var range = link.RangeOn(segment, front, h);
+            double first = range[0], second = range[1];
             var across = outward * (_weld.RootOpeningMm / 2 + wanted.SetbackAt(h));
             if (Math.Min(first, second) <= CornerShift(index, -1, across) + ToleranceMm
                 && Math.Max(first, second) >= segment.LengthMm + CornerShift(index, 1, across) - ToleranceMm)
@@ -660,17 +703,111 @@ public sealed class GrooveFit
         return Math.Abs(turn) < 1e-6 ? 0 : across * (1 - GrooveWeld.Dot(segment.Across, other.Across)) / turn;
     }
 
-    sealed class Link
+    /// <summary>One linked bevel in the world, on a plate edge or a member end.</summary>
+    abstract class Link
     {
-        internal Link(PreparedPlatePlacement plate, EdgePreparation preparation)
+        protected Link(string partKind, string partId, string preparationId)
         {
-            Plate = plate;
-            Preparation = preparation;
+            PartKind = partKind;
+            PartId = partId;
+            PreparationId = preparationId;
         }
 
-        internal PreparedPlatePlacement Plate { get; }
-        internal EdgePreparation Preparation { get; }
-        internal string FaceKey(bool front) => (front ? "front:" : "back:") + Preparation.Id;
+        internal string PartKind { get; }
+        internal string PartId { get; }
+        internal string PreparationId { get; }
+        /// <summary>Unit directions: along the root line, into the steel, and out of the front face.</summary>
+        internal abstract double[] Along { get; }
+        internal abstract double[] Inward { get; }
+        internal abstract double[] Normal { get; }
+        internal abstract PreparationFace? Face(bool front);
+        /// <summary>A point on the root line.</summary>
+        internal abstract double[] Root(bool front);
+        /// <summary>Where the bevelled face starts and ends along the segment, at a height above its root line.</summary>
+        internal abstract double[] RangeOn(GrooveSegment segment, bool front, double h);
+        internal string FaceKey(bool front) => (front ? "front:" : "back:") + PreparationId;
+    }
+
+    sealed class PlateLink : Link
+    {
+        readonly PreparedPlatePlacement _plate;
+        readonly EdgePreparation _preparation;
+
+        PlateLink(PreparedPlatePlacement plate, EdgePreparation preparation)
+            : base("plate", plate.Plan.PlateId, preparation.Id)
+        {
+            _plate = plate;
+            _preparation = preparation;
+        }
+
+        /// <summary>The bevel with this ID, or null when no plate has it or it was left out.</summary>
+        internal static Link? Find(IEnumerable<PreparedPlatePlacement> plates, string id)
+        {
+            foreach (var plate in plates)
+                if (plate.Plan.Find(id) is { } preparation)
+                    return plate.Plan.IsKept(preparation) ? new PlateLink(plate, preparation) : null;
+            return null;
+        }
+
+        internal override double[] Along => _plate.Direction(_plate.Plan.EdgeAlong(_preparation.Edge));
+        internal override double[] Inward => _plate.Direction(_plate.Plan.EdgeInward(_preparation.Edge));
+        internal override double[] Normal => _plate.Normal;
+        internal override PreparationFace? Face(bool front) => front ? _preparation.Front : _preparation.Back;
+
+        internal override double[] Root(bool front)
+        {
+            var half = _plate.Plan.ThicknessMm / 2;
+            var depth = Face(front)!.DepthMm;
+            return OnEdge(front ? half - depth : depth - half);
+        }
+
+        internal override double[] RangeOn(GrooveSegment segment, bool front, double h)
+        {
+            var depth = Face(front)!.DepthMm;
+            var edgeBase = GrooveWeld.Dot(GrooveWeld.Minus(OnEdge(0), segment.Start), segment.Direction);
+            var parallel = GrooveWeld.Dot(Along, segment.Direction);
+            return _plate.Plan.AlongRange(_preparation.Edge, front ? _plate.Plan.ThicknessMm - depth + h : depth - h)
+                .Select(along => edgeBase + parallel * along).ToArray();
+        }
+
+        double[] OnEdge(double w)
+        {
+            var start = _plate.Plan.EdgeStart(_preparation.Edge);
+            return _plate.ToWorld(new[] { start[0], start[1], w });
+        }
+    }
+
+    sealed class MemberLink : Link
+    {
+        readonly TeklaMemberEndPlan _member;
+        readonly EndPreparation _preparation;
+
+        MemberLink(TeklaMemberEndPlan member, EndPreparation preparation)
+            : base("member", member.MemberId, preparation.Id)
+        {
+            _member = member;
+            _preparation = preparation;
+            (Along, Inward, Normal) = member.Directions(preparation);
+        }
+
+        /// <summary>The bevel with this ID, or null when no member has it or it was left out.</summary>
+        internal static Link? Find(IEnumerable<TeklaMemberEndPlan> members, string id)
+        {
+            foreach (var member in members)
+                if (member.Find(id) is { } preparation)
+                    return member.IsKept(preparation) ? new MemberLink(member, preparation) : null;
+            return null;
+        }
+
+        internal override double[] Along { get; }
+        internal override double[] Inward { get; }
+        internal override double[] Normal { get; }
+        internal override PreparationFace? Face(bool front) => _member.FaceAlongEnd(_preparation, front);
+        internal override double[] Root(bool front) => _member.SlopeLine(_preparation, front, 0)[0];
+
+        internal override double[] RangeOn(GrooveSegment segment, bool front, double h) =>
+            _member.SlopeLine(_preparation, front, h)
+                .Select(point => GrooveWeld.Dot(GrooveWeld.Minus(point, segment.Start), segment.Direction)).ToArray();
     }
 
     sealed class Comparison

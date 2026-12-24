@@ -3154,6 +3154,12 @@ mod describe_tests {
         assert_builtin_capability("viewer-3d", "render", "viewer-3d.groove-weld/1");
     }
 
+    #[test]
+    fn member_end_preparation_capabilities_follow_both_builtins() {
+        assert_ifc_write_builtin_capability("ifc.write.member-end-preparation/1");
+        assert_builtin_capability("viewer-3d", "render", "viewer-3d.member-end-preparation/1");
+    }
+
     fn assert_ifc_write_builtin_capability(expected: &str) {
         assert_builtin_capability("ifc", "write", expected);
     }

@@ -152,10 +152,10 @@ internal static class BakeScene
         // addresses every record by id alone, so a collision would make two rows
         // indistinguishable to the caller.
         //
-        // Nested records are classified too. A plate's holes and edge preparations, a bolt array's
-        // instances and the hole effects inside each one, a grid's axes and levels are all
-        // addressable records with their own ids — exactly the set the Tekla sink accounts for.
-        // Leaving them out is not a smaller receipt, it is an unreconcilable one: a bake that cannot
+        // Nested records are classified too. A plate's holes and edge preparations, a member's end
+        // preparations, a bolt array's instances and the hole effects inside each one, a grid's axes
+        // and levels are all addressable records with their own ids — exactly the set the Tekla sink
+        // accounts for. Leaving them out is not a smaller receipt, it is an unreconcilable one: a bake that cannot
         // say what it did with every record cannot prove WHICH scene the model now holds, and this
         // bake is retire-and-replace keyed on that identity. Which collections a record carries is
         // decided by its KIND, so that no row is invented for an id the canonical scene never
@@ -165,6 +165,9 @@ internal static class BakeScene
             "element kind is not supported by the SketchUp sink", pf, seen,
             (record, kind) =>
             {
+                if (Array.IndexOf(MaterializedKinds, kind) >= 0)
+                    ClassifyNested(record, "endPreparations", "edge-preparation", null, null, pf, seen,
+                        preparationId => EndPreparationRow(Str(record, "id"), preparationId));
                 if (kind != "plate") return;
                 ClassifyNested(record, "holes", "opening", null, null, pf, seen);
                 ClassifyNested(record, "edgePreparations", "edge-preparation", null, null, pf, seen);
@@ -246,15 +249,16 @@ internal static class BakeScene
     /// <summary>
     /// Give every record in a nested collection its own receipt row.
     ///
-    /// None of them are materialized by this sink — their parent (a plate, a bolt array, a grid) is
-    /// not either — so they are reported `unsupported`, which is an honest answer that lets the bake
-    /// proceed. Being ABSENT is the one thing they may not be.
+    /// None of them are materialized by this sink — nor is their parent (a plate, a bolt array, a
+    /// grid), except a member, which is drawn with square ends — so they are reported `unsupported`,
+    /// which is an honest answer that lets the bake proceed. Being ABSENT is the one thing they may not be.
     /// </summary>
     /// <param name="grandchildProperty">A collection nested one level deeper inside each child — a
     /// bolt instance's `holeEffects`. Null when the child carries none.</param>
+    /// <param name="childRow">The row of a child whose parent IS drawn. Null when the parent is not.</param>
     static void ClassifyNested(JsonObject parent, string property, string childKind,
                                string? grandchildProperty, string? grandchildKind,
-                               Preflight pf, HashSet<string> seen)
+                               Preflight pf, HashSet<string> seen, Func<string, JsonObject>? childRow = null)
     {
         if (!parent.ContainsKey(property)) return;
         if (parent[property] is not JsonArray children)
@@ -273,8 +277,10 @@ internal static class BakeScene
             }
             var id = Str(child, "id");
             if (AcceptId(id, childKind, pf, seen))
-                pf.Unsupported.Add(Row(id, childKind, "unsupported", "unsupported-parent",
-                    "the parent record is not supported by the SketchUp sink"));
+                pf.Unsupported.Add(childRow is not null
+                    ? childRow(id)
+                    : Row(id, childKind, "unsupported", "unsupported-parent",
+                        "the parent record is not supported by the SketchUp sink"));
             // A rejected child id must NOT cost its grandchildren their rows. The hole effects under
             // a bolt instance are records in their own right: skipping them would leave valid ids
             // unclassified and — worse — let a duplicate among THEM go undetected. Both reference
@@ -282,6 +288,15 @@ internal static class BakeScene
             if (grandchildProperty is not null)
                 ClassifyNested(child, grandchildProperty, grandchildKind!, null, null, pf, seen);
         }
+    }
+
+    /// <summary>The row of a bevelled member end: the member is drawn, the bevel is not.</summary>
+    static JsonObject EndPreparationRow(string memberId, string preparationId)
+    {
+        var row = Row(preparationId, "edge-preparation", "unsupported", "unsupported-end-preparation",
+            $"end preparation `{preparationId}` on member `{memberId}` is not made: the SketchUp bake does not bevel member ends, and this one stays square");
+        row["parentId"] = memberId;
+        return row;
     }
 
     // ── a member's own labels (#818) ─────────────────────────────────────────

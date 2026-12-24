@@ -1,7 +1,8 @@
-//! Bevelled plate edges and groove welds in the IFC file.
+//! Bevelled plate edges, bevelled member ends and groove welds in the IFC file.
 //!
-//! A plate keeps its extrusion and its round holes. Each bevelled face is an `IfcVoidingFeature`
-//! (`EDGE`) with a closed faceted tool in the plate's frame. A groove weld is an `IfcFastener`
+//! A plate or member keeps its extrusion and its round holes. Each bevelled face is an
+//! `IfcVoidingFeature` (`EDGE`) with a closed faceted tool in the frame of the plate, or of the
+//! member with X along the section width and Z along its length. A groove weld is an `IfcFastener`
 //! (`WELD`) with its line as `Axis` and its solids as `Body`, placed with local Z out of the arrow
 //! side, so `Type1` of `Pset_FastenerWeld` is the arrow side and `Type2` the other. The geometry
 //! comes from `render::edge_prep`, which the viewer uses as well.
@@ -10,8 +11,8 @@
 
 use super::{Spf, emit_axis_placement, emit_polyline3, r, receipt_row, record_guid, s_lit};
 use crate::render::edge_prep::{
-    GrooveShape, GrooveWeld, Mesh, NOT_POSSIBLE, PlateBody, ResolvedWeld, SideCut, SideKind,
-    WeldSide, not_carried,
+    Face, GrooveShape, GrooveWeld, MemberBody, Mesh, NOT_POSSIBLE, PlateBody, ResolvedWeld,
+    SideCut, SideKind, WeldSide, not_carried,
 };
 use crate::render::geom::{Vec3, add3, cross3, dot3, normalized3, scale3};
 use serde_json::{Value, json};
@@ -158,72 +159,171 @@ fn cut_values(cut: &SideCut) -> Vec<Property> {
     values
 }
 
-/// Cut a plate's edge preparations in the `IfcPlate` `target`, one feature per prepared face, and
-/// report each preparation, those left out included.
+/// The product a preparation is cut in.
+struct Steel<'a> {
+    /// The plate's or member's record id.
+    id: &'a str,
+    product: i64,
+    /// The frame its cutting tools are in.
+    origin: Vec3,
+    axes: [Vec3; 3],
+}
+
+/// One preparation as the file shows it.
+struct Cuts<'a> {
+    id: &'a str,
+    /// Where on the steel it is, as properties.
+    place: Vec<Property>,
+    root_face: Option<f64>,
+    /// Every prepared face with the tool that cuts it.
+    sides: Vec<(Face, &'a SideCut, Mesh)>,
+}
+
+/// Cut one preparation in its steel, one feature per prepared face, and report it.
+fn emit_cuts(spf: &mut Spf, site: Site, steel: &Steel, cuts: &Cuts, emitted: &mut Vec<Value>) {
+    let mut features = Vec::with_capacity(cuts.sides.len());
+    for (face, cut, tool) in &cuts.sides {
+        let key = format!("{}\0{}", cuts.id, face.name());
+        let [x, _, z] = steel.axes;
+        let place = emit_axis_placement(spf, steel.origin, z, x, site.building);
+        let tool = solid(spf, tool);
+        let shape = body(spf, site.ctx, &[tool]);
+        let shape = spf.emit(&format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape}))"));
+        let gid = record_guid("edge-preparation", &key);
+        let name = name_with_id("", cuts.id, &format!(" {}", face.name()));
+        let feature = spf.emit(&format!(
+            "IFCVOIDINGFEATURE({},$,{},$,$,#{place},#{shape},$,.EDGE.)",
+            s_lit(&gid),
+            s_lit(&name)
+        ));
+        let relation = record_guid("void-relation", &format!("{}\0{key}", steel.id));
+        spf.emit(&format!(
+            "IFCRELVOIDSELEMENT({},$,$,$,#{},#{feature})",
+            s_lit(&relation),
+            steel.product
+        ));
+        let mut values = vec![("preparationId", identifier(cuts.id))];
+        values.extend(cuts.place.iter().cloned());
+        values.push(("side", text(face.name())));
+        values.extend(cut_values(cut));
+        if let Some(root_face) = cuts.root_face {
+            values.push(("rootFaceMm", length(root_face)));
+        }
+        let values = single_values(spf, &values);
+        property_set(spf, feature, &key, "Pset_AWARE_EdgePreparation", &values);
+        features.push(json!({
+            "side": face.name(),
+            "ifcGuid": gid,
+            "relationshipGuid": relation
+        }));
+    }
+    let mut row = receipt_row(cuts.id, "edge-preparation", "emitted");
+    row.insert("parentId".into(), steel.id.into());
+    row.insert("entityType".into(), "IfcVoidingFeature".into());
+    row.insert("voids".into(), steel.id.into());
+    row.insert("relationshipType".into(), "IfcRelVoidsElement".into());
+    row.insert("features".into(), Value::Array(features));
+    emitted.push(Value::Object(row));
+}
+
+/// The receipt row of a preparation that is not cut.
+fn left_out_row(id: &str, parent: &str, code: &str, message: String) -> Value {
+    let mut row = receipt_row(id, "edge-preparation", "unsupported");
+    row.insert("parentId".into(), parent.into());
+    row.insert("code".into(), code.into());
+    row.insert("message".into(), message.into());
+    Value::Object(row)
+}
+
+/// Cut a plate's edge preparations in the `IfcPlate` `product` and report each preparation, those
+/// left out included.
 pub(super) fn emit_preparations(
     spf: &mut Spf,
     site: Site,
     plate: &PlateBody,
-    target: i64,
+    product: i64,
     emitted: &mut Vec<Value>,
     unsupported: &mut Vec<Value>,
 ) {
-    let (origin, [u, _, normal]) = plate.frame();
-    for preparation in &plate.preparations {
-        let mut features = Vec::new();
-        for (face, cut) in preparation.sides() {
-            let Some(tool) = plate.cutting_tool(preparation, face) else {
-                continue;
-            };
-            let key = format!("{}\0{}", preparation.id, face.name());
-            let place = emit_axis_placement(spf, origin, normal, u, site.building);
-            let tool = solid(spf, &tool);
-            let shape = body(spf, site.ctx, &[tool]);
-            let shape = spf.emit(&format!("IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape}))"));
-            let gid = record_guid("edge-preparation", &key);
-            let name = name_with_id("", &preparation.id, &format!(" {}", face.name()));
-            let feature = spf.emit(&format!(
-                "IFCVOIDINGFEATURE({},$,{},$,$,#{place},#{shape},$,.EDGE.)",
-                s_lit(&gid),
-                s_lit(&name)
-            ));
-            let relation = record_guid("void-relation", &format!("{}\0{key}", plate.id));
-            spf.emit(&format!(
-                "IFCRELVOIDSELEMENT({},$,$,$,#{target},#{feature})",
-                s_lit(&relation)
-            ));
-            let mut values = vec![
-                ("preparationId", identifier(&preparation.id)),
-                ("edge", format!("IFCINTEGER({})", preparation.edge)),
-                ("side", text(face.name())),
-            ];
-            values.extend(cut_values(cut));
-            if let Some(root_face) = preparation.root_face {
-                values.push(("rootFaceMm", length(root_face)));
-            }
-            let values = single_values(spf, &values);
-            property_set(spf, feature, &key, "Pset_AWARE_EdgePreparation", &values);
-            features.push(json!({
-                "side": face.name(),
-                "ifcGuid": gid,
-                "relationshipGuid": relation
-            }));
-        }
-        let mut row = receipt_row(&preparation.id, "edge-preparation", "emitted");
-        row.insert("parentId".into(), plate.id.as_str().into());
-        row.insert("entityType".into(), "IfcVoidingFeature".into());
-        row.insert("voids".into(), plate.id.as_str().into());
-        row.insert("relationshipType".into(), "IfcRelVoidsElement".into());
-        row.insert("features".into(), Value::Array(features));
-        emitted.push(Value::Object(row));
+    let (origin, axes) = plate.frame();
+    let steel = Steel {
+        id: &plate.id,
+        product,
+        origin,
+        axes,
+    };
+    for one in &plate.preparations {
+        let cuts = Cuts {
+            id: &one.id,
+            place: vec![("edge", format!("IFCINTEGER({})", one.edge))],
+            root_face: one.root_face,
+            sides: one
+                .sides()
+                .filter_map(|(face, cut)| Some((face, cut, plate.cutting_tool(one, face)?)))
+                .collect(),
+        };
+        emit_cuts(spf, site, &steel, &cuts, emitted);
     }
-    for left_out in &plate.left_out {
-        let mut row = receipt_row(&left_out.id, "edge-preparation", "unsupported");
-        row.insert("parentId".into(), plate.id.as_str().into());
-        row.insert("code".into(), NOT_POSSIBLE.into());
-        row.insert("message".into(), left_out.message().into());
-        unsupported.push(Value::Object(row));
+    unsupported.extend(
+        plate
+            .left_out
+            .iter()
+            .map(|left| left_out_row(&left.id, &plate.id, NOT_POSSIBLE, left.message())),
+    );
+}
+
+/// The same for a member's end preparations in its `IfcBeam` or `IfcColumn`.
+pub(super) fn emit_end_preparations(
+    spf: &mut Spf,
+    site: Site,
+    member: &MemberBody,
+    product: i64,
+    emitted: &mut Vec<Value>,
+    unsupported: &mut Vec<Value>,
+) {
+    let (origin, axes) = member.frame();
+    let steel = Steel {
+        id: &member.id,
+        product,
+        origin,
+        axes,
+    };
+    for one in &member.preparations {
+        let cuts = Cuts {
+            id: &one.id,
+            place: vec![
+                ("end", text(one.end.name())),
+                ("part", text(one.part.name())),
+            ],
+            root_face: one.root_face,
+            sides: one
+                .sides()
+                .filter_map(|(face, cut)| Some((face, cut, member.cutting_tool(one, face)?)))
+                .collect(),
+        };
+        emit_cuts(spf, site, &steel, &cuts, emitted);
     }
+    unsupported.extend(
+        member
+            .left_out
+            .iter()
+            .map(|left| left_out_row(&left.id, &member.id, left.code, left.message())),
+    );
+}
+
+/// The warning rows of a member's end preparations.
+pub(super) fn end_warnings(member: &MemberBody) -> impl Iterator<Item = Value> + '_ {
+    member.preparations.iter().filter_map(|one| {
+        let note = member.note(one)?;
+        Some(json!({
+            "id": one.id,
+            "parentId": member.id,
+            "reason": note.message,
+            "status": "warning",
+            "kind": "edge-preparation",
+            "code": note.code
+        }))
+    })
 }
 
 /// The ISO 2553 name of one side of a weld, in words.

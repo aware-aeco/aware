@@ -205,6 +205,85 @@ public sealed class BakeScenePreflightTests
     }
 
     [Fact]
+    public async Task AMemberEndIsNamedAsNotWrittenWhileTheWriterIsOff()
+    {
+        // The groove weld names the member's bevel, so the script must know that ID.
+        var weld = Weld("W1", "groove");
+        weld["groove"]!["preparationIds"] = JsonNode.Parse("""["END"]""");
+        var scene = Scene(weld);
+        scene["elements"]!.AsArray().Add(Member(EndBevel()));
+
+        var off = await Run(scene);
+        Assert.True(off.Ok);
+        Assert.Equal(new[] { "PL1", "PL2", "DA1", "M1" }, off.Order);
+        Assert.Equal(new[] { "MESH1", "EXT1", "W1", "END" }, Ids(off.Unsupported));
+        var row = Row(off.Unsupported, "END");
+        Assert.Equal(NotWrittenCode, row["code"]);
+        Assert.Equal("edge-preparation", row["kind"]);
+        Assert.Equal("M1", row["parentId"]);
+
+        var on = await Run(scene, writerOn: true);
+        Assert.True(on.Ok);
+        Assert.Equal(new[] { "PL1", "PL2", "DA1", "M1", "END", "W1" }, on.Order);
+        Assert.Equal(new[] { "MESH1", "EXT1" }, Ids(on.Unsupported));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMemberEndThatCannotBeMadeIsLeftOutAndTheRestIsBaked(bool writerOn)
+    {
+        // The double angle has no flange, and no cut makes the plane 100 mm into M1.
+        var scene = Scene(Weld("F1", "fillet"));
+        scene["elements"]![2]!["endPreparations"] = EndBevel("DA1-END");
+        var ends = EndBevel();
+        ends[0]!["plane"] = JsonNode.Parse("""{ "origin": [100,1000,0], "normal": [-1,0,0] }""");
+        scene["elements"]!.AsArray().Add(Member(ends));
+
+        var result = await Run(scene, writerOn);
+
+        Assert.True(result.Ok);
+        Assert.Equal(new[] { "PL1", "PL2", "DA1", "M1", "F1" }, result.Order);
+        Assert.Equal(new[] { "MESH1", "EXT1", "DA1-END", "END" }, Ids(result.Unsupported));
+        Assert.Equal("edge-preparation-not-possible", Row(result.Unsupported, "DA1-END")["code"]);
+        Assert.Equal("end-not-cut", Row(result.Unsupported, "END")["code"]);
+    }
+
+    [Theory]
+    [InlineData("""[{ "id": "END", "end": "middle", "part": "topFlange", "front": { "form": "bevel", "depthMm": 12, "angleDeg": 30 } }]""",
+        "END", "invalid-geometry", "end preparation `END`: end must be")]
+    [InlineData("""[{ "id": "END", "end": "start", "part": "topFlange", "front": { "form": "bevel", "depthMm": 15, "angleDeg": 30 } }]""",
+        "END", "invalid-geometry", "is more than the flange thickness 14")]
+    [InlineData("{}", "M1", "invalid-collection", "member endPreparations must be an array")]
+    [InlineData("[1]", "M1", "invalid-record", "member end preparation must be an object")]
+    public async Task AMalformedMemberEndStopsTheBatch(string ends, string id, string code, string reason)
+    {
+        var scene = Scene();
+        scene["elements"]!.AsArray().Add(Member(JsonNode.Parse(ends)!));
+
+        var result = await Run(scene);
+
+        Assert.False(result.Ok);
+        Assert.Equal(new[] { "MESH1", "EXT1" }, Ids(result.Unsupported));
+        var row = Row(result.Failed, id);
+        Assert.Equal(code, row["code"]);
+        Assert.Contains(reason, (string)row["message"]);
+    }
+
+    [Fact]
+    public async Task NullEndPreparationsMeanNone()
+    {
+        var scene = Scene();
+        scene["elements"]!.AsArray().Add(Member(null));
+
+        var result = await Run(scene);
+
+        Assert.True(result.Ok);
+        Assert.Equal(new[] { "PL1", "PL2", "DA1", "M1" }, result.Order);
+        Assert.Equal(new[] { "MESH1", "EXT1" }, Ids(result.Unsupported));
+    }
+
+    [Fact]
     public async Task ASceneWithoutTheNewFieldsKeepsItsReceipt()
     {
         // What 0.193.0 reports of this scene: every record placed, and nothing said about a bevel or a weld.
@@ -355,6 +434,28 @@ public sealed class BakeScenePreflightTests
 
     static JsonNode Bevel() => JsonNode.Parse(
         """[{ "id": "BEVEL", "edge": 1, "front": { "form": "bevel", "depthMm": 12, "angleDeg": 45 } }]""")!;
+
+    static JsonNode EndBevel(string id = "END")
+    {
+        var ends = JsonNode.Parse("""
+            [{ "id": "END", "end": "start", "part": "topFlange", "rootFaceMm": 2,
+               "front": { "form": "bevel", "depthMm": 12, "angleDeg": 30 } }]
+            """)!;
+        ends[0]!["id"] = id;
+        return ends;
+    }
+
+    /// <summary>An I-section along +x, 1 m beside the plates.</summary>
+    static JsonNode Member(JsonNode? endPreparations)
+    {
+        var member = JsonNode.Parse("""
+            { "id": "M1", "kind": "member", "from": [0,1000,0], "to": [3000,1000,0], "profile": "IPE400",
+              "section": { "w": 180, "d": 400 },
+              "xsection": { "shape": "i", "d": 400, "bf": 180, "tw": 9, "tf": 14 } }
+            """)!;
+        member["endPreparations"] = endPreparations;
+        return member;
+    }
 
     /// <summary>A sound weld between PL2 and PL1, less whatever is changed.</summary>
     static JsonObject Weld(string id, string weldType, params (string Field, string Part)[] parts)

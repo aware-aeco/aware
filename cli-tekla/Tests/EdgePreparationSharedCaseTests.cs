@@ -8,21 +8,26 @@ namespace AwareTekla.Tests;
 
 // Runs cli/src/render/edge_prep.cases.json, which cli/src/render/edge_prep/tests.rs runs too, so the
 // Tekla bake accepts and refuses exactly the bevels and groove welds the viewer and `ifc write` do.
+// member_end_prep.cases.json does the same for bevelled member ends, with member_tests.rs.
 public sealed class EdgePreparationSharedCaseTests
 {
-    static readonly JsonNode Document = Load();
+    static readonly Dictionary<string, JsonNode> Documents =
+        new[] { "edge_prep.cases.json", "member_end_prep.cases.json" }.ToDictionary(file => file, Load);
 
     public static IEnumerable<object[]> Names() =>
-        Document["cases"]!.AsArray().Select(node => new object[] { (string)node!["name"]! });
+        from document in Documents
+        from node in document.Value["cases"]!.AsArray()
+        select new object[] { document.Key, (string)node!["name"]! };
 
     [Theory]
     [MemberData(nameof(Names))]
-    public void TheTeklaReaderAgreesWithTheSharedCase(string name)
+    public void TheTeklaReaderAgreesWithTheSharedCase(string file, string name)
     {
-        var expected = Document["cases"]!.AsArray().Single(node => (string)node!["name"]! == name)!;
-        var scene = Scene(expected);
+        var document = Documents[file];
+        var expected = document["cases"]!.AsArray().Single(node => (string)node!["name"]! == name)!;
+        var scene = Scene(document, expected);
 
-        var problem = Read(scene, out var leftOut, out var fit, out var warnings);
+        var problem = Read(scene, out var leftOut, out var members, out var fit, out var warnings);
 
         if ((string?)expected["refused"] is { } field)
         {
@@ -31,15 +36,26 @@ public sealed class EdgePreparationSharedCaseTests
             return;
         }
         Assert.Null(problem);
-        if (expected["leftOut"] != null) Assert.Equal(Texts(expected["leftOut"]!), leftOut);
+        // A member end's case also states the code, and without `leftOut` that nothing is left out.
+        if (expected["leftOut"] is JsonArray ids) Assert.Equal(Texts(ids), leftOut);
+        else if (members.Count > 0)
+            Assert.Equal(
+                (expected["leftOut"] as JsonObject)?.Select(left => $"{left.Key}: {(string)left.Value!}").ToList() ?? new List<string>(),
+                members.SelectMany(member => member.LeftOutRows).Select(row => $"{row["id"]}: {row["code"]}").ToList());
+        if (expected["removedMm3"] is { } removed)
+            Assert.Equal(removed.GetValue<double>(),
+                members.Sum(member => member.Kept.Sum(kept => member.RemovedMm3(kept.Id))), 2);
         if (expected["fit"] != null) Assert.Equal((string)expected["fit"]!, fit);
         if (expected["warnings"] != null) Assert.Equal(Texts(expected["warnings"]!), warnings);
     }
 
     /// <summary>Why the scene is refused, without the record's own name; null when it is sound.</summary>
-    static string? Read(JsonNode scene, out List<string> leftOut, out string fit, out List<string> warnings)
+    static string? Read(
+        JsonNode scene, out List<string> leftOut, out List<TeklaMemberEndPlan> members, out string fit,
+        out List<string> warnings)
     {
         leftOut = new List<string>();
+        members = new List<TeklaMemberEndPlan>();
         fit = "";
         warnings = new List<string>();
         var elementIds = new List<string>();
@@ -49,6 +65,14 @@ public sealed class EdgePreparationSharedCaseTests
         {
             var plate = node!;
             elementIds.Add((string)plate["id"]!);
+            if (plate["endPreparations"] is JsonArray ends)
+            {
+                var member = ReadMember(scene, plate, out var memberProblem);
+                if (member == null) return memberProblem;
+                preparationIds.AddRange(ends.Select(end => (string)end!["id"]!));
+                leftOut.AddRange(member.LeftOutRows.Select(row => (string)row["id"]));
+                members.Add(member);
+            }
             if (plate["edgePreparations"] is not JsonArray records) continue;
             var outline = plate["outline"]!.AsArray().Select(point => Numbers(point!)).ToList();
             var thickness = plate["thicknessMm"]!.GetValue<double>();
@@ -70,18 +94,42 @@ public sealed class EdgePreparationSharedCaseTests
                 Numbers(frame["vDir"]!), Numbers(frame["normal"]!)));
         }
         leftOut.Sort(StringComparer.Ordinal);
+        // A lambda cannot use an out parameter.
+        var prepared = members;
         foreach (var node in scene["operations"]!.AsArray().Where(node => (string?)node!["kind"] == "weld"))
         {
             if (!GrooveWeld.TryRead(Program.JsonObjectToDictionary((JsonObject)node!)!, elementIds, preparationIds,
                     out var weld, out var error))
                 return WithoutName(error, "groove weld `W1`: ");
-            var check = GrooveFit.Check(weld!, placements);
+            var check = GrooveFit.Check(weld!, placements, members);
             fit = check.Status;
             warnings.AddRange(new TeklaGrooveWeldPlan(weld!).Warnings().Concat(check.Warnings())
+                .Concat(prepared.Select(member => member.WebInTheWay(weld!)).Where(row => row != null).Select(row => row!))
                 .Select(row => (string)row["code"]));
         }
         warnings.Sort(StringComparer.Ordinal);
         return null;
+    }
+
+    /// <summary>One member's end preparations, or null and the first reason a record is refused.</summary>
+    static TeklaMemberEndPlan? ReadMember(JsonNode scene, JsonNode element, out string? problem)
+    {
+        var member = Program.JsonObjectToDictionary((JsonObject)element)!;
+        double[] start = Numbers(element["from"]!), end = Numbers(element["to"]!);
+        var records = element["endPreparations"]!.AsArray()
+            .Select(record => (IDictionary<string, object>)Program.JsonObjectToDictionary((JsonObject)record!)!).ToList();
+        var section = MemberSection.FromMember(member);
+        var preparations = EndPreparation.ReadAll(records, start, end, section, out var errors);
+        problem = errors.Count > 0
+            ? WithoutName(errors[0].Value, $"end preparation `{errors[0].Key}`: ")
+            : null;
+        if (problem != null) return null;
+
+        var roll = new TeklaMemberRollContract().CreatePlan(start, end, element["rot"]?.GetValue<double>() ?? 0);
+        return new TeklaMemberEndPlan((string)element["id"]!, start, end, roll.RolledX, roll.RolledY, section, preparations,
+            scene["operations"]!.AsArray()
+                .Select(operation => (IDictionary<string, object>)Program.JsonObjectToDictionary((JsonObject)operation!)!),
+            false);
     }
 
     /// <summary>The scene's bolt holes through one plate, in that plate's frame, as the bake script reads them.</summary>
@@ -115,9 +163,9 @@ public sealed class EdgePreparationSharedCaseTests
         return error.Substring(name.Length);
     }
 
-    static JsonNode Scene(JsonNode expected)
+    static JsonNode Scene(JsonNode document, JsonNode expected)
     {
-        var scene = Document["scenes"]![(string)expected["scene"]!]!.DeepClone();
+        var scene = document["scenes"]![(string)expected["scene"]!]!.DeepClone();
         foreach (var change in expected["set"]!.AsObject())
         {
             var steps = change.Key.Split('/').Skip(1).ToList();
@@ -133,10 +181,10 @@ public sealed class EdgePreparationSharedCaseTests
 
     static List<string> Texts(JsonNode list) => list.AsArray().Select(text => (string)text!).ToList();
 
-    static JsonNode Load()
+    static JsonNode Load(string file)
     {
         using var cases = typeof(EdgePreparationSharedCaseTests).Assembly
-            .GetManifestResourceStream("edge_prep.cases.json")!;
+            .GetManifestResourceStream(file)!;
         return JsonNode.Parse(cases)!;
     }
 }

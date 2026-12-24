@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 0.1.10: `ifc.write` writes bevelled member ends. Each bevelled side of a member's `endPreparations` is an `IfcVoidingFeature` (`EDGE`) on the unchanged `IfcBeam`, `IfcColumn` or `IfcMember`, with `end` and `part` in `Pset_AWARE_EdgePreparation`. A bevel that the section or the geometry does not allow, or whose `plane` no end or box cut makes (`end-not-cut`), is left out and named in `unsupported`. A groove weld may name an end preparation and is then `checked` against it. `web-in-the-way` warns about a bevel on a flange's inner face and about a weld that runs through the web. The builtin advertises `ifc.write.member-end-preparation/1`. A member without the field is written as before.
+
+- `fillet-leg-short` now also warns when a fillet's leg does not pass the bevel of the secondary part. The leg must be longer than the root opening plus the setback of every slope on its side; before, only the main part's slope was counted. The warning states the distance to pass.
+
 - `ifc.write` writes bevelled plate edges and groove welds. Each bevelled side of a plate's `edgePreparations` is an `IfcVoidingFeature` (`EDGE`) on the unchanged `IfcPlate`, with its values in `Pset_AWARE_EdgePreparation`. A bevel that would use up an edge or reach a hole is left out and named in `unsupported` (`edge-preparation-not-possible`). A `weldType: "groove"` weld is an `IfcFastener` (`WELD`) with an axis, a solid, `Pset_FastenerWeld` and `Pset_AWARE_Weld`, and its receipt row says whether it fits the bevels it names. The builtin advertises `ifc.write.edge-preparation/1` and `ifc.write.groove-weld/1`. A scene that uses neither is written as before.
 
 - `ifc.write` accepts `meta.project` for native project, site, and building attributes, postal addresses, typed sets, and optional project parties. `projectFit` reports values and set collisions. The builtin advertises `ifc.write.project-info/1`. (#930)

@@ -1130,7 +1130,7 @@ const _YA=new THREE.Vector3(0,1,0);
 function cylinderBetween(a,b,r,mat,segments){ const d=b.clone().sub(a), len=d.length();
   const mesh=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,segments||32,1,false),mat);
   mesh.position.copy(a).add(b).multiplyScalar(0.5); mesh.quaternion.setFromUnitVectors(_YA,d.normalize()); return mesh; }
-// A body that arrives as finished triangles (a bevelled plate, a groove weld), in millimetres along
+// A body that arrives as finished triangles (a bevelled plate or member, a groove weld), in millimetres along
 // `axes` from `origin`. The axes keep the z-up reflection, so they are the mesh's matrix (see
 // `extrusionMesh`); each triangle keeps its own flat normal, so a bevel meets the plate in a sharp line.
 function triangleMesh(m,axes,origin,up,mat){ const pos=[]; for(const i of m.indices)pos.push(m.positions[3*i],m.positions[3*i+1],m.positions[3*i+2]);
@@ -1230,6 +1230,8 @@ function expandSceneBounds(box,S,up){ const add=P=>{if(vec3(P))box.expandByPoint
   for(const e of (S.elements||[])){ if(!e)continue; add(e.from);add(e.to);add(e.at);add(e.center); const A=axisEnds(e);if(A){const r=(e.diameterMm||0)/2;addRadius(A[0],r);addRadius(A[1],r);}
     if(e.xsection&&e.xsection.shape==='outline'&&Array.isArray(e.xsection.outer)){ // an eccentric outline can sit well off the axis: a sphere about each end holds it, whatever the roll
       const r=Math.max(0,...e.xsection.outer.map(p=>Math.hypot(p[0],p[1]))); addRadius(e.from,r);addRadius(e.to,r); }
+    if(e._edgePrepMesh&&e.kind!=='plate'){ const F=memberFrame(e,up), P=e._edgePrepMesh.positions, x=F.rx.toArray(), y=F.ry.toArray(), n=F.n.toArray();
+      for(let i=0;i+2<P.length;i+=3)add([0,1,2].map(k=>e.from[k]+x[k]*P[i]+y[k]*P[i+1]+n[k]*P[i+2])); }
     if(e.kind==='washer')addRadius(e.center,Math.max(e.outerDiameterMm/2,e.thicknessMm/2));
     if(e.kind==='nut'||e.kind==='bolt-head')addRadius(e.center,Math.max(e.acrossFlatsMm/Math.sqrt(3),e.thicknessMm/2));
     if(Array.isArray(e.positions))for(let i=0;i+2<e.positions.length;i+=3)add([e.positions[i],e.positions[i+1],e.positions[i+2]]);
@@ -1320,6 +1322,8 @@ function renderScene(S){
     else if(kind==='washer') mesh=annulusMesh(e,up,mat);
     else if(kind==='nut'||kind==='bolt-head') mesh=hexMesh(e,up,mat);
     else if(kind==='node'){ const r=(e.size||maxDim*0.012); mesh=new THREE.Mesh(new THREE.SphereGeometry(r,20,16), mat); mesh.position.copy(conv(e.at,up)); }
+    else if(e._edgePrepMesh){ rollFrame=orientMember(new THREE.Object3D(),e,up); const f=rollFrame.scene;   // bevelled ends: a finished body in the member's own frame, from `from`
+      mesh=triangleMesh(e._edgePrepMesh,[f.x,f.y,f.axis],e.from,up,mat); }
     else { const a=conv(e.from,up), b=conv(e.to,up), dir=b.clone().sub(a), len=dir.length()||thick;
       const w=(e.section&&e.section.w)||thick, d=(e.section&&e.section.d)||thick;
       mesh=new THREE.Mesh(profileGeom(e,w,d,len), mat); mesh.position.copy(a).add(b).multiplyScalar(0.5);
@@ -3436,18 +3440,29 @@ fn validate_plate(
             "renderedKind": "plate-hole"
         }));
     }
-    // Only the ids here, so a later record cannot reuse one. The records are read, and reported,
-    // once the bolt holes are known too (`edge_prep_view::classify`).
-    let preparations = object.get("edgePreparations").and_then(Value::as_array);
+    preparation_ids(object, "edgePreparations", path, ids)?;
+    Ok(rows)
+}
+
+/// Take the ids of a plate's edge preparations or a member's end preparations, so a later record
+/// cannot reuse one. The records themselves are read, and reported, once the bolt holes are known
+/// too (`edge_prep_view::classify`).
+fn preparation_ids(
+    object: &serde_json::Map<String, Value>,
+    field: &str,
+    path: &str,
+    ids: &mut HashSet<String>,
+) -> Result<(), AwareError> {
+    let preparations = object.get(field).and_then(Value::as_array);
     for (index, preparation) in preparations.into_iter().flatten().enumerate() {
-        let preparation_path = format!("{path}.edgePreparations[{index}]");
+        let preparation_path = format!("{path}.{field}[{index}]");
         record_id(
             object_at(preparation, &preparation_path)?,
             &preparation_path,
             ids,
         )?;
     }
-    Ok(rows)
+    Ok(())
 }
 
 /// The kind an element record is classified under: its own `kind`, else inferred from its geometry.
@@ -3513,6 +3528,7 @@ fn check_element(
                 "viewer-3d render",
             )?;
             validate_member_xsection(object, path)?;
+            preparation_ids(object, "endPreparations", path, ids)?;
         }
         "node" => {
             vector::<3>(object.get("at"), &format!("{path}.at"))?;
@@ -4889,16 +4905,21 @@ fn filter_elements(
             continue;
         };
         let kind = element_kind(object);
-        // A plate is judged without its holes and edge preparations; each of those is judged below
-        // against the plate.
+        // A plate is judged without its holes and edge preparations, a member without its end
+        // preparations; each of those is judged below against the plate or member.
+        let is_member = matches!(kind.as_str(), "line" | "box" | "member");
+        let nested: &[&str] = match kind.as_str() {
+            "plate" => &["holes", "edgePreparations"],
+            _ if is_member => &["endPreparations"],
+            _ => &[],
+        };
         let body_only;
-        let target = if kind == "plate"
-            && (object.contains_key("holes") || object.contains_key("edgePreparations"))
-        {
+        let target = if nested.iter().any(|field| object.contains_key(*field)) {
             body_only = {
                 let mut copy = object.clone();
-                copy.remove("holes");
-                copy.remove("edgePreparations");
+                for field in nested {
+                    copy.remove(*field);
+                }
                 copy
             };
             &body_only
@@ -4997,6 +5018,9 @@ fn filter_elements(
                 object.insert("holes".into(), Value::Array(kept_holes));
             }
             edge_prep_view::filter_preparations(&mut record, &path, &mut owned, failed);
+        }
+        if is_member {
+            edge_prep_view::filter_end_preparations(&mut record, &path, &mut owned, failed);
         }
         kept.push(record);
         origin.push(index);

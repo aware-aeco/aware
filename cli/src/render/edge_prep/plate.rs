@@ -47,11 +47,66 @@ struct Edge {
 /// A hole through the plate for the reach check: a circle swept from `a` to `b` in the plate plane,
 /// one point unless its axis is tilted.
 #[derive(Debug, Clone)]
-struct Hole {
-    id: String,
-    a: Vec2,
-    b: Vec2,
-    radius: f64,
+pub(super) struct Hole {
+    pub id: String,
+    pub a: Vec2,
+    pub b: Vec2,
+    pub radius: f64,
+}
+
+impl Hole {
+    /// The part of a round hole inside a slab, in the slab's frame with `w` from its mid-plane.
+    /// `reach` is how far the hole runs along its axis from `centre`. `None` when it misses the slab.
+    pub fn through(
+        id: &str,
+        [u, v, w]: Vec3,
+        [axis_u, axis_v, axis_w]: Vec3,
+        diameter: f64,
+        half: f64,
+        reach: [f64; 2],
+    ) -> Option<Self> {
+        // An axis in the slab's plane passes under every edge it points at, when the hole is not
+        // wholly above or below the slab.
+        let (from, to, radius) = if axis_w.abs() < 1.0e-6 {
+            if w.abs() >= half + diameter / 2.0 {
+                return None;
+            }
+            (reach[0].max(-1.0e6), reach[1].min(1.0e6), diameter / 2.0)
+        } else {
+            let (a, b) = ((-half - w) / axis_w, (half - w) / axis_w);
+            (
+                a.min(b).max(reach[0]),
+                a.max(b).min(reach[1]),
+                diameter / 2.0 / axis_w.abs(),
+            )
+        };
+        (from <= to).then(|| Self {
+            id: id.to_owned(),
+            a: [u + axis_u * from, v + axis_v * from],
+            b: [u + axis_u * to, v + axis_v * to],
+            radius,
+        })
+    }
+}
+
+/// The bolt `holeEffects` through one element: id, centre, unit axis and diameter.
+pub(super) fn bolt_holes<'a>(
+    operations: &'a [Value],
+    target: &'a str,
+) -> impl Iterator<Item = (&'a str, Vec3, Vec3, f64)> {
+    operations
+        .iter()
+        .flat_map(|operation| super::records(operation, "instances"))
+        .flat_map(|instance| super::records(instance, "holeEffects"))
+        .filter(move |effect| effect.get("targetId").and_then(Value::as_str) == Some(target))
+        .filter_map(|effect| {
+            Some((
+                effect.get("id").and_then(Value::as_str).unwrap_or_default(),
+                numbers::<3>(effect.get("center"))?,
+                numbers::<3>(effect.get("axis")).and_then(normalized3)?,
+                effect.get("diameterMm").and_then(Value::as_f64)?,
+            ))
+        })
 }
 
 /// A preparation the plate's geometry does not allow; the edge stays square.
@@ -150,7 +205,7 @@ fn sub(a: Vec2, b: Vec2) -> Vec2 {
     [a[0] - b[0], a[1] - b[1]]
 }
 
-fn numbers<const N: usize>(value: Option<&Value>) -> Option<[f64; N]> {
+pub(super) fn numbers<const N: usize>(value: Option<&Value>) -> Option<[f64; N]> {
     let list = value?.as_array().filter(|list| list.len() == N)?;
     let mut numbers = [0.0; N];
     for (slot, number) in numbers.iter_mut().zip(list) {
@@ -188,11 +243,8 @@ impl PlateBody {
             return Ok(None);
         };
         let field = format!("{path}.edgePreparations");
-        let list = match object.get("edgePreparations") {
-            None | Some(Value::Null) => return Ok(None),
-            Some(Value::Array(list)) if list.is_empty() => return Ok(None),
-            Some(Value::Array(list)) => list,
-            Some(_) => return Err(RecordError::new(field, "must be an array")),
+        let Some(list) = super::authored(object, "edgePreparations", &field)? else {
+            return Ok(None);
         };
         let mut plate = Self::square(object, path)?;
         let mut taken = vec![false; plate.outline.len()];
@@ -303,46 +355,19 @@ impl PlateBody {
 
     /// The bolt `holeEffects` through this plate, projected along each bolt's own axis.
     fn add_bolt_holes(&mut self, operations: &[Value]) {
-        for effect in operations
-            .iter()
-            .flat_map(|operation| super::records(operation, "instances"))
-            .flat_map(|instance| super::records(instance, "holeEffects"))
-            .filter(|effect| {
-                effect.get("targetId").and_then(Value::as_str) == Some(self.id.as_str())
-            })
-        {
-            let (Some(centre), Some(axis), Some(diameter)) = (
-                numbers::<3>(effect.get("center")),
-                numbers::<3>(effect.get("axis")).and_then(normalized3),
-                effect.get("diameterMm").and_then(Value::as_f64),
-            ) else {
-                continue;
-            };
-            let [u, v, w] = self.local(centre);
-            let [axis_u, axis_v, axis_w] = self.axes.map(|direction| dot3(axis, direction));
-            let half = self.thickness / 2.0;
-            // An axis in the plate's plane passes under every edge it points at, when the hole is
-            // not wholly above or below the plate.
-            let (from, to, radius) = if axis_w.abs() < 1.0e-6 {
-                if w.abs() >= half + diameter / 2.0 {
-                    continue;
-                }
-                (-1.0e6, 1.0e6, diameter / 2.0)
-            } else {
-                (
-                    (-half - w) / axis_w,
-                    (half - w) / axis_w,
-                    diameter / 2.0 / axis_w.abs(),
+        let holes: Vec<Hole> = bolt_holes(operations, &self.id)
+            .filter_map(|(id, centre, axis, diameter)| {
+                Hole::through(
+                    id,
+                    self.local(centre),
+                    self.axes.map(|direction| dot3(axis, direction)),
+                    diameter,
+                    self.thickness / 2.0,
+                    [f64::NEG_INFINITY, f64::INFINITY],
                 )
-            };
-            let id = effect.get("id").and_then(Value::as_str).unwrap_or_default();
-            self.holes.push(Hole {
-                id: id.to_owned(),
-                a: [u + axis_u * from, v + axis_v * from],
-                b: [u + axis_u * to, v + axis_v * to],
-                radius,
-            });
-        }
+            })
+            .collect();
+        self.holes.extend(holes);
     }
 
     fn local(&self, point: Vec3) -> Vec3 {
@@ -964,7 +989,7 @@ fn tidy_levels(levels: &mut Vec<f64>, half: f64) {
 }
 
 /// The distance from the segment `a`-`b` to a quad, zero when it is inside or crosses it.
-fn reaches(a: Vec2, b: Vec2, quad: &[Vec2; 4]) -> f64 {
+pub(super) fn reaches(a: Vec2, b: Vec2, quad: &[Vec2; 4]) -> f64 {
     let ring = counter_clockwise(quad.to_vec());
     if point_in_polygon(a, &ring)
         || point_in_polygon(b, &ring)

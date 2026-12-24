@@ -58,18 +58,20 @@ relative `path` and status `written`, `converted` (with the unit conversion), or
 also include set and property indexes when present. A failed value is omitted from the IFC.
 Check the writer's `ifc.write.project-info/1` capability when using an independently installed runtime.
 
-# Bevelled plate edges and groove welds
+# Bevelled plate edges, bevelled member ends and groove welds
 
-The scene records, `edgePreparations` on a plate and `weldType: "groove"` on a weld, are described in
-`viewer-3d`'s `scene-schema.md`. A scene that uses neither gives the same IFC bytes as before.
-Check for `ifc.write.edge-preparation/1` and `ifc.write.groove-weld/1` before sending them: an older
-writer leaves the edge square without saying so.
+The scene records, `edgePreparations` on a plate, `endPreparations` on a member and
+`weldType: "groove"` on a weld, are described in `viewer-3d`'s `scene-schema.md`. A scene that uses none
+of them gives the same IFC bytes as before. Check for `ifc.write.edge-preparation/1`,
+`ifc.write.member-end-preparation/1` and `ifc.write.groove-weld/1` before sending them: an older writer
+leaves the edge or end square without saying so.
 
 | Scene | IFC4 |
 |---|---|
 | plate with bevels | the same `IfcPlate`, with its extrusion and round holes |
-| each bevelled side | `IfcVoidingFeature` (`EDGE`) with a closed faceted tool, joined to the plate by `IfcRelVoidsElement`; its GlobalId comes from the preparation `id` and the side |
-| bevel values | `Pset_AWARE_EdgePreparation`: `preparationId`, `edge`, `side`, `form`, `depthMm`, `angleDeg`, `radiusMm`, `rootFaceMm` |
+| member with bevelled ends | the same `IfcBeam`, `IfcColumn` or `IfcMember`, with its extrusion |
+| each bevelled side | `IfcVoidingFeature` (`EDGE`) with a closed faceted tool, joined to the plate or member by `IfcRelVoidsElement`; its GlobalId comes from the preparation `id` and the side |
+| bevel values | `Pset_AWARE_EdgePreparation`: `preparationId`, `edge` (plate) or `end` and `part` (member), `side`, `form`, `depthMm`, `angleDeg`, `radiusMm`, `rootFaceMm` |
 | groove weld | `IfcFastener` (`WELD`) with an `Axis` line and a `Body` solid, joined to both parts by `IfcRelConnectsWithRealizingElements` |
 | arrow side / other side | `Type1`, `Surface1` / `Type2`, `Surface2` in `Pset_FastenerWeld`; the weld's local Z points out of the arrow side |
 | groove depth | `s` in `Pset_FastenerWeld`, only when every groove of the weld has the same depth |
@@ -84,7 +86,10 @@ written in IFC's words: `flush` is `plane`, `convex` is `curved` and `concave` i
 
 Each preparation has one row in `emitted` with `parentId` and its `features` (`side`, `ifcGuid`,
 `relationshipGuid`). A bevel that cannot be made is in `unsupported` with code
-`edge-preparation-not-possible` and the cause, and its edge stays square in the file. A weld's row has
+`edge-preparation-not-possible` and the cause, and its edge or end stays square in the file. The code is
+`end-not-cut` when the `plane` of a member's end preparation is neither the end of the member nor a face of
+a box `boolean-cut` on it. The tool of a flange's inner bevel stops at the inner face, so the web is never
+cut; the preparation then has a `web-in-the-way` warning. A weld's row has
 `fit` (`checked`, `differs` or `not-checked`), and `notCarried` when the solid does not show a value.
 The reasons are in `warnings` with a `code`. A malformed record stops the export before a file is
 written.

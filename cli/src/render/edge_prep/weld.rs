@@ -87,7 +87,7 @@ fn groove_face(side: &WeldSide, face: WeldFace, part: Part, weld: &GrooveWeld) -
 }
 
 /// The bodies of the section, and a note for every part of it that encloses nothing.
-fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
+pub(super) fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
     let half = weld.root_opening / 2.0;
     let thickness = weld.joint_thickness;
     let depth = |face| weld.side(face).map_or(0.0, WeldSide::depth);

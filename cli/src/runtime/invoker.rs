@@ -2302,10 +2302,13 @@ impl BuiltinInvoker {
                 "ifc.write.project-info/1",
                 "ifc.write.edge-preparation/1",
                 "ifc.write.groove-weld/1",
+                "ifc.write.member-end-preparation/1",
             ]),
-            (Some(TransportKind::Builtin), VIEWER_RENDER_HANDLER) => {
-                Some(&["viewer-3d.edge-preparation/1", "viewer-3d.groove-weld/1"])
-            }
+            (Some(TransportKind::Builtin), VIEWER_RENDER_HANDLER) => Some(&[
+                "viewer-3d.edge-preparation/1",
+                "viewer-3d.groove-weld/1",
+                "viewer-3d.member-end-preparation/1",
+            ]),
             (Some(TransportKind::Cli), ("tekla", "bake-scene"))
                 if transport
                     .cli

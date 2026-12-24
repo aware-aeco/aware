@@ -2,6 +2,7 @@
 
 ## 0.1.18
 
+- `bake-scene` recognises bevelled member ends (`endPreparations`) but does not write them yet; a later version will. Each valid one is named in `unsupported` (`tekla-bevel-groove-not-written`), one that cannot be made is named with the cause (`edge-preparation-not-possible`, or `end-not-cut` when no cut makes its plane), and the member and the rest of the scene are still baked. A malformed record is an error. No new capability is advertised.
 - `bake-scene` no longer stops for a fillet or groove weld to an element that Tekla does not hold as one part (a double-angle member, a `mesh`, an `extrusion` or another kind it does not place). The weld is named in `unsupported` (`tekla-weld-participant-not-one-part`) and the rest of the scene is baked. A malformed weld or an unknown ID is still an error.
 - `bake-scene` treats a bolt almost in a plate's plane as the viewer and `ifc.write` do when it checks a bevel, and refuses a direction too long to have a finite length.
 
