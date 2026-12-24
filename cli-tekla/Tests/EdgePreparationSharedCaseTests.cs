@@ -52,9 +52,11 @@ public sealed class EdgePreparationSharedCaseTests
         if (expected["bevelLeftMm3"] is { } left)
             Assert.Equal(left.GetValue<double>(), members.Sum(member =>
                 member.Kept.Sum(kept => member.RemovedMm3(kept.Id) - member.CutAwayMm3(kept.Id))), 2);
+        // Only a Tekla profile has root fillets, so the Rust reader has no warning about them.
         if (expected["endWarnings"] is { } endWarnings)
             Assert.Equal(Texts(endWarnings),
-                members.SelectMany(member => member.Warnings()).Select(row => (string)row["code"]).ToList());
+                members.SelectMany(member => member.Warnings()).Select(row => (string)row["code"])
+                    .Where(code => code != TeklaMemberEndPlan.RootFilletCode).ToList());
         if (expected["fit"] != null) Assert.Equal((string)expected["fit"]!, fit);
         if (expected["warnings"] != null) Assert.Equal(Texts(expected["warnings"]!), warnings);
     }

@@ -481,9 +481,10 @@ public sealed class TeklaMemberEndPlan
                 continue;
             }
             double[] root = curve[0], top = curve[curve.Count - 1];
-            // Judged just inside the steel, so a cut that ends on the bevelled face itself, or within the
-            // tolerance past it, does not count.
-            var inner = Bevel(PlaneDistanceMm);
+            // Judged just inside the steel, so a cut that ends on the bevelled face itself, or within that
+            // distance past it, does not count. On a very shallow bevel that distance is smaller, or a cut
+            // that takes the whole bevel would not count either.
+            var inner = Bevel(Math.Min(PlaneDistanceMm, section.SetbackMm(top) / 2));
             var tolerance = Math.Min(PlaneDistanceMm, inner.WidthMm / 2);
             if (LeftBy(cuts, inner, tolerance).Count == 0)
             {
@@ -534,7 +535,9 @@ public sealed class TeklaMemberEndPlan
         {
             // Just inside the member, where a box that only touches the end from outside is not.
             var inside = new EndPlane(square.Normal, square.Offset - PlaneDistanceMm);
-            if (!IsGone(slab, ConvexPiece.Flat(EndCorners(slab, inside)))) return null;
+            // A cut may take what the bevel takes anyway. With no root face that leaves a thin edge.
+            var left = new EndSection(slab, square).ThicknessLeftMm(preparation, PlaneDistanceMm);
+            if (!IsGone(left, ConvexPiece.Flat(EndCorners(slab, inside)))) return null;
         }
         var faces = (from box in cuts
                      from face in box.Faces()
@@ -555,10 +558,10 @@ public sealed class TeklaMemberEndPlan
             ? "its `plane` is neither the end of the member nor a face of a box cut there"
             : $"the box cuts do not remove the whole {slab.Words} from the member's end up to its `plane`";
 
-        bool IsGone(MemberSlab judged, ConvexPiece piece) =>
-            LeftBy(cuts, piece, Math.Min(PlaneDistanceMm, judged.ThicknessMm / 2)).Count == 0;
+        bool IsGone(double thicknessMm, ConvexPiece piece) =>
+            LeftBy(cuts, piece, Math.Min(PlaneDistanceMm, thicknessMm / 2)).Count == 0;
 
-        bool Ends(MemberSlab ended, EndPlane face) => Beyond(ended, face) is { } steel && IsGone(ended, steel);
+        bool Ends(MemberSlab ended, EndPlane face) => Beyond(ended, face) is { } steel && IsGone(ended.ThicknessMm, steel);
 
         // How far the stated plane is from this one, when it means this one.
         double? FromStated(EndPlane candidate)
@@ -644,6 +647,29 @@ public sealed class TeklaMemberEndPlan
         internal double Sin { get; }
 
         internal double PlaneAt(double y) => (y * Sin - _offset) / Cos;
+
+        /// <summary>How far the section point [y, x] is inside the end plane, square to it.</summary>
+        internal double SetbackMm(double[] point) => (point[1] - PlaneAt(point[0])) * Cos;
+
+        /// <summary>The thickness that the bevels of a preparation leave `inside` mm behind the end plane.</summary>
+        internal double ThicknessLeftMm(EndPreparation preparation, double inside)
+        {
+            double low = Slab.Low, high = Slab.High;
+            foreach (var front in new[] { true, false })
+            {
+                if (preparation.Side(front) is not { } face || Curve(face, front, out var curve) != null) continue;
+                for (var i = 1; i < curve.Count; i++)
+                {
+                    double near = SetbackMm(curve[i - 1]), far = SetbackMm(curve[i]);
+                    if (!(near <= inside && inside < far)) continue;
+                    var level = curve[i - 1][0]
+                        + (curve[i][0] - curve[i - 1][0]) * (inside - near) / (far - near);
+                    if (front) high = level;
+                    else low = level;
+                }
+            }
+            return high - low;
+        }
 
         /// <summary>The section point at `z` on the across axis, in member coordinates.</summary>
         internal double[] Point(double y, double x, double z) => Local(y, z, (x - Inward[0] * z) / Inward[1]);

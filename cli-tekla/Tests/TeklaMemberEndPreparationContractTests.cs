@@ -484,6 +484,28 @@ public sealed class TeklaMemberEndPreparationContractTests
         Assert.Contains("removed 0 mm3", plan.NativeDifference("prep-1", 100_000, 100_000, none, out _));
     }
 
+    [Fact]
+    public void ABevelThatABoxCutHasAlreadyMadeRemovesNothingMore()
+    {
+        // The box's face runs from (10, 188) to (16.928, 200), as the bevel's own.
+        double sin = 0.5, cos = Math.Sqrt(3) / 2;
+        var cut = Json(("id", "CUT"), ("kind", "boolean-cut"), ("targetId", "B1"), ("tool", Json(
+            ("kind", "box"),
+            ("frame", Json(
+                ("origin", P(10 + 6 * sin / cos - 20 * cos, 0, 194 + 20 * sin)),
+                ("uDir", P(sin, 0, cos)),
+                ("vDir", P(0, 1, 0)),
+                ("normal", P(-cos, 0, sin)))),
+            ("halfExtents", P(20, 100, 20)))));
+        var plan = Plan(new[] { Record(("front", Bevel(12, 30))) }, cut);
+        var none = Array.Empty<double[]>();
+
+        Assert.Single(plan.Kept);
+        Assert.Null(plan.NativeDifference("prep-1", 100_000, 100_000, none, out var warning));
+        Assert.Null(warning);
+        Assert.Contains("where 0 is expected", plan.NativeDifference("prep-1", 100_000, 99_000, none, out _));
+    }
+
     /// <summary>The plan on a Tekla profile 180 wide that reaches `half` to either side in depth.</summary>
     static TeklaMemberEndPlan Native(double flangeThickness, double webThickness, double half, out List<Dictionary<string, object>> warnings)
     {
