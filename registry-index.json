@@ -94,6 +94,13 @@
           "manifest-agent": "tekla",
           "manifest-version": "0.1.18",
           "bundle-digest": "sha256:4c60376490713119421eadcc14701d88f9974a232f7bf9236964e233d82aa905"
+        },
+        "2025.0.14": {
+          "tarball": "https://github.com/aware-aeco/aware/archive/f582652d9b8ddf22bbad2b2a61c51d4cb9fad7a4.tar.gz",
+          "subdir": "aware-f582652d9b8ddf22bbad2b2a61c51d4cb9fad7a4/20-agents/aeco/engineering/tekla",
+          "manifest-agent": "tekla",
+          "manifest-version": "0.1.19",
+          "bundle-digest": "sha256:e34530ab953121dbeedf209eb99150b64314753941bea6f969082e44e146ec2a"
         }
       }
     },
@@ -918,6 +925,14 @@
           "manifest-version": "0.1.10",
           "minimum-cli-version": "0.189.0",
           "bundle-digest": "sha256:344edcc78913c63ec9a4b14089a78c210710705df6aff4c715c62a0fcb39d739"
+        },
+        "0.1.11": {
+          "tarball": "https://github.com/aware-aeco/aware/archive/f582652d9b8ddf22bbad2b2a61c51d4cb9fad7a4.tar.gz",
+          "subdir": "aware-f582652d9b8ddf22bbad2b2a61c51d4cb9fad7a4/20-agents/_core/ifc",
+          "manifest-agent": "ifc",
+          "manifest-version": "0.1.11",
+          "minimum-cli-version": "0.189.0",
+          "bundle-digest": "sha256:bd348c1f4373bf982bd7674d48acba64d14c6bfc052b044fdc5b2c8e548b0f75"
         }
       }
     },
@@ -999,6 +1014,13 @@
           "manifest-agent": "viewer-3d",
           "manifest-version": "0.2.10",
           "bundle-digest": "sha256:5124c0802639d550cdc7a1f9b1b085bd40a34dd679563a99534fae472b4abf6b"
+        },
+        "0.2.11": {
+          "tarball": "https://github.com/aware-aeco/aware/archive/f582652d9b8ddf22bbad2b2a61c51d4cb9fad7a4.tar.gz",
+          "subdir": "aware-f582652d9b8ddf22bbad2b2a61c51d4cb9fad7a4/20-agents/_core/viewer-3d",
+          "manifest-agent": "viewer-3d",
+          "manifest-version": "0.2.11",
+          "bundle-digest": "sha256:7c564c259a5a6645de0bf57ac7a468bf220caf9475b3ac1a67e0fd4c13049d93"
         }
       }
     },
