@@ -482,6 +482,8 @@ fn a_bolt_along_the_plate_matters_only_at_the_plates_height() {
     for (height, left_out) in [
         (500.0, 0),
         (21.0, 0),
+        (20.999_999_5, 0),
+        (20.999, 1),
         (20.0, 1),
         (0.0, 1),
         (-20.0, 1),

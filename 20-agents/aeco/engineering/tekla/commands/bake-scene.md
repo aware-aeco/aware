@@ -31,8 +31,9 @@ as `parentId`. One that cannot be made is listed with the cause: code
 `edge-preparation-not-possible` when the section has no such flange or web (a
 double angle, for example), or when the bevel would leave no steel or reach a bolt
 hole or cylinder cut; code `end-not-cut` when its `plane` is neither the end of
-the member nor a face of a box cut there. A malformed record is an error, as for
-a plate.
+the member nor a face of one box cut that removes the whole flange or web up to
+there, or when a box cut has removed the end it is on. A malformed record is an
+error, as for a plate.
 
 A Tekla weld joins one part to one other part. A fillet or groove weld whose
 `mainId` or `secondaryId` is an element that Tekla does not hold as one part is

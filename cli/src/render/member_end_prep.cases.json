@@ -166,6 +166,127 @@
       "leftOut": { "B1-prep-1": "end-not-cut" }
     },
     {
+      "name": "a cut over half the width of the flange",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane/origin": [110, 0, 0],
+        "/operations": [
+          {
+            "id": "CUT",
+            "kind": "boolean-cut",
+            "targetId": "B1",
+            "tool": {
+              "kind": "box",
+              "frame": { "origin": [10, 100, 200], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+              "halfExtents": [100, 100, 14]
+            }
+          }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" },
+      "volumeMm3": 25080120
+    },
+    {
+      "name": "a notch in the flange from x = 1010 to 1110",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane/origin": [1110, 0, 0],
+        "/operations": [
+          {
+            "id": "CUT",
+            "kind": "boolean-cut",
+            "targetId": "B1",
+            "tool": {
+              "kind": "box",
+              "frame": { "origin": [1060, 0, 200], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+              "halfExtents": [50, 100, 14]
+            }
+          }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" },
+      "volumeMm3": 25080120
+    },
+    {
+      "name": "no plane where a cut has removed the end",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/operations": [
+          {
+            "id": "CUT",
+            "kind": "boolean-cut",
+            "targetId": "B1",
+            "tool": {
+              "kind": "box",
+              "frame": { "origin": [10, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+              "halfExtents": [100, 100, 250]
+            }
+          }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" },
+      "volumeMm3": 25080120
+    },
+    {
+      "name": "no plane where a cut only touches the end from outside",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/operations": [
+          {
+            "id": "CUT",
+            "kind": "boolean-cut",
+            "targetId": "B1",
+            "tool": {
+              "kind": "box",
+              "frame": { "origin": [-90, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+              "halfExtents": [100, 100, 250]
+            }
+          }
+        ]
+      },
+      "refused": null,
+      "volumeMm3": 25072637.541,
+      "removedMm3": 7482.459
+    },
+    {
+      "name": "a leaning cut that passes outside the bottom flange",
+      "scene": "cut",
+      "set": {
+        "/elements/0/endPreparations/0/part": "bottomFlange",
+        "/elements/0/endPreparations/0/plane/origin": [10, 0, 0],
+        "/operations/0/tool/frame/origin": [-186.9615506024, 0, 34.7296355334]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" },
+      "volumeMm3": 25080120
+    },
+    {
+      "name": "a cylinder that ends on the inner face of the flange",
+      "scene": "joint",
+      "set": {
+        "/operations": [
+          {
+            "id": "BORE",
+            "kind": "boolean-cut",
+            "targetId": "B1",
+            "tool": {
+              "kind": "cylinder",
+              "axis": { "from": [15, 40, 0], "to": [15, 40, 186] },
+              "diameterMm": 10
+            }
+          }
+        ]
+      },
+      "refused": null,
+      "volumeMm3": 25072637.541,
+      "removedMm3": 7482.459
+    },
+    {
       "name": "a plane one millimetre off the end",
       "scene": "joint",
       "set": { "/elements/0/endPreparations/0/plane/origin": [11, 0, 0] },

@@ -265,6 +265,29 @@ public class BakeSceneRulesTests
     }
 
     [Fact]
+    public void NullPreparationsMeanNone()
+    {
+        var pf = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[
+               {"id":"B1","kind":"member","from":[0,0,0],"to":[1,0,0],"section":{"w":1,"d":1},
+                "endPreparations":null},
+               {"id":"P","kind":"plate","edgePreparations":null}]}
+            """));
+
+        Assert.True(pf.Ok);
+        Assert.Empty(pf.Failed);
+
+        // Any other collection must still be an array.
+        var holes = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"P","kind":"plate","holes":null}]}
+            """));
+        Assert.Contains(holes.Failed.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "P" && r["code"]!.GetValue<string>() == "invalid-collection");
+    }
+
+    [Fact]
     public void OwnershipMarkerRetiresV1AndV2WhileNewHashIsRevisionBound()
     {
         var scene = JsonNode.Parse(Minimal)!;

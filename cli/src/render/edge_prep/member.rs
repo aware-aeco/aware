@@ -43,6 +43,12 @@ const OVERSHOOT: f64 = 1.0;
 const LEAST_OVERLAP: f64 = 1.0e-3;
 /// The least length in mm over which a weld must cross the web to be in its way.
 const LEAST_CROSSING: f64 = 0.1;
+/// Why a stated plane is no end of the member.
+const NO_SUCH_END: &str =
+    "its `plane` is neither the end of the member nor a face of a box cut there";
+/// Why there is nothing left to bevel at the member's own end.
+const END_REMOVED: &str =
+    "a box cut has removed that end, and `plane` must say where the part ends now";
 /// Faces are split into triangles at this scale, which keeps the rounding of points far along a
 /// member below what `triangulate` takes for an area. A power of two, so no digit is lost.
 const FACE_SCALE: f64 = 1.0 / 16.0;
@@ -210,12 +216,11 @@ struct RealEnd {
     covers: Vec<MemberPart>,
 }
 
-/// The face of a box cut that ends the member, in the member's frame.
-struct CutFace {
-    plane: Plane,
+/// A box cut in the member's frame.
+struct BoxCut {
     centre: Vec3,
-    axes: [Vec3; 2],
-    half: Vec2,
+    axes: [Vec3; 3],
+    half: Vec3,
 }
 
 /// A round hole or cylinder cut in the member's frame.
@@ -658,61 +663,53 @@ fn clip(ring: &[Vec2], inside: impl Fn(Vec2) -> f64) -> Vec<Vec2> {
     kept
 }
 
-impl CutFace {
-    /// The corners of the slab's end where this face's plane crosses it, in the member's frame.
-    fn corners(&self, slab: &Slab) -> [Vec3; 4] {
-        let section = EndSection::new(slab, &self.plane);
-        let [near, far] = slab.span;
-        [
-            (slab.low, near),
-            (slab.high, near),
-            (slab.high, far),
-            (slab.low, far),
-        ]
-        .map(|(y, z)| section.point([y, section.plane_at(y)], z))
-    }
+/// The corners of a slab's end where `plane` crosses it, in the member's frame.
+fn end_corners(slab: &Slab, plane: &Plane) -> [Vec3; 4] {
+    let section = EndSection::new(slab, plane);
+    let [near, far] = slab.span;
+    [
+        (slab.low, near),
+        (slab.high, near),
+        (slab.high, far),
+        (slab.low, far),
+    ]
+    .map(|(y, z)| section.point([y, section.plane_at(y)], z))
+}
 
-    /// The same corners in the face's own two directions.
-    fn footprint(&self, slab: &Slab) -> [Vec2; 4] {
-        self.corners(slab).map(|point| {
-            let from_centre = add3(point, scale3(self.centre, -1.0));
-            self.axes.map(|axis| dot3(from_centre, axis))
+impl BoxCut {
+    /// Its six faces as ends of the member.
+    fn faces(&self) -> [Plane; 6] {
+        std::array::from_fn(|face| {
+            let index = face / 2;
+            // The box's face looks into the steel that stays, the member's end out of it.
+            let sign = if face % 2 == 0 { -1.0 } else { 1.0 };
+            let normal = scale3(self.axes[index], sign);
+            Plane {
+                normal,
+                offset: dot3(normal, self.centre) - self.half[index],
+            }
         })
     }
 
-    /// Whether a slab of a member of this `length` reaches the face everywhere. A cut takes steel
-    /// away and never adds any, so a face partly beyond the member's own end does not make the end.
-    fn is_reached_by(&self, slab: &Slab, length: f64) -> bool {
-        self.corners(slab)
+    fn holds(&self, corners: [Vec3; 4], tolerance: f64) -> bool {
+        corners.iter().all(|corner| {
+            let from_centre = add3(*corner, scale3(self.centre, -1.0));
+            (0..3).all(|index| {
+                dot3(from_centre, self.axes[index]).abs() <= self.half[index] + tolerance
+            })
+        })
+    }
+
+    /// Whether this box takes the whole slab away from the member's own end, `square`, up to its
+    /// face `plane`. Both are convex, so the corners of that piece decide. A cut takes steel away and
+    /// never adds any, so a plane partly beyond a member of this `length` does not make the end.
+    fn ends(&self, slab: &Slab, plane: &Plane, square: &Plane, length: f64) -> bool {
+        let corners = end_corners(slab, plane);
+        corners
             .iter()
             .all(|point| (-PLANE_DISTANCE..=length + PLANE_DISTANCE).contains(&point[2]))
-    }
-
-    fn covers(&self, slab: &Slab) -> bool {
-        self.footprint(slab)
-            .iter()
-            .all(|point| (0..2).all(|axis| point[axis].abs() <= self.half[axis] + PLANE_DISTANCE))
-    }
-
-    /// Whether the face and the slab's end have some area in common: no line separates them.
-    fn touches(&self, slab: &Slab) -> bool {
-        let corners = self.footprint(slab);
-        let edge = |from: usize, to: usize| {
-            let (x, y) = (
-                corners[to][0] - corners[from][0],
-                corners[to][1] - corners[from][1],
-            );
-            let length = x.hypot(y);
-            [-y / length, x / length]
-        };
-        [[1.0, 0.0], [0.0, 1.0], edge(0, 1), edge(1, 2)]
-            .into_iter()
-            .all(|[x, y]| {
-                let reach = x.abs() * self.half[0] + y.abs() * self.half[1] - TOUCH;
-                let places = corners.map(|corner| corner[0] * x + corner[1] * y);
-                places.iter().any(|place| *place < reach)
-                    && places.iter().any(|place| *place > -reach)
-            })
+            && self.holds(corners, PLANE_DISTANCE)
+            && self.holds(end_corners(slab, square), PLANE_DISTANCE)
     }
 }
 
@@ -777,15 +774,11 @@ impl MemberBody {
                 Some((NOT_POSSIBLE, cause.clone()))
             } else if let Some(slab) = member.slab(one.part) {
                 match member.real_end(&one, slab, operations) {
-                    Some(real) => {
+                    Ok(real) => {
                         member.real_ends.push(real);
                         None
                     }
-                    None => Some((
-                        END_NOT_CUT,
-                        "its `plane` is neither the end of the member nor a face of a box cut there"
-                            .to_owned(),
-                    )),
+                    Err(cause) => Some((END_NOT_CUT, cause.to_owned())),
                 }
             } else {
                 let cause = format!("the section has no {}", one.part.words());
@@ -849,78 +842,71 @@ impl MemberBody {
     }
 
     /// The end or the cut a preparation starts from. Its own plane is used, not the stated one, so
-    /// the bevel starts where the steel ends. `None` when nothing makes the stated plane.
-    fn real_end(&self, one: &EndPreparation, slab: &Slab, operations: &[Value]) -> Option<RealEnd> {
+    /// the bevel starts where the steel ends. Or why the steel does not end there.
+    fn real_end(
+        &self,
+        one: &EndPreparation,
+        slab: &Slab,
+        operations: &[Value],
+    ) -> Result<RealEnd, &'static str> {
         let real = |plane: Plane, covers: Vec<MemberPart>| RealEnd {
             end: one.end,
             part: one.part,
             plane,
             covers,
         };
-        let square = self.square_end(one.end);
-        let Some((origin, normal)) = one.plane else {
-            return Some(real(square, Vec::new()));
-        };
-        let (origin, normal) = (self.local(origin), self.local_direction(normal));
+        let stated = one
+            .plane
+            .map(|(origin, normal)| (self.local(origin), self.local_direction(normal)));
         let is_stated = |plane: &Plane| {
-            let turned = dot3(plane.normal, normal).clamp(-1.0, 1.0).acos();
-            turned.to_degrees() <= PLANE_ANGLE + 1.0e-6
-                && (dot3(plane.normal, origin) - plane.offset).abs() <= PLANE_DISTANCE + TOUCH
-                && plane.normal[2] * one.end.outward() > TOUCH
-        };
-        if is_stated(&square) {
-            return Some(real(square, Vec::new()));
-        }
-        self.box_cut_faces(operations)
-            .into_iter()
-            .find(|face| {
-                is_stated(&face.plane)
-                    && face.is_reached_by(slab, self.length)
-                    && face.touches(slab)
+            stated.is_some_and(|(origin, normal)| {
+                let turned = dot3(plane.normal, normal).clamp(-1.0, 1.0).acos();
+                turned.to_degrees() <= PLANE_ANGLE + 1.0e-6
+                    && (dot3(plane.normal, origin) - plane.offset).abs() <= PLANE_DISTANCE + TOUCH
+                    && plane.normal[2] * one.end.outward() > TOUCH
             })
-            .map(|face| {
+        };
+        let square = self.square_end(one.end);
+        let at_own_end = stated.is_none() || is_stated(&square);
+        let cuts = self.box_cuts(operations);
+        if at_own_end {
+            // Just inside the member, where a box that only touches the end from outside is not.
+            let inside = Plane {
+                offset: square.offset - PLANE_DISTANCE,
+                ..square
+            };
+            let corners = end_corners(slab, &inside);
+            if !cuts.iter().any(|cut| cut.holds(corners, TOUCH)) {
+                return Ok(real(square, Vec::new()));
+            }
+        }
+        cuts.iter()
+            .flat_map(|cut| cut.faces().map(|face| (cut, face)))
+            .find(|(cut, face)| is_stated(face) && cut.ends(slab, face, &square, self.length))
+            .map(|(cut, face)| {
                 let covered = self
                     .slabs
                     .iter()
-                    .filter(|slab| face.is_reached_by(slab, self.length) && face.covers(slab));
-                real(face.plane, covered.map(|slab| slab.part).collect())
+                    .filter(|slab| cut.ends(slab, &face, &square, self.length));
+                real(face, covered.map(|slab| slab.part).collect())
             })
+            .ok_or(if at_own_end { END_REMOVED } else { NO_SUCH_END })
     }
 
-    fn box_cut_faces(&self, operations: &[Value]) -> Vec<CutFace> {
-        let mut faces = Vec::new();
-        for tool in self.cut_tools(operations, "box").map(|(_, tool)| tool) {
-            let frame = tool.get("frame");
-            let vector = |key: &str| numbers::<3>(frame.and_then(|frame| frame.get(key)));
-            let axis = |key: &str| vector(key).and_then(normalized3);
-            let (Some(origin), Some(u), Some(normal), Some(half)) = (
-                vector("origin"),
-                axis("uDir"),
-                axis("normal"),
-                numbers::<3>(tool.get("halfExtents")),
-            ) else {
-                continue;
-            };
-            let v = cross3(normal, u);
-            let origin = self.local(origin);
-            let axes = [u, v, normal].map(|axis| self.local_direction(axis));
-            for (index, sign) in (0..3).flat_map(|index| [(index, 1.0), (index, -1.0)]) {
-                let (a, b) = ((index + 1) % 3, (index + 2) % 3);
-                let centre = add3(origin, scale3(axes[index], sign * half[index]));
-                // The box's face looks into the steel that stays, the member's end out of it.
-                let normal = scale3(axes[index], -sign);
-                faces.push(CutFace {
-                    plane: Plane {
-                        normal,
-                        offset: dot3(normal, centre),
-                    },
-                    centre,
-                    axes: [axes[a], axes[b]],
-                    half: [half[a], half[b]],
-                });
-            }
-        }
-        faces
+    fn box_cuts(&self, operations: &[Value]) -> Vec<BoxCut> {
+        self.cut_tools(operations, "box")
+            .filter_map(|(_, tool)| {
+                let frame = tool.get("frame")?;
+                let vector = |key: &str| numbers::<3>(frame.get(key));
+                let direction = |key: &str| vector(key).and_then(normalized3);
+                let (u, normal) = (direction("uDir")?, direction("normal")?);
+                Some(BoxCut {
+                    centre: self.local(vector("origin")?),
+                    axes: [u, cross3(normal, u), normal].map(|axis| self.local_direction(axis)),
+                    half: numbers::<3>(tool.get("halfExtents"))?,
+                })
+            })
+            .collect()
     }
 
     /// The id and the tool of every `boolean-cut` of one kind on this member.

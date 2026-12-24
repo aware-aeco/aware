@@ -54,6 +54,16 @@ pub(crate) fn box_cut(point: Vec3, out: Vec3, half: Vec3) -> Value {
         "halfExtents": half } })
 }
 
+/// A box cut on `B1` between two opposite corners.
+fn box_between(low: Vec3, high: Vec3) -> Value {
+    let origin = [0, 1, 2].map(|axis| (low[axis] + high[axis]) / 2.0);
+    let half = [0, 1, 2].map(|axis| (high[axis] - low[axis]) / 2.0);
+    json!({ "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": {
+        "kind": "box",
+        "frame": { "origin": origin, "uDir": [1,0,0], "vDir": [0,1,0], "normal": [0,0,1] },
+        "halfExtents": half } })
+}
+
 fn scene(member: Value, operations: Value) -> Value {
     json!({ "elements": [member], "operations": operations })
 }
@@ -538,6 +548,82 @@ fn a_plane_that_no_cut_makes_leaves_the_end_square() {
 }
 
 #[test]
+fn only_a_cut_that_takes_the_whole_flange_makes_its_end() {
+    // The box runs from y = -90 up to `side`; the flange ends at y = 90. A box from x = 60 on is a
+    // notch: the flange in front of it stays.
+    for (from, side, made) in [
+        (10.0, 90.0, true),
+        (10.0, 89.6, true),
+        (10.0, 89.0, false),
+        (10.0, 0.0, false),
+        (60.0, 90.0, false),
+    ] {
+        let record = on_plane("topFlange", [110.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        let cut = box_between([from, -90.0, 186.0], [110.0, side, 200.0]);
+        let body = body(&scene(beam(json!([record])), json!([cut])));
+        assert_eq!(
+            body.preparations.len(),
+            usize::from(made),
+            "{from} to {side}"
+        );
+        for left in &body.left_out {
+            assert_eq!(left.code, END_NOT_CUT);
+            assert_eq!(
+                left.cause,
+                "its `plane` is neither the end of the member nor a face of a box cut there"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_part_that_the_cut_only_notches_keeps_the_members_end() {
+    // The box takes 100 mm off the whole top flange, 2 520 x 100, but reaches down only to z = 100,
+    // so it does not end the web, which still starts at the member's own end.
+    let record = on_plane("topFlange", [110.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    let cut = box_between([10.0, -90.0, 100.0], [110.0, 90.0, 200.0]);
+    let mesh = made(&scene(beam(json!([record])), json!([cut])));
+    near(volume(&mesh), BEAM - 252_000.0 - BEVEL, 0.01);
+}
+
+#[test]
+fn an_end_that_a_box_cut_has_removed_is_not_bevelled() {
+    // The box runs from x = -90 to `to` and from y = -90 to `side`. At x = 10 it only touches the
+    // end, and up to y = 89 it leaves a strip of the flange.
+    for (to, side, made) in [
+        (110.0, 90.0, false),
+        (10.0, 90.0, true),
+        (110.0, 89.0, true),
+        (110.0, 0.0, true),
+    ] {
+        let cut = box_between([-90.0, -90.0, -200.0], [to, side, 200.0]);
+        for record in [
+            one("A", "start", "topFlange", "front", bevel(12.0, 30.0)),
+            on_plane("topFlange", [10.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        ] {
+            let body = body(&scene(beam(json!([record])), json!([cut])));
+            assert_eq!(body.preparations.len(), usize::from(made), "{to} {side}");
+            for left in &body.left_out {
+                assert_eq!(left.code, END_NOT_CUT);
+                assert_eq!(
+                    left.cause,
+                    "a box cut has removed that end, and `plane` must say where the part ends now"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_plane_between_the_members_end_and_a_near_cut_means_the_cut() {
+    // The cut ends at x = 10.8, within 0.5 mm of the stated 10.4, and takes 8 388 x 0.8 off the end.
+    let record = on_plane("topFlange", [10.4, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    let cut = box_between([-90.0, -90.0, -200.0], [10.8, 90.0, 200.0]);
+    let mesh = made(&scene(beam(json!([record])), json!([cut])));
+    near(volume(&mesh), BEAM - 6_710.4 - BEVEL, 0.01);
+}
+
+#[test]
 fn a_bevel_that_never_reaches_the_face_of_a_sloped_end_is_left_out() {
     // Leaning 40 degrees towards a 60 degree bevel, the slope would run away from the outer face.
     let (at, out) = ([510.0, 0.0, 0.0], leaning(40.0));
@@ -641,6 +727,10 @@ fn a_hole_that_reaches_the_removed_steel_keeps_the_end_square() {
         (bore(30.0, 180.0, 220.0), false),
         // The same place, but only through the bottom flange.
         (bore(20.0, -220.0, -180.0), false),
+        // It ends on the flange's inner face, exactly or up to rounding, or inside the bevel.
+        (bore(15.0, 0.0, 186.0), false),
+        (bore(15.0, 0.0, 186.000_000_5), false),
+        (bore(15.0, 0.0, 195.0), true),
     ] {
         let record = one("A", "start", "topFlange", "front", bevel(12.0, 30.0));
         let body = body(&scene(beam(json!([record])), json!([hole])));

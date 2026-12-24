@@ -765,6 +765,8 @@ internal static class AwareBakeRules
     {
         System.Text.Json.JsonElement children;
         if (!parent.TryGetProperty(property, out children)) return;
+        // The canonical scene reads a null list of preparations as none.
+        if (childKind == "edge-preparation" && children.ValueKind == System.Text.Json.JsonValueKind.Null) return;
         if (children.ValueKind != System.Text.Json.JsonValueKind.Array)
         {
             parsed.Failed.Add(Row(Str(parent, "id"), childKind, "failed", "invalid-collection",

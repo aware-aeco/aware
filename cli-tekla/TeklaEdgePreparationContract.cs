@@ -345,6 +345,8 @@ public sealed class EdgePreparation
 /// <summary>A round hole through a plate, in the plate's own u-v plane. A slanted bolt hole sweeps a line.</summary>
 public sealed class PlateHole
 {
+    const double TouchMm = 1e-6;
+
     PlateHole(string name, double[] from, double[] to, double radiusMm)
     {
         Name = name;
@@ -368,7 +370,7 @@ public sealed class PlateHole
     public static PlateHole? FromBolt(string id, double[] centre, double[] axis, double diameterMm, double thicknessMm) =>
         Through($"bolt hole `{id}`", centre, axis, diameterMm, thicknessMm, null);
 
-    /// <summary>A cylinder cut that runs `reachMm` along its unit axis from its centre. Null when it misses the steel.</summary>
+    /// <summary>A cylinder cut that runs `reachMm` along its unit axis from its centre. Null when it misses the steel or only touches its face.</summary>
     internal static PlateHole? FromCylinder(
         string id, double[] centre, double[] axis, double diameterMm, double thicknessMm, double reachMm) =>
         Through($"cylinder cut `{id}`", centre, axis, diameterMm, thicknessMm, reachMm);
@@ -377,7 +379,7 @@ public sealed class PlateHole
     internal bool Reaches(double[][] zone) =>
         TeklaEdgePreparationPlan.InsideOrOn(From, zone)
         || Enumerable.Range(0, zone.Length).Min(i =>
-            TeklaEdgePreparationPlan.SegmentDistance(From, To, zone[i], zone[(i + 1) % zone.Length])) <= RadiusMm + 1e-6;
+            TeklaEdgePreparationPlan.SegmentDistance(From, To, zone[i], zone[(i + 1) % zone.Length])) <= RadiusMm + TouchMm;
 
     static PlateHole? Through(
         string name, double[] centre, double[] axis, double diameterMm, double thicknessMm, double? reachMm)
@@ -387,7 +389,7 @@ public sealed class PlateHole
         double start, end;
         if (Math.Abs(axis[2]) < 1e-6)
         {
-            if (Math.Abs(centre[2]) >= half + radius) return null;
+            if (Math.Abs(centre[2]) >= half + radius - TouchMm) return null;
             (start, end) = (-1e6, 1e6);
         }
         else
@@ -399,7 +401,7 @@ public sealed class PlateHole
         if (reachMm is { } reach)
         {
             (start, end) = (Math.Max(0, Math.Min(start, end)), Math.Min(reach, Math.Max(start, end)));
-            if (start >= end) return null;
+            if (end - start <= TouchMm) return null;
         }
         return new PlateHole(
             name,

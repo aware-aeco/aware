@@ -232,6 +232,10 @@ public sealed class TeklaEdgePreparationContractTests
         Assert.Null(PlateHole.FromBolt("E1", P(15, 100, 30), P(1, 0, 0), 22, 20));
         Assert.Null(PlateHole.FromBolt("E1", P(285, 100, 500), P(0, 1, 0), 22, 20));
         Assert.NotNull(PlateHole.FromBolt("E1", P(285, 100, 0), P(0, 1, 0), 22, 20));
+        // At 10 + 11 = 21 it touches the plate's face, and rounding does not change that.
+        Assert.Null(PlateHole.FromBolt("E1", P(285, 100, 21), P(0, 1, 0), 22, 20));
+        Assert.Null(PlateHole.FromBolt("E1", P(285, 100, 20.9999995), P(0, 1, 0), 22, 20));
+        Assert.NotNull(PlateHole.FromBolt("E1", P(285, 100, 20.999), P(0, 1, 0), 22, 20));
     }
 
     // The axis climbs 5 mm per km, so 500 mm above the plate the bolt meets it 98 to 102 km away.

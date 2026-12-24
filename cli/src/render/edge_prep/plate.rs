@@ -56,7 +56,8 @@ pub(super) struct Hole {
 
 impl Hole {
     /// The part of a round hole inside a slab, in the slab's frame with `w` from its mid-plane.
-    /// `reach` is how far the hole runs along its axis from `centre`. `None` when it misses the slab.
+    /// `reach` is how far the hole runs along its axis from `centre`. `None` when it misses the slab
+    /// or only touches its face.
     pub fn through(
         id: &str,
         [u, v, w]: Vec3,
@@ -68,7 +69,7 @@ impl Hole {
         // An axis in the slab's plane passes under every edge it points at, when the hole is not
         // wholly above or below the slab.
         let (from, to, radius) = if axis_w.abs() < 1.0e-6 {
-            if w.abs() >= half + diameter / 2.0 {
+            if w.abs() >= half + diameter / 2.0 - TOUCH {
                 return None;
             }
             (reach[0].max(-1.0e6), reach[1].min(1.0e6), diameter / 2.0)
@@ -80,7 +81,7 @@ impl Hole {
                 diameter / 2.0 / axis_w.abs(),
             )
         };
-        (from <= to).then(|| Self {
+        (to - from > TOUCH).then(|| Self {
             id: id.to_owned(),
             a: [u + axis_u * from, v + axis_v * from],
             b: [u + axis_u * to, v + axis_v * to],

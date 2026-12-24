@@ -592,6 +592,35 @@ public class BakeSceneRulesTests
     }
 
     [Fact]
+    public void ParseScene_ReadsNullPreparationsAsNone()
+    {
+        var parsed = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [
+            { "id": "B1", "kind": "member", "from": [0,0,0], "to": [3000,0,0], "meta": { "profile": "W16X50" },
+              "endPreparations": null },
+            { "id": "p1", "kind": "plate", "edgePreparations": null }
+          ]
+        }
+        """));
+
+        Assert.True(parsed.Ok);
+        Assert.Empty(parsed.Failed);
+        Assert.Equal("B1", Assert.Single(parsed.Members).Id);
+        Assert.Equal("p1", (string)Assert.Single(parsed.Unsupported)["id"]);
+
+        // Any other collection must still be an array.
+        var holes = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [ { "id": "p1", "kind": "plate", "holes": null } ]
+        }
+        """));
+        Assert.Contains(holes.Failed, r => (string)r["id"] == "p1" && (string)r["code"] == "invalid-collection");
+    }
+
+    [Fact]
     public void AppendBatchAborted_GivesEverySupportedRecordAVerdict()
     {
         var parsed = AwareBakeRules.ParseScene(Json("""

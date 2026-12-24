@@ -302,8 +302,9 @@ A member may carry one weld preparation per end and part of its section. The mem
   and `rootFaceMm` follow the rules for plates, with the thickness of the flange or the web.
 - `from` and `to` stay the ends before any cut. `plane` is where the end really is after cutting:
   `origin` is any point on it, and `normal` points out of the member (an inward one is an error).
-  Without it the end is square at `from` or `to`. `plane` never cuts anything: it must be that end, or a
-  face of a box `boolean-cut` on this member, to 0.5 mm and 0.1 degree.
+  Without it the end is square at `from` or `to`, and must still be there. `plane` never cuts anything: it
+  must be that end, or a face of one box `boolean-cut` on this member that removes the whole part from
+  the member's end up to `plane`, to 0.5 mm and 0.1 degree.
 - On a sloped end `depthMm` stays the depth through the flange or web, and `angleDeg` is measured from
   the end plane.
 - Sections `i` and `channel` have all three parts, `tee` has `topFlange` and `web`. A flange bevel never
@@ -314,8 +315,8 @@ A member may carry one weld preparation per end and part of its section. The mem
 
 | `code` | Cause |
 |---|---|
-| `edge-preparation-not-possible` | another section shape or no `xsection`; a part the section does not have; no steel left between the two ends; a hole at that place; a slope that does not fit a sloped end |
-| `end-not-cut` | `plane` is neither the end of the member nor a face of a box `boolean-cut` on it |
+| `edge-preparation-not-possible` | another section shape or no `xsection`; a part the section does not have; no steel left between the two ends; a hole or cylinder `boolean-cut` at that place; a slope that does not fit a sloped end |
+| `end-not-cut` | no single box `boolean-cut` removes the whole part from the member's end up to `plane`; or a box cut has removed the member's end and `plane` does not say where the part ends now |
 
 A malformed record is an error, as on a plate. A preparation with a `back` on a flange is made with a
 `web-in-the-way` warning, because the web crosses that face: it needs an access hole.

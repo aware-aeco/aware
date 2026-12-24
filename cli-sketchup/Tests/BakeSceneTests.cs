@@ -432,6 +432,26 @@ public class BakeSceneTests : IDisposable
         Assert.Contains(pf.Failed, r => Id(r) == "m2" && Code(r) == "invalid-collection");
     }
 
+    [Fact]
+    public void NullPreparationsMeanNone()
+    {
+        var pf = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"B1","kind":"member","endPreparations":null},
+                         {"id":"p1","kind":"plate","edgePreparations":null}]}
+            """));
+
+        Assert.True(pf.Ok);
+        Assert.Empty(pf.Failed);
+
+        // Any other collection must still be an array.
+        var holes = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"p1","kind":"plate","holes":null}]}
+            """));
+        Assert.Contains(holes.Failed, r => Id(r) == "p1" && Code(r) == "invalid-collection");
+    }
+
     // ── receipt shape ────────────────────────────────────────────────────────
 
     [Fact]

@@ -344,57 +344,60 @@ public sealed class TeklaMemberEndPlan
         internal IReadOnlyList<MemberPart> Covers { get; }
     }
 
-    /// <summary>One face of a box cut: its plane as an end of the member, and its rectangle.</summary>
-    sealed class CutFace
+    /// <summary>The corners of a slab's end where a plane crosses it, in member coordinates.</summary>
+    static double[][] EndCorners(MemberSlab slab, EndPlane plane)
     {
-        internal CutFace(EndPlane plane, double[] centre, double[][] axes, double[] half)
+        var section = new EndSection(slab, plane);
+        return new[]
         {
-            Plane = plane;
-            Centre = centre;
-            Axes = axes;
-            Half = half;
+            (Y: slab.Low, Z: slab.Span[0]), (Y: slab.High, Z: slab.Span[0]),
+            (Y: slab.High, Z: slab.Span[1]), (Y: slab.Low, Z: slab.Span[1]),
+        }.Select(corner => section.Point(corner.Y, section.PlaneAt(corner.Y), corner.Z)).ToArray();
+    }
+
+    /// <summary>A box cut in member coordinates.</summary>
+    sealed class BoxCut
+    {
+        readonly double[] _centre, _half;
+        readonly double[][] _axes;
+
+        internal BoxCut(double[] centre, double[][] axes, double[] half)
+        {
+            _centre = centre;
+            _axes = axes;
+            _half = half;
         }
 
-        internal EndPlane Plane { get; }
-        double[] Centre { get; }
-        double[][] Axes { get; }
-        double[] Half { get; }
-
-        double[][] Footprint(MemberSlab slab)
+        /// <summary>Its six faces as ends of the member.</summary>
+        internal IEnumerable<EndPlane> Faces()
         {
-            var section = new EndSection(slab, Plane);
-            return new[]
-            {
-                (Y: slab.Low, Z: slab.Span[0]), (Y: slab.High, Z: slab.Span[0]),
-                (Y: slab.High, Z: slab.Span[1]), (Y: slab.Low, Z: slab.Span[1]),
-            }.Select(corner =>
-            {
-                var point = section.Point(corner.Y, section.PlaneAt(corner.Y), corner.Z);
-                var offset = GrooveWeld.Minus(point, Centre);
-                return Axes.Select(axis => GrooveWeld.Dot(offset, axis)).ToArray();
-            }).ToArray();
+            for (var index = 0; index < 3; index++)
+                // The box's face looks into the steel that stays, the member's end out of it.
+                foreach (var sign in new[] { -1, 1 })
+                {
+                    var normal = GrooveWeld.Scale(_axes[index], sign);
+                    yield return new EndPlane(normal, GrooveWeld.Dot(normal, _centre) - _half[index]);
+                }
         }
 
-        internal bool Covers(MemberSlab slab) => Footprint(slab).All(point =>
-            Math.Abs(point[0]) <= Half[0] + PlaneDistanceMm && Math.Abs(point[1]) <= Half[1] + PlaneDistanceMm);
-
-        /// <summary>Whether the face and the slab's end share some area: no line separates them.</summary>
-        internal bool Touches(MemberSlab slab)
+        internal bool Holds(double[][] corners, double toleranceMm) => corners.All(corner =>
         {
-            var corners = Footprint(slab);
-            return new[] { new[] { 1.0, 0 }, new[] { 0, 1.0 }, Square(0, 1), Square(1, 2) }.All(line =>
-            {
-                var reach = Math.Abs(line[0]) * Half[0] + Math.Abs(line[1]) * Half[1] - TouchMm;
-                var places = corners.Select(corner => corner[0] * line[0] + corner[1] * line[1]).ToList();
-                return places.Min() < reach && places.Max() > -reach;
-            });
+            var offset = GrooveWeld.Minus(corner, _centre);
+            return Enumerable.Range(0, 3).All(index =>
+                Math.Abs(GrooveWeld.Dot(offset, _axes[index])) <= _half[index] + toleranceMm);
+        });
 
-            double[] Square(int a, int b)
-            {
-                double x = corners[b][0] - corners[a][0], y = corners[b][1] - corners[a][1];
-                var length = Math.Sqrt(x * x + y * y);
-                return new[] { -y / length, x / length };
-            }
+        /// <summary>
+        /// Whether this box takes the whole slab away from the member's own end, `square`, up to its face
+        /// `plane`. Both are convex, so the corners of that piece decide. A cut takes steel away and never
+        /// adds any, so a plane partly beyond the member does not make the end.
+        /// </summary>
+        internal bool Ends(MemberSlab slab, EndPlane plane, EndPlane square, double lengthMm)
+        {
+            var corners = EndCorners(slab, plane);
+            return corners.All(point => point[2] >= -PlaneDistanceMm && point[2] <= lengthMm + PlaneDistanceMm)
+                && Holds(corners, PlaneDistanceMm)
+                && Holds(EndCorners(slab, square), PlaneDistanceMm);
         }
     }
 
@@ -427,34 +430,52 @@ public sealed class TeklaMemberEndPlan
                 $"the section has no {MemberSection.Words(preparation.Part)}");
             return;
         }
-        var real = FindRealEnd(preparation, slab);
-        if (real == null)
+        var problem = FindRealEnd(preparation, slab, out var real);
+        if (problem != null)
         {
-            LeaveOut(preparation, EndNotCutCode,
-                "its `plane` is neither the end of the member nor a face of a box cut there");
+            LeaveOut(preparation, EndNotCutCode, problem);
             return;
         }
-        _realEnds[preparation] = real;
+        _realEnds[preparation] = real!;
         _kept.Add(preparation);
     }
 
-    // The end's own plane is used, not the stated one, so the bevel starts where the steel ends.
-    RealEnd? FindRealEnd(EndPreparation preparation, MemberSlab slab)
+    // The end's own plane is used, not the stated one, so the bevel starts where the steel ends. Returns
+    // why the steel does not end there.
+    string? FindRealEnd(EndPreparation preparation, MemberSlab slab, out RealEnd? real)
     {
-        var square = SquareEnd(preparation.AtStart);
-        if (preparation.PlaneOrigin == null || preparation.PlaneNormal == null)
-            return new RealEnd(square, Array.Empty<MemberPart>());
-        var origin = Local(preparation.PlaneOrigin);
-        var normal = LocalDirection(preparation.PlaneNormal);
+        var origin = preparation.PlaneOrigin == null ? null : Local(preparation.PlaneOrigin);
+        var normal = preparation.PlaneNormal == null ? null : LocalDirection(preparation.PlaneNormal);
         var outward = preparation.AtStart ? -1 : 1;
-        if (IsStated(square)) return new RealEnd(square, Array.Empty<MemberPart>());
-        var face = CutFaces().FirstOrDefault(candidate => IsStated(candidate.Plane) && candidate.Touches(slab));
-        return face == null
-            ? null
-            : new RealEnd(face.Plane, _section.Slabs.Where(face.Covers).Select(covered => covered.Part).ToList());
+        var square = SquareEnd(preparation.AtStart);
+        var atOwnEnd = origin == null || normal == null || IsStated(square);
+        var cuts = BoxCuts().ToList();
+        real = null;
+        if (atOwnEnd)
+        {
+            // Just inside the member, where a box that only touches the end from outside is not.
+            var corners = EndCorners(slab, new EndPlane(square.Normal, square.Offset - PlaneDistanceMm));
+            if (!cuts.Any(box => box.Holds(corners, TouchMm)))
+            {
+                real = new RealEnd(square, Array.Empty<MemberPart>());
+                return null;
+            }
+        }
+        foreach (var box in cuts)
+            foreach (var face in box.Faces())
+            {
+                if (!IsStated(face) || !box.Ends(slab, face, square, _length)) continue;
+                real = new RealEnd(face, _section.Slabs.Where(covered => box.Ends(covered, face, square, _length))
+                    .Select(covered => covered.Part).ToList());
+                return null;
+            }
+        return atOwnEnd
+            ? "a box cut has removed that end, and `plane` must say where the part ends now"
+            : "its `plane` is neither the end of the member nor a face of a box cut there";
 
         bool IsStated(EndPlane plane)
         {
+            if (origin == null || normal == null) return false;
             var cosine = Math.Max(-1, Math.Min(1, GrooveWeld.Dot(plane.Normal, normal)));
             return Math.Acos(cosine) * 180 / Math.PI <= PlaneAngleDeg + 1e-6
                 && Math.Abs(GrooveWeld.Dot(plane.Normal, origin) - plane.Offset) <= PlaneDistanceMm + TouchMm
@@ -462,30 +483,19 @@ public sealed class TeklaMemberEndPlan
         }
     }
 
-    IEnumerable<CutFace> CutFaces()
+    IEnumerable<BoxCut> BoxCuts()
     {
         foreach (var cut in _cuts)
         {
             if (Tool(cut, "box") is not { } tool
                 || PreparationJson.Optional(tool, "frame") is not IDictionary<string, object> frame
-                || PreparationJson.Vector(PreparationJson.Optional(frame, "origin")) is not { } worldOrigin
+                || PreparationJson.Vector(PreparationJson.Optional(frame, "origin")) is not { } origin
                 || Direction(PreparationJson.Optional(frame, "uDir")) is not { } u
                 || Direction(PreparationJson.Optional(frame, "normal")) is not { } n
                 || PreparationJson.Vector(PreparationJson.Optional(tool, "halfExtents")) is not { } half)
                 continue;
-            var origin = Local(worldOrigin);
             var v = new[] { n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0] };
-            var axes = new[] { u, v, n }.Select(LocalDirection).ToArray();
-            for (var index = 0; index < 3; index++)
-                foreach (var sign in new[] { 1, -1 })
-                {
-                    int a = (index + 1) % 3, b = (index + 2) % 3;
-                    var centre = GrooveWeld.Minus(origin, GrooveWeld.Scale(axes[index], -sign * half[index]));
-                    // The box's face looks into the steel that stays, the member's end out of it.
-                    var normal = GrooveWeld.Scale(axes[index], -sign);
-                    yield return new CutFace(new EndPlane(normal, GrooveWeld.Dot(normal, centre)), centre,
-                        new[] { axes[a], axes[b] }, new[] { half[a], half[b] });
-                }
+            yield return new BoxCut(Local(origin), new[] { u, v, n }.Select(LocalDirection).ToArray(), half);
         }
     }
 

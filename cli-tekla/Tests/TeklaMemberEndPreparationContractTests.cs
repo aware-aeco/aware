@@ -77,6 +77,65 @@ public sealed class TeklaMemberEndPreparationContractTests
         Assert.Contains("the end is left square", message);
     }
 
+    [Theory]
+    // The box runs from y = -90 up to `side`; the flange ends at y = 90.
+    [InlineData(10, 90, true)]
+    [InlineData(10, 89.6, true)]
+    [InlineData(10, 89, false)]
+    [InlineData(10, 0, false)]
+    // A notch: the flange in front of it stays.
+    [InlineData(60, 90, false)]
+    public void OnlyACutThatTakesTheWholeFlangeMakesItsEnd(double from, double side, bool made)
+    {
+        var plan = Plan(new[] { Record(("front", Bevel(12, 30)), ("plane", Plane(P(110, 0, 0), P(-1, 0, 0)))) },
+            Box(P(from, -90, 186), P(110, side, 200)));
+
+        Assert.Equal(made ? 1 : 0, plan.Kept.Count);
+        if (made) return;
+        var row = Assert.Single(plan.LeftOutRows);
+        Assert.Equal("end-not-cut", row["code"]);
+        Assert.Contains("its `plane` is neither the end of the member nor a face of a box cut there", (string)row["message"]);
+    }
+
+    [Theory]
+    // At the top the leaning cut is 35 mm inside the member, at the bottom 35 mm outside it.
+    [InlineData("topFlange", true)]
+    [InlineData("bottomFlange", false)]
+    public void ACutBeyondTheMembersEndMakesNoEnd(string part, bool made)
+    {
+        var plan = Plan(
+            new[] { Record(("part", part), ("front", Bevel(12, 30)), ("plane", Plane(P(10, 0, 0), Out(10)))) },
+            BoxCut(10, 10));
+
+        Assert.Equal(made ? 1 : 0, plan.Kept.Count);
+        if (!made) Assert.Equal("end-not-cut", Assert.Single(plan.LeftOutRows)["code"]);
+    }
+
+    [Theory]
+    [InlineData(110, 90, false)]
+    // The box only touches the end, or leaves part of the flange's width.
+    [InlineData(10, 90, true)]
+    [InlineData(110, 89, true)]
+    [InlineData(110, 0, true)]
+    public void AnEndThatABoxCutHasRemovedIsNotBevelled(double to, double side, bool made)
+    {
+        foreach (var record in new[]
+        {
+            Record(("front", Bevel(12, 30))),
+            Record(("front", Bevel(12, 30)), ("plane", Plane(P(10, 0, 0), P(-1, 0, 0)))),
+        })
+        {
+            var plan = Plan(new[] { record }, Box(P(-90, -90, -200), P(to, side, 200)));
+
+            Assert.Equal(made ? 1 : 0, plan.Kept.Count);
+            if (made) continue;
+            var row = Assert.Single(plan.LeftOutRows);
+            Assert.Equal("end-not-cut", row["code"]);
+            Assert.Contains("a box cut has removed that end, and `plane` must say where the part ends now",
+                (string)row["message"]);
+        }
+    }
+
     [Fact]
     public void TheInnerFaceOfTheBottomFlangeIsCutWithoutTouchingTheWeb()
     {
@@ -236,6 +295,10 @@ public sealed class TeklaMemberEndPreparationContractTests
     // The cutter runs through the top flange, or stops in the middle of the web's height.
     [InlineData(250, false)]
     [InlineData(100, true)]
+    // It ends on the flange's inner face, exactly or up to rounding, or inside the bevel.
+    [InlineData(186, true)]
+    [InlineData(186.0000005, true)]
+    [InlineData(195, false)]
     public void ACylinderCutCountsOnlyWhereItReaches(double top, bool made)
     {
         var cut = Json(("id", "CUT"), ("kind", "boolean-cut"), ("targetId", "B1"), ("tool", Json(("kind", "cylinder"),
@@ -403,14 +466,25 @@ public sealed class TeklaMemberEndPreparationContractTests
         return P(-Math.Cos(angle), 0, Math.Sin(angle));
     }
 
-    /// <summary>A box over the whole start of the member whose face goes through [100, 0, 0].</summary>
-    static IDictionary<string, object> BoxCut(double tiltDeg)
+    /// <summary>A box cut between two opposite corners.</summary>
+    static IDictionary<string, object> Box(double[] low, double[] high) =>
+        Json(("id", "CUT"), ("kind", "boolean-cut"), ("targetId", "B1"), ("tool", Json(
+            ("kind", "box"),
+            ("frame", Json(
+                ("origin", P((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2)),
+                ("uDir", P(1, 0, 0)),
+                ("vDir", P(0, 1, 0)),
+                ("normal", P(0, 0, 1)))),
+            ("halfExtents", P((high[0] - low[0]) / 2, (high[1] - low[1]) / 2, (high[2] - low[2]) / 2)))));
+
+    /// <summary>A box over the whole start of the member whose face goes through [x, 0, 0].</summary>
+    static IDictionary<string, object> BoxCut(double tiltDeg, double x = 100)
     {
         var outward = Out(tiltDeg);
         return Json(("id", "CUT"), ("kind", "boolean-cut"), ("targetId", "B1"), ("tool", Json(
             ("kind", "box"),
             ("frame", Json(
-                ("origin", P(100 + 100 * outward[0], 0, 100 * outward[2])),
+                ("origin", P(x + 100 * outward[0], 0, 100 * outward[2])),
                 ("uDir", outward),
                 ("vDir", P(outward[2], 0, -outward[0])),
                 ("normal", P(0, 1, 0)))),

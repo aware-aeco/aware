@@ -261,6 +261,8 @@ internal static class BakeScene
                                Preflight pf, HashSet<string> seen, Func<string, JsonObject>? childRow = null)
     {
         if (!parent.ContainsKey(property)) return;
+        // The canonical scene reads a null list of preparations as none.
+        if (childKind == "edge-preparation" && parent[property] is null) return;
         if (parent[property] is not JsonArray children)
         {
             pf.Failed.Add(Row(Str(parent, "id"), childKind, "failed", "invalid-collection",
