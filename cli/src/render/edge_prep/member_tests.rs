@@ -603,7 +603,7 @@ fn a_bevel_whose_steel_another_cut_has_removed_is_not_made() {
     assert_eq!(body.left_out[0].code, END_NOT_CUT);
     assert_eq!(
         body.left_out[0].cause,
-        "a box cut has removed the top flange there"
+        "a box cut has removed the top flange where the bevel would be"
     );
 }
 

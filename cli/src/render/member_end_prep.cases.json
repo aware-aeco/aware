@@ -585,6 +585,98 @@
       "endWarnings": []
     },
     {
+      "name": "at the far end a box cut 0.1 mm past the bevel and turned a little",
+      "note": "CUT ends the section at x = 2950. The same bevel is modelled as a box cut too, 0.1 mm deeper and turned 0.05 degrees. Nowhere on the bevel is it more than 0.5 mm deeper, so the bevel is made.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/end": "end",
+        "/elements/0/endPreparations/0/plane": { "origin": [2950, 0, 0], "normal": [1, 0, 0] },
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [3025, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [75, 90, 200] } },
+          { "id": "BEVEL", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [2963.761114346062, 0, 203.965035629141], "uDir": [-0.500755559253, 0, 0.865588741769], "vDir": [0, -1, 0], "normal": [0.865588741769, 0, 0.500755559253] },
+            "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null,
+      "removedMm3": 7482.459,
+      "bevelLeftMm3": 0,
+      "endWarnings": []
+    },
+    {
+      "name": "at the far end a box cut 2 mm past the bevel and turned a little",
+      "note": "CUT ends the section at x = 2950. BEVEL is within 0.09 degrees of the bevel and 2 mm deeper, so it has removed the whole bevel.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/end": "end",
+        "/elements/0/endPreparations/0/plane": { "origin": [2950, 0, 0], "normal": [1, 0, 0] },
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [3025, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [75, 90, 200] } },
+          { "id": "BEVEL", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [2962.138473582625, 0, 202.97550261535], "uDir": [-0.498639034186, 0, 0.866809733209], "vDir": [0, -1, 0], "normal": [0.866809733209, 0, 0.498639034186] },
+            "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" }
+    },
+    {
+      "name": "a box cut that lies 0.7 mm past the bevelled face",
+      "note": "More than 0.5 mm deeper, so the box has removed the whole bevel.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-3.250188677902, 0, 203.65], "uDir": [-0.5, 0, -0.866025403784], "vDir": [0, -1, 0], "normal": [-0.866025403784, 0, 0.5] },
+            "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" }
+    },
+    {
+      "name": "a box cut that lies 0.3 mm past a bevel without a root face",
+      "note": "The box leaves an edge of only 0.27 mm at 0.5 mm from the end, but it makes the same bevel within 0.5 mm: 14 x 14 x tan 30 / 2 x 180 = 10184.459.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/elements/0/endPreparations/0/front/depthMm": 14,
+        "/elements/0/endPreparations/0/rootFaceMm": 0,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-3.019248570226, 0, 202.85], "uDir": [-0.5, 0, -0.866025403784], "vDir": [0, -1, 0], "normal": [-0.866025403784, 0, 0.5] },
+            "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null,
+      "removedMm3": 10184.459,
+      "bevelLeftMm3": 0,
+      "endWarnings": []
+    },
+    {
+      "name": "a cope that leaves 0.3 mm of the flange at the end",
+      "note": "CUT ends the section at x = 60 and COPE takes the flange from x = 60.3 to 110. Steel of 0.3 mm counts as removed.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane/origin": [60, 0, 0],
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-15, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [75, 90, 200] } },
+          { "id": "COPE", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [85.15, 0, 193], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [24.85, 90, 7] } }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" }
+    },
+    {
       "name": "one end cut at the far end",
       "note": "Guard: right before cuts were judged together too. The section of 2 x 180 x 14 + 372 x 9 = 8388 mm2 ends at x = 2950: 8388 x 2940 - 7482.459 = 24653237.541.",
       "scene": "joint",

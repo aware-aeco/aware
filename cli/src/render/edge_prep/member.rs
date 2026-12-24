@@ -379,26 +379,6 @@ impl<'a> EndSection<'a> {
         (x - self.plane_at(y)) * self.cos
     }
 
-    /// The thickness that the bevels of `one` leave `inside` mm behind the end plane.
-    fn thickness_left(&self, one: &EndPreparation, inside: f64) -> f64 {
-        let (mut low, mut high) = (self.slab.low, self.slab.high);
-        for (face, side) in one.sides() {
-            let curve = self.curve(face, side).unwrap_or_default();
-            for ends in curve.windows(2) {
-                let [near, far] = [self.setback(ends[0]), self.setback(ends[1])];
-                if near <= inside && inside < far {
-                    let level =
-                        ends[0][0] + (ends[1][0] - ends[0][0]) * (inside - near) / (far - near);
-                    match face {
-                        Face::Front => high = level,
-                        Face::Back => low = level,
-                    }
-                }
-            }
-        }
-        high - low
-    }
-
     /// The section point `[y, x]` at `z` on the across axis, in the member's frame.
     fn point(&self, [y, x]: Vec2, z: f64) -> Vec3 {
         let mut point = [0.0; 3];
@@ -723,13 +703,12 @@ impl BoxCut {
         })
     }
 
-    /// Whether one of its faces is `face`, or the box ends short of it. Then it takes nothing that a
-    /// bevel there does not take.
-    fn ends_at(&self, face: &Plane) -> bool {
+    /// Whether it goes no more than `limit` mm past the bevelled face with these corners, on the side
+    /// `outward` points away from.
+    fn stays_at(&self, corners: &[Vec3; 4], outward: Vec3, limit: f64) -> bool {
         self.faces().iter().any(|own| {
-            let cosine = dot3(own.normal, face.normal).clamp(-1.0, 1.0);
-            cosine.acos().to_degrees() <= PLANE_ANGLE + 1.0e-6
-                && own.offset >= face.offset - PLANE_DISTANCE - TOUCH
+            let past = |corner: &Vec3| dot3(own.normal, *corner) - own.offset;
+            dot3(own.normal, outward) > TOUCH && corners.iter().all(|c| past(c) <= limit + TOUCH)
         })
     }
 
@@ -762,6 +741,34 @@ fn left_by(cuts: &[BoxCut], piece: Piece, tolerance: f64) -> Vec<Piece> {
     })
 }
 
+/// The corners of a bevelled face, moved into the steel by `inside`: root, root, top, top.
+fn bevel_face(section: &EndSection, curve: &[Vec2], inside: f64) -> Option<[Vec3; 4]> {
+    let (root, top) = (*curve.first()?, *curve.last()?);
+    let [near, far] = section.slab.span;
+    let at = |[y, x]: Vec2, z: f64| section.point([y, x + inside / section.cos], z);
+    Some([at(root, near), at(root, far), at(top, far), at(top, near)])
+}
+
+/// The box cuts that take more than the bevels of `one` at `plane` take anyway. A box that makes such a
+/// bevel too, or goes no more than the tolerance past it, is not one of them.
+fn cuts_besides(one: &EndPreparation, slab: &Slab, plane: &Plane, cuts: &[BoxCut]) -> Vec<BoxCut> {
+    let section = EndSection::new(slab, plane);
+    let mut others = cuts.to_vec();
+    for (face, side) in one.sides() {
+        let curve = section.curve(face, side).unwrap_or_default();
+        let Some(corners) = bevel_face(&section, &curve, 0.0) else {
+            continue;
+        };
+        let from_root = |corner: Vec3| add3(corner, scale3(corners[0], -1.0));
+        let across = cross3(from_root(corners[1]), from_root(corners[3]));
+        let outward = scale3(across, dot3(across, plane.normal).signum());
+        let depth = curve.last().map_or(0.0, |top| section.setback(*top));
+        let limit = PLANE_DISTANCE.min(depth / 2.0);
+        others.retain(|cut| !cut.stays_at(&corners, outward, limit));
+    }
+    others
+}
+
 /// Whether box cuts take a part of the bevel at `plane`; an error when they take all of it. A side
 /// whose slope has no face there is judged later, with its own cause.
 fn bevel_is_partly_cut(
@@ -771,49 +778,34 @@ fn bevel_is_partly_cut(
     cuts: &[BoxCut],
 ) -> Result<bool, String> {
     let section = EndSection::new(slab, plane);
-    let [near, far] = slab.span;
+    let others = cuts_besides(one, slab, plane, cuts);
     let (mut left, mut partly) = (false, false);
     for (face, side) in one.sides() {
         let curve = section.curve(face, side).unwrap_or_default();
-        let (Some(root), Some(top)) = (curve.first(), curve.last()) else {
+        let depth = curve.last().map_or(0.0, |top| section.setback(*top));
+        // Just inside the steel, where a box that only touches the bevelled face from outside is not.
+        let hair = JUST_INSIDE.min(depth / 100.0);
+        let [Some(inner), Some(behind), Some(deeper)] =
+            [hair, PLANE_DISTANCE, PLANE_DISTANCE.min(depth / 2.0)]
+                .map(|inside| bevel_face(&section, &curve, inside))
+        else {
             left = true;
             continue;
         };
-        // The bevelled face, moved into the steel by `inside`.
-        let face_at = |inside: f64| {
-            let at = |[y, x]: Vec2, z: f64| section.point([y, x + inside / section.cos], z);
-            [
-                at(*root, near),
-                at(*root, far),
-                at(*top, far),
-                at(*top, near),
-            ]
-        };
-        let depth = section.setback(*top);
-        // A box that makes the same bevel does not count.
-        let corners = face_at(0.0);
-        let from_root = |corner: Vec3| add3(corner, scale3(corners[0], -1.0));
-        let across = cross3(from_root(corners[1]), from_root(corners[3]));
-        let outward = dot3(across, plane.normal).signum();
-        let others: Vec<BoxCut> = match normalized3(scale3(across, outward)) {
-            Some(normal) => {
-                let offset = dot3(normal, corners[0]);
-                let bevel = Plane { normal, offset };
-                let other = |cut: &&BoxCut| !cut.ends_at(&bevel);
-                cuts.iter().filter(other).cloned().collect()
-            }
-            None => cuts.to_vec(),
-        };
-        // Just inside the steel, where a box that only touches the bevelled face from outside is not.
-        let inner = Piece::flat(face_at(JUST_INSIDE.min(depth / 100.0)));
+        let into_steel = add3(behind[0], scale3(inner[0], -1.0));
+        let inner = Piece::flat(inner);
         let tolerance = PLANE_DISTANCE.min(inner.width() / 2.0);
-        if left_by(&others, inner, tolerance).is_empty() {
+        // What is left of the bevelled face counts only with steel behind it that counts.
+        let stays = left_by(&others, inner, tolerance)
+            .iter()
+            .any(|part| !left_by(&others, part.moved(into_steel), tolerance).is_empty());
+        if !stays {
             partly = true;
             continue;
         }
         left = true;
         // A box that goes no deeper than the tolerance takes nothing that counts.
-        let deeper = Piece::flat(face_at(PLANE_DISTANCE.min(depth / 2.0)));
+        let deeper = Piece::flat(deeper);
         partly |= others
             .iter()
             .filter_map(|cut| cut.cut(&deeper))
@@ -823,7 +815,7 @@ fn bevel_is_partly_cut(
         Ok(partly)
     } else {
         Err(format!(
-            "a box cut has removed the {} there",
+            "a box cut has removed the {} where the bevel would be",
             one.part.words()
         ))
     }
@@ -1012,8 +1004,8 @@ impl MemberBody {
                 && plane.normal[2] * one.end.outward() > TOUCH)
                 .then_some(distance)
         };
-        let gone = |thickness: f64, piece: Piece| {
-            left_by(cuts, piece, PLANE_DISTANCE.min(thickness / 2.0)).is_empty()
+        let gone = |slab: &Slab, piece: Piece, cuts: &[BoxCut]| {
+            left_by(cuts, piece, PLANE_DISTANCE.min(slab.thickness / 2.0)).is_empty()
         };
         let square = self.square_end(one.end);
         let at_own_end = stated.is_none() || from_stated(&square).is_some();
@@ -1023,9 +1015,8 @@ impl MemberBody {
                 offset: square.offset - PLANE_DISTANCE,
                 ..square
             };
-            // A cut may take what the bevel takes anyway. With no root face that leaves a thin edge.
-            let left = EndSection::new(slab, &square).thickness_left(one, PLANE_DISTANCE);
-            if !gone(left, Piece::flat(end_corners(slab, &inside))) {
+            let others = cuts_besides(one, slab, &square, cuts);
+            if !gone(slab, Piece::flat(end_corners(slab, &inside)), &others) {
                 return Ok((square, Vec::new()));
             }
         }
@@ -1043,7 +1034,7 @@ impl MemberBody {
         faces.sort_by(|a, b| a.0.total_cmp(&b.0));
         let ends = |slab: &Slab, face: &Plane| {
             self.beyond(slab, face)
-                .is_some_and(|steel| gone(slab.thickness, steel))
+                .is_some_and(|steel| gone(slab, steel, cuts))
         };
         if let Some((_, face)) = faces.iter().find(|(_, face)| ends(slab, face)) {
             let covered = self.slabs.iter().filter(|slab| ends(slab, face));

@@ -27,6 +27,14 @@ impl Piece {
         }
     }
 
+    pub(super) fn moved(&self, by: Vec3) -> Self {
+        let mut moved = self.clone();
+        for point in moved.faces.iter_mut().flatten() {
+            *point = add3(*point, by);
+        }
+        moved
+    }
+
     /// The parts below and above the plane `normal · p = offset`. A flat piece in the plane is below.
     pub(super) fn split(self, normal: Vec3, offset: f64) -> [Option<Self>; 2] {
         let [low, high] = self.extent(normal);

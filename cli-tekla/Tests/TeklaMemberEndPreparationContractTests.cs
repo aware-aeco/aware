@@ -117,7 +117,7 @@ public sealed class TeklaMemberEndPreparationContractTests
         {
             var row = Assert.Single(plan.LeftOutRows);
             Assert.Equal("end-not-cut", row["code"]);
-            Assert.Contains("a box cut has removed the top flange there", (string)row["message"]);
+            Assert.Contains("a box cut has removed the top flange where the bevel would be", (string)row["message"]);
         }
         Assert.Equal(warned ? 1 : 0, plan.Warnings().Count);
         if (!warned) return;
