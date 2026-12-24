@@ -1,5 +1,5 @@
 agent:        tekla
-version:      0.1.17
+version:      0.1.18
 sdk-target:   2025+         # version-agnostic shorthand; structured form lands in hardening pass
 display-name: Tekla Structures
 
@@ -1040,7 +1040,9 @@ commands:
           Top-level collections are `elements`, `operations`, and `referenceSystems`.
           Supported physical kinds are exact-profile legacy members, plate, rod,
           bolt-shank, washer, nut, and bolt-head. Supported operations are bolt-array,
-          weld, and finite cylindrical boolean-cut. Structural grids include stable-id
+          weld, and finite cylindrical boolean-cut. A weld to an element that Tekla does not
+          hold as one part (a double-angle member, a mesh, an extrusion) is left out and named
+          in `unsupported`. Structural grids include stable-id
           X/Y axes and elevation levels. Per-axis startMm/endMm values are preserved
           by the tightest non-truncating shared Tekla Grid envelope; when that native
           rectangle extends one or more authored axes, the result carries a

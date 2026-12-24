@@ -54,6 +54,22 @@ public static class TeklaBevelGrooveFeature
         }
         if (!writerEnabled) leftOut.AddRange(grooveWeldIds.Select(NotWrittenWeldRow));
 
+        return LeaveOut(leftOut, operationById, supportedOrder, unsupported, failed);
+    }
+
+    /// <summary>
+    /// Names these records in `unsupported` and takes them out of the work lists. When a record has failed
+    /// nothing moves: the batch stops, and the caller reports whatever is still in the work lists.
+    /// </summary>
+    /// <returns>Whether the batch may go on.</returns>
+    public static bool LeaveOut(
+        IReadOnlyCollection<Dictionary<string, object>> leftOut,
+        IDictionary<string, IDictionary<string, object>> operationById,
+        List<Tuple<string, string>> supportedOrder,
+        List<Dictionary<string, object>> unsupported,
+        IReadOnlyCollection<Dictionary<string, object>> failed)
+    {
+        if (failed.Count > 0) return false;
         unsupported.AddRange(leftOut);
         var leftOutIds = new HashSet<string>(leftOut.Select(row => (string)row["id"]), StringComparer.Ordinal);
         foreach (var id in leftOutIds) operationById.Remove(id);
@@ -327,19 +343,19 @@ public sealed class PlateHole
     /// </summary>
     public static PlateHole? FromBolt(string id, double[] centre, double[] axis, double diameterMm, double thicknessMm)
     {
-        const double reach = 1e6;
         var radius = diameterMm / 2;
         var half = thicknessMm / 2;
-        double start = -reach, end = reach;
-        if (Math.Abs(axis[2]) > 1e-6)
+        double start, end;
+        if (Math.Abs(axis[2]) < 1e-6)
         {
-            start = Math.Max(-reach, Math.Min((-half - centre[2]) / axis[2], (half - centre[2]) / axis[2]));
-            end = Math.Min(reach, Math.Max((-half - centre[2]) / axis[2], (half - centre[2]) / axis[2]));
-            radius = Math.Min(radius / Math.Abs(axis[2]), reach);
+            if (Math.Abs(centre[2]) >= half + radius) return null;
+            (start, end) = (-1e6, 1e6);
         }
-        else if (Math.Abs(centre[2]) >= half + radius)
+        else
         {
-            return null;
+            // Not limited: a limit on one of the three values would move the hole or change its width.
+            (start, end) = ((-half - centre[2]) / axis[2], (half - centre[2]) / axis[2]);
+            radius /= Math.Abs(axis[2]);
         }
         return new PlateHole(
             $"bolt hole `{id}`",

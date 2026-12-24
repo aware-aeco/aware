@@ -259,6 +259,7 @@ public sealed class GrooveWeld
             var step = Minus(points[i + 1], points[i]);
             var length = Length(step);
             if (!(length > 1e-6)) return $"path segment {i} has no length";
+            if (double.IsInfinity(length)) return $"path segment {i} is too long to measure";
             var direction = Scale(step, 1 / length);
             if (Math.Abs(Dot(across[i], direction)) > DirectionTolerance
                 || Math.Abs(Dot(into[i], direction)) > DirectionTolerance
@@ -399,7 +400,7 @@ public sealed class GrooveWeld
         var vectors = single != null
             ? Enumerable.Repeat<double[]?>(single, count).ToList()
             : list.Cast<object?>().Select(PreparationJson.Vector).ToList();
-        if (vectors.Count != count || vectors.Any(vector => vector == null || !(Length(vector) > 1e-9))) return false;
+        if (vectors.Count != count || vectors.Any(vector => vector == null || !(Length(vector) > 1e-9) || double.IsInfinity(Length(vector)))) return false;
         directions = vectors.Select(vector => Scale(vector!, 1 / Length(vector!))).ToArray();
         return true;
     }
@@ -825,12 +826,19 @@ public sealed class TeklaGrooveWeldPlan
         {
             if (side == null) continue;
             var leg = side.LegMm + side.ReinforcingFilletMm;
-            // The fillet starts at the top of the main part's slope, so it has that to cross too.
-            var setback = side.Prepares("main") ? side.Face!.MaxSetbackMm : 0;
-            if (!(leg > 0) || leg > _weld.RootOpeningMm + setback + 1e-6) continue;
-            var slope = setback > 0 ? $" and the main part's {PreparationJson.Text(setback)} mm setback" : "";
+            // On its face the fillet starts where the main part's surface ends, at the top of any slope, and
+            // the secondary part's surface starts at the top of that part's slope. The leg has both to cross.
+            var gap = _weld.RootOpeningMm;
+            var crossed = $"the {PreparationJson.Text(gap)} mm root opening";
+            foreach (var part in new[] { "main", "secondary" })
+            {
+                if (!side.Prepares(part)) continue;
+                gap += side.Face!.MaxSetbackMm;
+                crossed += $" and the {part} part's {PreparationJson.Text(side.Face!.MaxSetbackMm)} mm setback";
+            }
+            if (!(leg > 0) || leg > gap + 1e-6) continue;
             rows.Add(TeklaBevelGrooveFeature.Receipt(_weld.Id, "weld", "warning", "fillet-leg-short",
-                $"groove weld `{_weld.Id}` has a {PreparationJson.Text(leg)} mm fillet leg on the {name} side that does not cross the {PreparationJson.Text(_weld.RootOpeningMm)} mm root opening{slope}"));
+                $"groove weld `{_weld.Id}` has a {PreparationJson.Text(leg)} mm fillet leg on the {name} side that does not reach past the {PreparationJson.Text(gap)} mm to the secondary part's surface: {crossed}"));
         }
         return rows;
     }

@@ -12,6 +12,7 @@ use super::{BuildResult, ifc_write, try_build_ifc, validate_scene};
 use crate::render::edge_prep::Mesh;
 use crate::render::edge_prep::tests::{
     PLACED_CORNERS, change, crowded, has_point, joint, near, one_sided, placed, unequal, volume,
+    wide_baseline, wide_baseline_scene,
 };
 use crate::render::geom::{Vec3, cross3};
 
@@ -123,6 +124,29 @@ fn an_older_scene_is_written_byte_for_byte_as_0_193_0_wrote_it() {
     assert_eq!(build(&scene).doc, include_str!("ifc_groove_baseline.ifc"));
 }
 
+/// The same for a scene with bolts, a cut, a grid, a rolled member, a hole and a fillet weld, together
+/// with the receipt.
+#[test]
+fn an_older_connection_is_written_and_reported_as_by_0_193_0() {
+    let args = json!({ "scene": wide_baseline_scene() });
+    assert_eq!(build(&args["scene"]).doc, wide_baseline("ifc"));
+    // Both receipts are read from text, so that a number is rounded alike in both.
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let receipt = ifc_write(&args, true).unwrap().to_string();
+    assert_eq!(read(&receipt), read(&wide_baseline("ifc-receipt.json")));
+}
+
+/// Everything the wide scene is there for is really written, so that its baseline covers it.
+#[test]
+fn the_older_connection_leaves_nothing_out() {
+    let built = build(&wide_baseline_scene());
+    assert!(built.failed.is_empty(), "{:?}", built.failed);
+    assert!(built.unsupported.is_empty(), "{:?}", built.unsupported);
+    for id in ["ROLLED-1", "PL-1", "BA-1", "WELD-1", "CUT-1", "GRID-1"] {
+        row(&built.emitted, id);
+    }
+}
+
 #[test]
 fn an_id_too_long_for_a_label_is_cut_in_names_and_kept_in_values() {
     // A bevel's name adds " front" to its id and a weld's puts "Groove weld " before it, so these
@@ -190,6 +214,11 @@ fn an_enormous_radius_is_written_without_an_enormous_file() {
     );
     assert_eq!(built.doc.matches("IFCPLATE(").count(), 3);
     assert!(built.doc.len() < 50_000, "{}", built.doc.len());
+    let entities = index(&built.doc);
+    let weld = product(&entities, "IFCFASTENER", "Groove weld W1");
+    let bodies = solids(&entities, weld);
+    assert_eq!(bodies.len(), 1);
+    assert!(volume(&bodies[0]) > 0.0);
 }
 
 #[test]

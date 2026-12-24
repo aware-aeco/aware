@@ -8,6 +8,7 @@ use super::viewer_3d_render;
 use crate::render::edge_prep::Mesh;
 use crate::render::edge_prep::tests::{
     PLACED_CORNERS, change, crowded, has_point, joint, near, one_sided, placed, unequal, volume,
+    wide_baseline, wide_baseline_scene,
 };
 use crate::render::geom::Vec3;
 use crate::render::ifc::ifc_write;
@@ -115,6 +116,37 @@ fn a_scene_without_the_new_fields_is_embedded_as_given() {
     assert_eq!(render(&empty)["emitted"], out["emitted"]);
 }
 
+/// `ifc_groove_baseline_wide.viewer-*.json` hold what the released 0.193.0 embedded and reported for
+/// `ifc_groove_baseline_wide.scene.json`. The page around the scene may change, so the receipt is
+/// compared without the page and its size.
+#[test]
+fn an_older_connection_is_embedded_and_reported_as_by_0_193_0() {
+    let mut out = render(&wide_baseline_scene());
+    assert_eq!(payload(&out), wide_baseline("viewer-data.json").trim_end());
+    let receipt = out.as_object_mut().unwrap();
+    receipt.remove("html");
+    receipt.remove("bytes");
+    // Both receipts are read from text, so that a number is rounded alike in both.
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    assert_eq!(
+        read(&out.to_string()),
+        read(&wide_baseline("viewer-receipt.json"))
+    );
+}
+
+/// Everything the wide scene is there for is really drawn, so that its baseline covers it. The viewer
+/// draws no cut and says so.
+#[test]
+fn the_older_connection_leaves_out_only_the_cut() {
+    let out = render(&wide_baseline_scene());
+    assert_eq!(out["failed"], json!([]));
+    assert_eq!(out["unsupported"].as_array().unwrap().len(), 1);
+    row(&out, "unsupported", "CUT-1");
+    for id in ["ROLLED-1", "PL-1", "BA-1", "WELD-1", "GRID-1"] {
+        row(&out, "emitted", id);
+    }
+}
+
 #[test]
 fn bevels_and_weld_of_a_turned_joint_are_where_the_scene_puts_them() {
     let out = render(&placed(joint()));
@@ -178,6 +210,7 @@ fn an_enormous_radius_is_drawn_without_an_enormous_page() {
         "edge-preparation-not-possible"
     );
     assert!(payload(&out).len() < 50_000, "{}", payload(&out).len());
+    assert!(volume(&weld_mesh(&embedded(&out)["operations"][0])) > 0.0);
 }
 
 #[test]

@@ -62,15 +62,15 @@ public sealed class EdgePreparationSharedCaseTests
                 preparationIds.Add(id);
                 preparations.Add(preparation!);
             }
-            var plan = new TeklaEdgePreparationPlan(
-                (string)plate["id"]!, thickness, outline, preparations, Array.Empty<PlateHole>(), false);
-            leftOut.AddRange(plan.LeftOutRows.Select(row => (string)row["id"]));
             var frame = plate["frame"]!;
+            var plan = new TeklaEdgePreparationPlan((string)plate["id"]!, thickness, outline, preparations,
+                BoltHoles(scene, (string)plate["id"]!, frame, thickness), false);
+            leftOut.AddRange(plan.LeftOutRows.Select(row => (string)row["id"]));
             placements.Add(new PreparedPlatePlacement(plan, Numbers(frame["origin"]!), Numbers(frame["uDir"]!),
                 Numbers(frame["vDir"]!), Numbers(frame["normal"]!)));
         }
         leftOut.Sort(StringComparer.Ordinal);
-        foreach (var node in scene["operations"]!.AsArray())
+        foreach (var node in scene["operations"]!.AsArray().Where(node => (string?)node!["kind"] == "weld"))
         {
             if (!GrooveWeld.TryRead(Program.JsonObjectToDictionary((JsonObject)node!)!, elementIds, preparationIds,
                     out var weld, out var error))
@@ -82,6 +82,31 @@ public sealed class EdgePreparationSharedCaseTests
         }
         warnings.Sort(StringComparer.Ordinal);
         return null;
+    }
+
+    /// <summary>The scene's bolt holes through one plate, in that plate's frame, as the bake script reads them.</summary>
+    static List<PlateHole> BoltHoles(JsonNode scene, string plateId, JsonNode frame, double thickness)
+    {
+        double[] origin = Numbers(frame["origin"]!);
+        var axes = new[] { "uDir", "vDir", "normal" }.Select(name => Numbers(frame[name]!)).ToList();
+        double[] InPlate(double[] value) => axes.Select(axis => GrooveWeld.Dot(value, axis)).ToArray();
+
+        return scene["operations"]!.AsArray()
+            .Where(operation => (string?)operation!["kind"] == "bolt-array")
+            .SelectMany(operation => operation!["instances"]!.AsArray())
+            .SelectMany(instance => instance!["holeEffects"]!.AsArray())
+            .Where(effect => (string?)effect!["targetId"] == plateId)
+            .Select(effect =>
+            {
+                var axis = Numbers(effect!["axis"]!);
+                return PlateHole.FromBolt((string)effect["id"]!,
+                    InPlate(GrooveWeld.Minus(Numbers(effect["center"]!), origin)),
+                    InPlate(GrooveWeld.Scale(axis, 1 / GrooveWeld.Length(axis))),
+                    effect["diameterMm"]!.GetValue<double>(), thickness);
+            })
+            .Where(hole => hole != null)
+            .Select(hole => hole!)
+            .ToList();
     }
 
     static string WithoutName(string error, string name)

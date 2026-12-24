@@ -406,6 +406,169 @@
       "warnings": ["groove-preparation-missing"]
     },
     {
+      "name": "a fillet on the other side that just stops at the opening and the main part's setback",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": null,
+        "/operations/0/groove/other": {
+          "shape": "bevel",
+          "preparedPart": "main",
+          "depthMm": 10,
+          "angleDeg": 45,
+          "reinforcingFilletMm": 13
+        },
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+    },
+    {
+      "name": "a fillet on the other side that just passes the opening and the main part's setback",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": null,
+        "/operations/0/groove/other": {
+          "shape": "bevel",
+          "preparedPart": "main",
+          "depthMm": 10,
+          "angleDeg": 45,
+          "reinforcingFilletMm": 13.01
+        },
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["groove-preparation-missing"]
+    },
+    {
+      "name": "an arrow side fillet that ends before the secondary part's bevel does",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/reinforcingFilletMm": 8 },
+      "refused": null,
+      "warnings": ["fillet-leg-short"]
+    },
+    {
+      "name": "an arrow side fillet that just stops at the opening and the secondary part's setback",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/reinforcingFilletMm": 15 },
+      "refused": null,
+      "warnings": ["fillet-leg-short"]
+    },
+    {
+      "name": "an arrow side fillet that just passes the opening and the secondary part's setback",
+      "scene": "joint",
+      "set": { "/operations/0/groove/arrow/reinforcingFilletMm": 15.01 },
+      "refused": null,
+      "warnings": []
+    },
+    {
+      "name": "a fillet on the other side that just stops at the opening and the secondary part's setback",
+      "scene": "joint",
+      "set": { "/operations/0/groove/other/reinforcingFilletMm": 9 },
+      "refused": null,
+      "warnings": ["fillet-leg-short"]
+    },
+    {
+      "name": "a fillet on the other side that just passes the opening and the secondary part's setback",
+      "scene": "joint",
+      "set": { "/operations/0/groove/other/reinforcingFilletMm": 9.01 },
+      "refused": null,
+      "warnings": []
+    },
+    {
+      "name": "an arrow side fillet that just stops at the opening and both parts' setbacks",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": { "shape": "v", "depthMm": 10, "angleDeg": 45, "reinforcingFilletMm": 23 },
+        "/operations/0/groove/other": null,
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+    },
+    {
+      "name": "an arrow side fillet that just passes the opening and both parts' setbacks",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": { "shape": "v", "depthMm": 10, "angleDeg": 45, "reinforcingFilletMm": 23.01 },
+        "/operations/0/groove/other": null,
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["groove-preparation-missing"]
+    },
+    {
+      "name": "a fillet on the other side that just stops at the opening and both parts' setbacks",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": null,
+        "/operations/0/groove/other": { "shape": "v", "depthMm": 10, "angleDeg": 45, "reinforcingFilletMm": 23 },
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+    },
+    {
+      "name": "a fillet on the other side that just passes the opening and both parts' setbacks",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/arrow": null,
+        "/operations/0/groove/other": { "shape": "v", "depthMm": 10, "angleDeg": 45, "reinforcingFilletMm": 23.01 },
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["groove-preparation-missing"]
+    },
+    {
+      "name": "a bolt hole in the plate's plane that runs through the bevel",
+      "scene": "plate",
+      "set": {
+        "/operations": [
+          {
+            "id": "BA",
+            "kind": "bolt-array",
+            "instances": [
+              {
+                "id": "BI",
+                "holeEffects": [
+                  { "id": "HE", "targetId": "PL1", "center": [285, 100, 0], "axis": [0, 1, 0], "diameterMm": 22 }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "refused": null,
+      "leftOut": ["A"]
+    },
+    {
+      "name": "a bolt almost in the plate's plane that meets it 98 km away",
+      "scene": "plate",
+      "set": {
+        "/operations": [
+          {
+            "id": "BA",
+            "kind": "bolt-array",
+            "instances": [
+              {
+                "id": "BI",
+                "holeEffects": [
+                  { "id": "HE", "targetId": "PL1", "center": [285, 100, 500], "axis": [0, 1, 5e-6], "diameterMm": 22 }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "refused": null,
+      "leftOut": []
+    },
+    {
       "name": "an intermittent pattern",
       "scene": "joint",
       "set": { "/operations/0/groove/intermittent": { "lengthMm": 50, "pitchMm": 150 } },
@@ -506,6 +669,24 @@
       "scene": "joint",
       "set": { "/operations/0/groove/intoDir": [0, 0, 0] },
       "refused": "intoDir"
+    },
+    {
+      "name": "a direction across too long to measure",
+      "scene": "joint",
+      "set": { "/operations/0/groove/acrossDir": [1e200, 0, 0] },
+      "refused": "acrossDir"
+    },
+    {
+      "name": "a direction into the joint too long to measure",
+      "scene": "joint",
+      "set": { "/operations/0/groove/intoDir": [[0, 0, -1e200]] },
+      "refused": "intoDir"
+    },
+    {
+      "name": "a path segment too long to measure",
+      "scene": "joint",
+      "set": { "/operations/0/path": [[301.5, 0, 10], [301.5, 1e200, 10]] },
+      "refused": "path"
     },
     {
       "name": "a direction across that leans along the path",

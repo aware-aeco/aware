@@ -39,8 +39,8 @@ use super::geom::Vec3;
 /// The largest distance in mm between a J's true arc and the straight pieces that stand for it.
 pub const ARC_DEVIATION: f64 = 0.05;
 
-/// The most pieces an arc is split into, whatever its radius. Enough to hold [`ARC_DEVIATION`] on an
-/// arc 50 m high, so no steel plate reaches it.
+/// The most pieces an arc is split into, whatever its radius. A quarter turn keeps [`ARC_DEVIATION`]
+/// up to a radius of about 42.5 m, far more than any steel plate needs; a larger one is drawn coarser.
 const MOST_ARC_PIECES: f64 = 512.0;
 
 /// Receipt code of a preparation the plate's geometry does not allow.

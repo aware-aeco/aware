@@ -37,7 +37,7 @@ Func<IList,bool> vec3ok = v => v != null && v.Count >= 3 && Enumerable.Range(0,3
 Func<IList,Point> point = v => new Point(number(v[0]), number(v[1]), number(v[2]));
 Func<IList,Vector> vector = v => new Vector(number(v[0]), number(v[1]), number(v[2]));
 Func<Vector,double> length = v => Math.Sqrt(v.X*v.X + v.Y*v.Y + v.Z*v.Z);
-Func<Vector,Vector> unit = v => { var n=length(v); if (!(n > 1e-9)) throw new Exception("zero-length direction"); return new Vector(v.X/n,v.Y/n,v.Z/n); };
+Func<Vector,Vector> unit = v => { var n=length(v); if (!(n > 1e-9) || !finite(n)) throw new Exception("zero-length direction"); return new Vector(v.X/n,v.Y/n,v.Z/n); };
 Func<Vector,Vector,Vector> cross = (a,b) => new Vector(a.Y*b.Z-a.Z*b.Y,a.Z*b.X-a.X*b.Z,a.X*b.Y-a.Y*b.X);
 Func<Vector,Vector,double> dot = (a,b) => a.X*b.X+a.Y*b.Y+a.Z*b.Z;
 Func<Point,Vector,double,Point> move = (p,v,s) => new Point(p.X+v.X*s,p.Y+v.Y*s,p.Z+v.Z*s);
@@ -202,8 +202,8 @@ foreach(var pair in elementById) try {var id=pair.Key;var el=pair.Value;var kind
         var holes=list(el,"holes");if(holes!=null){var circles=new List<Tuple<double,double,double>>();foreach(var hr in holes){var h=hr as IDictionary<string,object>;var c=list(h,"center");double d=h.TryGetValue("diameterMm",out var dv)?number(dv):Double.NaN;if(c==null||c.Count<2||!finite(number(c[0]))||!finite(number(c[1]))||!(d>0))throw new Exception(str(h,"id")+": invalid plate hole");var cp=Tuple.Create(number(c[0]),number(c[1]));if(!insidePolygon(cp,polygon)||Enumerable.Range(0,polygon.Count).Any(i=>pointSegmentDistance(cp,polygon[i],polygon[(i+1)%polygon.Count])+1e-9<d/2))throw new Exception(str(h,"id")+": plate hole must lie wholly inside the outline");foreach(var prior in circles)if(Math.Sqrt(Math.Pow(prior.Item1-cp.Item1,2)+Math.Pow(prior.Item2-cp.Item2,2))<=(prior.Item3+d)/2+0.1)throw new Exception(str(h,"id")+": plate holes overlap or touch");circles.Add(Tuple.Create(cp.Item1,cp.Item2,d));}}
     }
     else if(kind=="rod"||kind=="bolt-shank"){var axis=obj(el,"axis");var from=list(axis,"from");var to=list(axis,"to");double d=el.TryGetValue("diameterMm",out var dv)?number(dv):Double.NaN;if(!vec3ok(from)||!vec3ok(to)||Distance.PointToPoint(point(from),point(to))<=1e-6||!(d>0))throw new Exception("invalid rod geometry");}
-    else if(kind=="washer"){var c=list(el,"center");var a=list(el,"axis");double od=el.TryGetValue("outerDiameterMm",out var ov)?number(ov):Double.NaN;double inn=el.TryGetValue("innerDiameterMm",out var iv)?number(iv):Double.NaN;double th=el.TryGetValue("thicknessMm",out var tv)?number(tv):Double.NaN;if(!vec3ok(c)||!vec3ok(a)||!(length(vector(a))>1e-9)||!(od>inn&&inn>0&&th>0))throw new Exception("invalid washer geometry");}
-    else {var c=list(el,"center");var a=list(el,"axis");double af=el.TryGetValue("acrossFlatsMm",out var fv)?number(fv):Double.NaN;double th=el.TryGetValue("thicknessMm",out var tv)?number(tv):Double.NaN;if(!vec3ok(c)||!vec3ok(a)||!(length(vector(a))>1e-9)||!(af>0&&th>0))throw new Exception("invalid hex-prism geometry");}
+    else if(kind=="washer"){var c=list(el,"center");var a=list(el,"axis");double od=el.TryGetValue("outerDiameterMm",out var ov)?number(ov):Double.NaN;double inn=el.TryGetValue("innerDiameterMm",out var iv)?number(iv):Double.NaN;double th=el.TryGetValue("thicknessMm",out var tv)?number(tv):Double.NaN;if(!vec3ok(c)||!vec3ok(a)||!(length(vector(a))>1e-9)||!finite(length(vector(a)))||!(od>inn&&inn>0&&th>0))throw new Exception("invalid washer geometry");}
+    else {var c=list(el,"center");var a=list(el,"axis");double af=el.TryGetValue("acrossFlatsMm",out var fv)?number(fv):Double.NaN;double th=el.TryGetValue("thicknessMm",out var tv)?number(tv):Double.NaN;if(!vec3ok(c)||!vec3ok(a)||!(length(vector(a))>1e-9)||!finite(length(vector(a)))||!(af>0&&th>0))throw new Exception("invalid hex-prism geometry");}
 }catch(Exception ex){failed.Add(row(pair.Key,str(pair.Value,"kind"),"failed","invalid-geometry",ex.Message));}
 
 // Bevelled plate edges and groove welds. A malformed record refuses the batch like any other. A sound
@@ -226,13 +226,16 @@ foreach(var pair in elementById){
     }
     if(read.Count>0)bevelsByPlate[pair.Key]=read;
 }
-var elementIds = new HashSet<string>(elements.Cast<object>().Select(raw=>str(raw as IDictionary<string,object>,"id")),StringComparer.Ordinal);
+var elementKinds = elements.Cast<IDictionary<string,object>>().ToDictionary(el=>str(el,"id"),el=>str(el,"kind"),StringComparer.Ordinal);
 var grooveWelds = new Dictionary<string,AwareTekla.GrooveWeld>(StringComparer.Ordinal);
+// Sound welds to an element that Tekla does not hold as one part. They leave the work lists further down.
+var leftOutWelds = new List<Dictionary<string,object>>();
 
 var claimedBoltChildren = new HashSet<string>(StringComparer.Ordinal);
 foreach(var pair in operationById) try {var id=pair.Key;var op=pair.Value;var kind=str(op,"kind");
+    Dictionary<string,object> leftOutWeld=null;Func<string> refusedWeldParticipant = () => AwareTekla.TeklaWeldParticipantContract.RefusedParticipant(id,str(op,"mainId"),str(op,"secondaryId"),elementKinds,elementById.Keys,doubleAnglePlans.Keys,realizedChildren.Keys,out leftOutWeld);
     Action<string,string> rejectDoubleAngleParticipant = (field,participantId) => {if(participantId.Length>0&&doubleAnglePlans.ContainsKey(participantId))throw new Exception("`"+field+"` cannot reference the double-angle member `"+participantId+"`: the Tekla sink materializes it as two native parts, so a native connection to it is ambiguous");};
-    foreach(var field in new[]{"partToBoltTo","partToBeBolted","mainId","secondaryId","targetId"})rejectDoubleAngleParticipant(field,str(op,field));
+    if(kind!="weld")foreach(var field in new[]{"partToBoltTo","partToBeBolted","mainId","secondaryId","targetId"})rejectDoubleAngleParticipant(field,str(op,field));
     {var opInstances=list(op,"instances");if(opInstances!=null)foreach(var instanceRaw in opInstances){var holeEffects=list(instanceRaw as IDictionary<string,object>,"holeEffects");if(holeEffects==null)continue;foreach(var effectRaw in holeEffects)rejectDoubleAngleParticipant("holeEffects.targetId",str(effectRaw as IDictionary<string,object>,"targetId"));}}
     if(kind=="bolt-array"){
         string pa=str(op,"partToBoltTo"),pb=str(op,"partToBeBolted");
@@ -278,11 +281,11 @@ foreach(var pair in operationById) try {var id=pair.Key;var op=pair.Value;var ki
         foreach(var component in new[]{Tuple.Create("nut",authoredNutSlots.GetValueOrDefault()),Tuple.Create("washer",authoredWasherSlots.GetValueOrDefault())})if(components.TryGetValue(component.Item1,out var enabled)&&Convert.ToBoolean(enabled)!=(component.Item2>0))throw new Exception("components."+component.Item1+" must agree with the authored "+component.Item1+"Ids cardinality");
     }
     else if(kind=="weld"&&(str(op,"weldType")=="groove"||(op.TryGetValue("groove",out var grooveValue)&&grooveValue!=null))){
-        AwareTekla.GrooveWeld groove;string grooveError;if(!AwareTekla.GrooveWeld.TryRead(op,elementIds,bevelPlateById.Keys,out groove,out grooveError))throw new Exception(grooveError);
-        foreach(var participant in new[]{groove.MainId,groove.SecondaryId})if(!elementById.ContainsKey(participant)||realizedChildren.ContainsKey(participant))throw new Exception("groove weld `"+id+"`: participant `"+participant+"` must be an independently materialized part");
-        grooveWelds[id]=groove;
+        AwareTekla.GrooveWeld groove;string grooveError;if(!AwareTekla.GrooveWeld.TryRead(op,elementKinds.Keys,bevelPlateById.Keys,out groove,out grooveError))throw new Exception(grooveError);
+        string refused=refusedWeldParticipant();if(refused!=null)throw new Exception("groove weld `"+id+"`: participant `"+refused+"` must be an independently materialized part");
+        if(leftOutWeld==null)grooveWelds[id]=groove;else leftOutWelds.Add(leftOutWeld);
     }
-    else if(kind=="weld"){string main=str(op,"mainId"),secondary=str(op,"secondaryId");if(!elementById.ContainsKey(main)||!elementById.ContainsKey(secondary)||realizedChildren.ContainsKey(main)||realizedChildren.ContainsKey(secondary)||str(op,"weldType")!="fillet")throw new Exception("fillet weld participants must be independently materialized parts and the type must be fillet");var path=list(op,"path");double size=op.TryGetValue("sizeMm",out var sv2)?number(sv2):Double.NaN;if(path==null||path.Count<2||!(size>0)||path.Cast<object>().Any(x=>!vec3ok(x as IList)))throw new Exception("fillet weld path/size is invalid");if(!op.TryGetValue("around",out var aroundValue)||!(aroundValue is bool)||!op.TryGetValue("shop",out var shopValue)||!(shopValue is bool))throw new Exception("fillet weld around and shop fields must be boolean");}
+    else if(kind=="weld"){if(refusedWeldParticipant()!=null||str(op,"weldType")!="fillet")throw new Exception("fillet weld participants must be independently materialized parts and the type must be fillet");var path=list(op,"path");double size=op.TryGetValue("sizeMm",out var sv2)?number(sv2):Double.NaN;if(path==null||path.Count<2||!(size>0)||path.Cast<object>().Any(x=>!vec3ok(x as IList)))throw new Exception("fillet weld path/size is invalid");if(!op.TryGetValue("around",out var aroundValue)||!(aroundValue is bool)||!op.TryGetValue("shop",out var shopValue)||!(shopValue is bool))throw new Exception("fillet weld around and shop fields must be boolean");if(leftOutWeld!=null)leftOutWelds.Add(leftOutWeld);}
     else {string target=str(op,"targetId");if(!elementById.ContainsKey(target)||realizedChildren.ContainsKey(target))throw new Exception("boolean target must resolve to an independently materialized part");var tool=obj(op,"tool");string tkind=str(tool,"kind");if(tkind=="cylinder"){var axis=obj(tool,"axis");var from=list(axis,"from");var to=list(axis,"to");double d=tool!=null&&tool.TryGetValue("diameterMm",out var dv)?number(dv):Double.NaN;if(!vec3ok(from)||!vec3ok(to)||Distance.PointToPoint(point(from),point(to))<=1e-6||!(d>0))throw new Exception("finite cylindrical boolean tool is invalid");}else if(tkind=="box"){var frame=obj(tool,"frame");var he=list(tool,"halfExtents");if(frame==null||!vec3ok(list(frame,"origin"))||!vec3ok(list(frame,"uDir"))||!vec3ok(list(frame,"vDir"))||!vec3ok(list(frame,"normal"))||he==null||he.Count!=3||!(number(he[0])>0)||!(number(he[1])>0)||!(number(he[2])>0))throw new Exception("finite box boolean tool is invalid");}else throw new Exception("boolean tool kind must be cylinder or box");}
 }catch(Exception ex){failed.Add(row(pair.Key,str(pair.Value,"kind"),"failed","invalid-operation",ex.Message));}
 
@@ -342,6 +345,7 @@ if(failed.Count==0){
     }
 }
 
+AwareTekla.TeklaBevelGrooveFeature.LeaveOut(leftOutWelds,operationById,supportedOrder,unsupported,failed);
 AwareTekla.TeklaBevelGrooveFeature.LeaveOutNotWritten(writeBevels,bevelPlans,grooveWelds.Keys,operationById,supportedOrder,unsupported,failed);
 if(failed.Count>0){appendBatchAborted("Batch was aborted because another supported record failed preflight.");return new{ok=false,sourceId,sceneHash,materializationHash,attemptId,emitted=new object[0],failed,unsupported,warnings};}
 

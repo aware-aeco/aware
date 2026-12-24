@@ -470,9 +470,10 @@ beam end is `not-checked`.
 
 Other warnings: `groove-zero-volume` (a root or square groove with no opening has no volume; the rest
 of the weld is still a solid), `fillet-leg-short` (the fillet does not reach the secondary part; its leg
-starts on the main part, so it must be longer than the root opening plus, where that side slopes the
-main part, the slope's setback at the surface) and `groove-path-too-tight` (the section does not fit
-between two corners of the path, so the weld is a line and values).
+starts on the main part, so it must be longer than the root opening plus the setback at the surface of
+each slope on that side, whether on the main part, the secondary part or both) and
+`groove-path-too-tight` (the section does not fit between two corners of the path, so the weld is a
+line and values).
 
 | Sink | Groove weld |
 |---|---|

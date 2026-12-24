@@ -1,0 +1,237 @@
+{
+  "ok": true,
+  "bytes": 13168,
+  "members": 4,
+  "columns": 0,
+  "beams": 2,
+  "meshes": 0,
+  "extrusions": 0,
+  "profiles": {
+    "BOLT-HEAD": 2,
+    "BOLT-SHANK": 2,
+    "NUT": 2,
+    "PLATE": 1,
+    "W16X26": 2,
+    "WASHER": 2
+  },
+  "emitted": [
+    {
+      "id": "BEAM-1",
+      "kind": "member",
+      "status": "emitted",
+      "ifcGuid": "1bzziOVTG8CSQcrqekuaja",
+      "entityType": "IfcBeam"
+    },
+    {
+      "id": "ROLLED-1",
+      "kind": "member",
+      "status": "emitted",
+      "ifcGuid": "0qpGcS4KGX833P4HUPxHvI",
+      "entityType": "IfcBeam"
+    },
+    {
+      "id": "PL-1",
+      "kind": "plate",
+      "status": "emitted",
+      "ifcGuid": "0YATHppfuyHQeKy4B2inuk",
+      "entityType": "IfcPlate"
+    },
+    {
+      "id": "PL-1-H1",
+      "kind": "hole",
+      "status": "emitted",
+      "realizedBy": "PL-1",
+      "ifcGuid": "0YATHppfuyHQeKy4B2inuk"
+    },
+    {
+      "id": "BA-1",
+      "kind": "bolt-array",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "SHANK-1",
+      "kind": "bolt-shank",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "HEAD-1",
+      "kind": "bolt-head",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "NUT-1",
+      "kind": "nut",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "WASHER-1",
+      "kind": "washer",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "SHANK-2",
+      "kind": "bolt-shank",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "HEAD-2",
+      "kind": "bolt-head",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "NUT-2",
+      "kind": "nut",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "WASHER-2",
+      "kind": "washer",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1",
+      "entityType": "IfcMechanicalFastener"
+    },
+    {
+      "id": "BA-1-I1",
+      "kind": "bolt-instance",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1"
+    },
+    {
+      "id": "BA-1-I1-PL",
+      "kind": "hole-effect",
+      "status": "emitted",
+      "ifcGuid": "3qeSOFhcvoQBi$__ig5cbp",
+      "realizedBy": "BA-1",
+      "targetId": "PL-1",
+      "entityType": "IfcOpeningElement"
+    },
+    {
+      "id": "BA-1-I1-BEAM",
+      "kind": "hole-effect",
+      "status": "emitted",
+      "ifcGuid": "0x5fG9ICOTKE_aEnwST8jv",
+      "realizedBy": "BA-1",
+      "targetId": "BEAM-1",
+      "entityType": "IfcOpeningElement"
+    },
+    {
+      "id": "BA-1-I2",
+      "kind": "bolt-instance",
+      "status": "emitted",
+      "ifcGuid": "0jJFkB5vmdWPoIbqEj9ilZ",
+      "realizedBy": "BA-1"
+    },
+    {
+      "id": "BA-1-I2-PL",
+      "kind": "hole-effect",
+      "status": "emitted",
+      "ifcGuid": "2Mtvr9VLTduHqg3549RnH4",
+      "realizedBy": "BA-1",
+      "targetId": "PL-1",
+      "entityType": "IfcOpeningElement"
+    },
+    {
+      "id": "BA-1-I2-BEAM",
+      "kind": "hole-effect",
+      "status": "emitted",
+      "ifcGuid": "1ORyL5TMn_sgwD9NRYbPrE",
+      "realizedBy": "BA-1",
+      "targetId": "BEAM-1",
+      "entityType": "IfcOpeningElement"
+    },
+    {
+      "id": "WELD-1",
+      "kind": "weld",
+      "status": "emitted",
+      "ifcGuid": "0aiToTp0vIgTa03OcbEJW9",
+      "entityType": "IfcFastener",
+      "realizes": [
+        "BEAM-1",
+        "PL-1"
+      ],
+      "relationshipGuid": "0CTou6qpvHcoW8xIYj0Oj7",
+      "relationshipType": "IfcRelConnectsWithRealizingElements"
+    },
+    {
+      "id": "CUT-1",
+      "kind": "boolean-cut",
+      "status": "emitted",
+      "ifcGuid": "3yOyQBi2Yi3ClxLw8Xwj4x",
+      "entityType": "IfcVoidingFeature",
+      "voids": "BEAM-1",
+      "relationshipGuid": "0rbL$uA$OuY8jzux27Hb28",
+      "relationshipType": "IfcRelVoidsElement"
+    },
+    {
+      "id": "GRID-1",
+      "kind": "structural-grid",
+      "status": "emitted",
+      "ifcGuid": "0TmeYjlYh4Rb3mKVNXYxnq",
+      "entityType": "IfcGrid"
+    },
+    {
+      "id": "GRID-X-A",
+      "kind": "grid-axis",
+      "status": "emitted",
+      "realizedBy": "GRID-1",
+      "entityType": "IfcGridAxis"
+    },
+    {
+      "id": "GRID-X-B",
+      "kind": "grid-axis",
+      "status": "emitted",
+      "realizedBy": "GRID-1",
+      "entityType": "IfcGridAxis"
+    },
+    {
+      "id": "GRID-Y-1",
+      "kind": "grid-axis",
+      "status": "emitted",
+      "realizedBy": "GRID-1",
+      "entityType": "IfcGridAxis"
+    },
+    {
+      "id": "GRID-Y-2",
+      "kind": "grid-axis",
+      "status": "emitted",
+      "realizedBy": "GRID-1",
+      "entityType": "IfcGridAxis"
+    },
+    {
+      "id": "LEVEL-0",
+      "kind": "elevation-datum",
+      "status": "emitted",
+      "ifcGuid": "1_W_Kz16k73JVblZzhIWZ0",
+      "realizedBy": "GRID-1",
+      "entityType": "IfcAnnotation"
+    }
+  ],
+  "failed": [],
+  "unsupported": [],
+  "warnings": []
+}
