@@ -6,7 +6,7 @@
     "value) that the refusal must name, or null when the record is sound. A sound case may also state",
     "`leftOut` (the code of every bevel that is not made, by id; without it none is left out),",
     "`volumeMm3` of the finished member as it is drawn (only the bevelled ends of a cut are), `removedMm3`",
-    "that the bevel took off it, `bevelLeftMm3` of that which no box cut takes (read in C# only),",
+    "that the bevel took off it,",
     "`endWarnings` (codes) of the bevels that are made, and `fit` and `warnings` (codes) of its weld.",
     "`note` works the volume out by hand; one that starts with `Guard` also held before cuts were judged",
     "together.",
@@ -116,34 +116,30 @@
       "from 186 to 200, end at x = 10); the far end is mirrored at x = 1505 and the bottom flange at z = 0.",
       "A box ends the steel at the plane through `point` facing `out`; `half` is its size along Y, along the",
       "plane and along `out`. `takes` is what a detailer must be told is gone from that bevel: all of every",
-      "bevel gives `end-not-cut`, otherwise a part or all of one gives `bevel-partly-cut`. `left` is the",
-      "share of the bevel that no box takes: 0.5 x 6 x 6 x tan 30 x 180 = 1870.615 for the whole front one,",
-      "0.5 x 5 x 5 x tan 30 x 180 = 1299.038 for the back one (read in C# only)."
+      "bevel gives `end-not-cut`, otherwise a part or all of one gives `bevel-partly-cut`."
     ],
     "front": {
       "cut": { "form": "bevel", "depthMm": 6, "angleDeg": 30 },
-      "volumeMm3": 1870.615,
       "boxes": [
-        { "name": "no cut", "takes": "nothing", "left": 1, "box": null },
-        { "name": "a box on the bevel", "takes": "nothing", "left": 0, "box": { "point": [11.73205080757, 0, 197.0], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
-        { "name": "a box 0.3 mm past it", "takes": "nothing", "left": 0, "box": { "point": [11.991858428705, 0, 196.85], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
-        { "name": "a box 1.5 mm past half of it", "takes": "part", "left": 0.5, "box": { "point": [11.299038105676, 100, 193.25], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
-        { "name": "a cope over half of it", "takes": "part", "left": 0.5, "box": { "point": [40, 100, 204], "out": [-1, 0, 0], "half": [100, 10, 30] } },
-        { "name": "a box 1.5 mm past it", "takes": "all", "left": 0, "box": { "point": [11.299038105676, 0, 193.25], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
-        { "name": "a cope over all of it", "takes": "all", "left": 0, "box": { "point": [40, 0, 204], "out": [-1, 0, 0], "half": [100, 10, 30] } }
+        { "name": "no cut", "takes": "nothing", "box": null },
+        { "name": "a box on the bevel", "takes": "nothing", "box": { "point": [11.73205080757, 0, 197.0], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a box 0.3 mm past it", "takes": "nothing", "box": { "point": [11.991858428705, 0, 196.85], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a box 1.5 mm past half of it", "takes": "part", "box": { "point": [11.299038105676, 100, 193.25], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over half of it", "takes": "part", "box": { "point": [40, 100, 204], "out": [-1, 0, 0], "half": [100, 10, 30] } },
+        { "name": "a box 1.5 mm past it", "takes": "all", "box": { "point": [11.299038105676, 0, 193.25], "out": [-0.866025403784, 0, 0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over all of it", "takes": "all", "box": { "point": [40, 0, 204], "out": [-1, 0, 0], "half": [100, 10, 30] } }
       ]
     },
     "back": {
       "cut": { "form": "bevel", "depthMm": 5, "angleDeg": 30 },
-      "volumeMm3": 1299.038,
       "boxes": [
-        { "name": "no cut", "takes": "nothing", "left": 1, "box": null },
-        { "name": "a box on the bevel", "takes": "nothing", "left": 0, "box": { "point": [11.443375672975, 0, 188.5], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
-        { "name": "a box 0.3 mm past it", "takes": "nothing", "left": 0, "box": { "point": [11.70318329411, 0, 188.65], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
-        { "name": "a box 1.5 mm past half of it", "takes": "part", "left": 0.5, "box": { "point": [11.299038105676, 100, 191.75], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
-        { "name": "a cope over half of it", "takes": "part", "left": 0.5, "box": { "point": [40, 100, 181], "out": [-1, 0, 0], "half": [100, 10, 30] } },
-        { "name": "a box 1.5 mm past it", "takes": "all", "left": 0, "box": { "point": [11.299038105676, 0, 191.75], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
-        { "name": "a cope over all of it", "takes": "all", "left": 0, "box": { "point": [40, 0, 181], "out": [-1, 0, 0], "half": [100, 10, 30] } }
+        { "name": "no cut", "takes": "nothing", "box": null },
+        { "name": "a box on the bevel", "takes": "nothing", "box": { "point": [11.443375672975, 0, 188.5], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a box 0.3 mm past it", "takes": "nothing", "box": { "point": [11.70318329411, 0, 188.65], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a box 1.5 mm past half of it", "takes": "part", "box": { "point": [11.299038105676, 100, 191.75], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over half of it", "takes": "part", "box": { "point": [40, 100, 181], "out": [-1, 0, 0], "half": [100, 10, 30] } },
+        { "name": "a box 1.5 mm past it", "takes": "all", "box": { "point": [11.299038105676, 0, 191.75], "out": [-0.866025403784, 0, -0.5], "half": [100, 20, 20] } },
+        { "name": "a cope over all of it", "takes": "all", "box": { "point": [40, 0, 181], "out": [-1, 0, 0], "half": [100, 10, 30] } }
       ]
     }
   },
@@ -439,7 +435,6 @@
       "refused": null,
       "volumeMm3": 25072637.541,
       "removedMm3": 7482.459,
-      "bevelLeftMm3": 0,
       "endWarnings": []
     },
     {
@@ -459,7 +454,6 @@
       "refused": null,
       "volumeMm3": 25059097.467,
       "removedMm3": 21022.533,
-      "bevelLeftMm3": 0,
       "endWarnings": []
     },
     {
@@ -483,7 +477,6 @@
       "refused": null,
       "volumeMm3": 25055887.249,
       "removedMm3": 24232.751,
-      "bevelLeftMm3": 0,
       "endWarnings": ["web-in-the-way"]
     },
     {
@@ -581,7 +574,6 @@
       },
       "refused": null,
       "removedMm3": 1133.853,
-      "bevelLeftMm3": 312.518,
       "endWarnings": ["bevel-partly-cut"]
     },
     {
@@ -602,7 +594,6 @@
       },
       "refused": null,
       "removedMm3": 1133.853,
-      "bevelLeftMm3": 831.177,
       "endWarnings": ["bevel-partly-cut"]
     },
     {
@@ -619,7 +610,6 @@
       },
       "refused": null,
       "removedMm3": 7482.459,
-      "bevelLeftMm3": 0,
       "endWarnings": []
     },
     {
@@ -640,7 +630,6 @@
       },
       "refused": null,
       "removedMm3": 7482.459,
-      "bevelLeftMm3": 0,
       "endWarnings": []
     },
     {
@@ -693,7 +682,6 @@
       },
       "refused": null,
       "removedMm3": 10184.459,
-      "bevelLeftMm3": 0,
       "endWarnings": []
     },
     {
@@ -709,7 +697,7 @@
           { "id": "BACK", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box", "frame": { "origin": [-6.021469970012, 0, 181.75], "uDir": [0.5, 0, -0.866025403784], "vDir": [0, -1, 0], "normal": [-0.866025403784, 0, -0.5] }, "halfExtents": [20, 100, 20] } }
         ]
       },
-      "refused": null, "removedMm3": 3169.653, "bevelLeftMm3": 1870.6149, "endWarnings": ["web-in-the-way", "bevel-partly-cut"]
+      "refused": null, "removedMm3": 3169.653, "endWarnings": ["web-in-the-way", "bevel-partly-cut"]
     },
     {
       "name": "two box cuts 1.5 mm past the two bevels leave neither",
@@ -817,7 +805,6 @@
       },
       "refused": null,
       "volumeMm3": 24653237.541,
-      "bevelLeftMm3": 3741.230,
       "endWarnings": ["bevel-partly-cut"]
     },
     {

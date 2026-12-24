@@ -36,7 +36,10 @@ end of the member or a face of one of them, and between them they must remove th
 whole flange or web up to there. The code is the same when they have removed the
 end or the steel that the bevel would be on. A bevel that a box cut removes only a
 part of is still valid; once bevels are written it gets a `bevel-partly-cut`
-warning. A malformed record is an error, as for a plate.
+warning. Then every bevel that a box cut meets also gets a
+`bevel-volume-not-checked` warning: it is cut, but the steel removed is not
+compared with what it should be, so check it in the model. A malformed record is
+an error, as for a plate.
 
 A Tekla weld joins one part to one other part. A fillet or groove weld whose
 `mainId` or `secondaryId` is an element that Tekla does not hold as one part is

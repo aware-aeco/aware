@@ -49,9 +49,6 @@ public sealed class EdgePreparationSharedCaseTests
         if (members.Count > 0 && expected["volumeMm3"] is { } volume)
             Assert.InRange(members.Sum(member => member.BodyMm3()),
                 volume.GetValue<double>() - 0.1, volume.GetValue<double>() + 0.1);
-        if (expected["bevelLeftMm3"] is { } left)
-            Assert.Equal(left.GetValue<double>(), members.Sum(member =>
-                member.Kept.Sum(kept => member.RemovedMm3(kept.Id) - member.CutAwayMm3(kept.Id))), 2);
         // Only a Tekla profile has root fillets, so the Rust reader has no warning about them.
         if (expected["endWarnings"] is { } endWarnings)
             Assert.Equal(Texts(endWarnings),
@@ -80,13 +77,11 @@ public sealed class EdgePreparationSharedCaseTests
         {
             var record = new JsonObject { ["id"] = "A", ["end"] = end, ["part"] = part };
             var cuts = new List<JsonNode>();
-            var left = 0.0;
             var sides = new[] { ("front", front), ("back", back) }.Where(side => side.Item2 != null).ToList();
             foreach (var (side, chosen) in sides)
             {
                 record[side] = table[side]!["cut"]!.DeepClone();
-                left += chosen!["left"]!.GetValue<double>() * table[side]!["volumeMm3"]!.GetValue<double>();
-                if (chosen["box"] is { } box) cuts.Add(BoxCut(side, box, end == "end", part == "bottomFlange"));
+                if (chosen!["box"] is { } box) cuts.Add(BoxCut(side, box, end == "end", part == "bottomFlange"));
             }
             if (backwards) cuts.Reverse();
             var scene = document["scenes"]!["joint"]!.DeepClone();
@@ -100,12 +95,17 @@ public sealed class EdgePreparationSharedCaseTests
                 : takes.Any(takes => takes != "nothing") ? "bevel-partly-cut" : "made";
             var found = member.LeftOutRows.Count > 0 ? (string)member.LeftOutRows[0]["code"]
                 : member.Warnings().Any(row => (string)row["code"] == "bevel-partly-cut") ? "bevel-partly-cut" : "made";
-            // What is left of a bevel that is not made says nothing.
-            var really = member.Kept.Sum(kept => member.RemovedMm3(kept.Id) - member.CutAwayMm3(kept.Id));
             tried++;
-            if (found != expected || (found != "end-not-cut" && Math.Abs(really - left) > 0.01))
-                wrong.Add($"{end} {part}, backwards {backwards}, front {front?["name"]}, back {back?["name"]}: " +
-                    $"{found} with {really:F3} mm3, not {expected} with {left:F3} mm3");
+            if (found != expected)
+                wrong.Add($"{end} {part}, backwards {backwards}, front {front?["name"]}, back {back?["name"]}: {found}, not {expected}");
+            // Nothing removed is a fault of a bevel that no box meets, and any other one is not checked.
+            foreach (var kept in member.Kept)
+            {
+                var fault = member.NativeDifference(kept.Id, 100_000, 100_000, Array.Empty<double[]>(), out var row);
+                var check = fault != null ? "checked" : (string?)row?["code"] ?? "passed";
+                if (check != (cuts.Count > 0 ? "bevel-volume-not-checked" : "checked"))
+                    wrong.Add($"{end} {part}, backwards {backwards}, front {front?["name"]}, back {back?["name"]}: volume {check}");
+            }
         }
         Assert.Equal(504, tried);
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong:\n{string.Join("\n", wrong)}");

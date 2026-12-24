@@ -246,6 +246,7 @@ public sealed class TeklaMemberEndPlan
     public const string ProfileDiffersCode = "profile-differs";
     public const string RootFilletCode = "root-fillet-left";
     public const string PartlyCutCode = "bevel-partly-cut";
+    public const string VolumeNotCheckedCode = "bevel-volume-not-checked";
 
     const double PlaneDistanceMm = 0.5;
     const double PlaneAngleDeg = 0.1;
@@ -261,8 +262,6 @@ public sealed class TeklaMemberEndPlan
     const double SquareEndMm = 0.01;
     const double ProfileToleranceMm = 0.1;
     const double PointToleranceMm = 0.1;
-    /// <summary>A bevel that box cuts take no more than this of is whole.</summary>
-    const double LeastCutAwayMm3 = 1e-3;
 
     readonly double[] _from, _to;
     // The directions of w, d and t.
@@ -1036,28 +1035,26 @@ public sealed class TeklaMemberEndPlan
         return Math.Abs(TeklaEdgePreparationPlan.SignedArea(ring)) * RootLengthMm(section);
     }
 
-    /// <summary>The part of `RemovedMm3` that the member's box cuts take away already.</summary>
-    internal double CutAwayMm3(string preparationId)
+    // Whether a box cut takes any of the steel that a preparation takes, however little, also when it makes
+    // the same bevel. Only yes or no: how much it takes is not worked out.
+    bool MeetsABoxCut(EndPreparation preparation)
     {
-        var preparation = _kept.First(one => one.Id == preparationId);
         var section = SectionOf(preparation);
         var cuts = BoxCuts().ToList();
-        double sum = 0;
-        foreach (var front in new[] { true, false })
+        return new[] { true, false }.Any(front =>
         {
-            if (preparation.Side(front) is not { } face) continue;
+            if (preparation.Side(front) is not { } face) return false;
             section.Curve(face, front, out var curve);
-            for (var i = 1; i < curve.Count; i++)
+            return Enumerable.Range(1, curve.Count - 1).Any(i =>
             {
                 double[] a = curve[i - 1], b = curve[i];
                 var ring = new[] { a, new[] { a[0], section.PlaneAt(a[0]) }, new[] { b[0], section.PlaneAt(b[0]) }, b };
                 var sides = section.Slab.Span
                     .Select(z => ring.Select(point => section.Point(point[0], point[1], z)).ToArray()).ToArray();
                 var steel = ConvexPiece.Between(sides[0], sides[1]);
-                sum += steel.VolumeMm3 - LeftBy(cuts, steel, 0).Sum(part => part.VolumeMm3);
-            }
-        }
-        return sum;
+                return cuts.Any(box => box.Taken(steel) != null);
+            });
+        });
     }
 
     /// <summary>The member as the viewer draws it: every slab between its two ends, less the kept bevels.</summary>
@@ -1153,8 +1150,8 @@ public sealed class TeklaMemberEndPlan
     /// <summary>
     /// Compares the native part before and after one preparation's cuts. A fault is a cut in the wrong
     /// place or of the wrong size. Less steel removed than expected is a warning only: a cope or another
-    /// cut may have taken it already. A bevel that box cuts take a part of is compared with what they leave
-    /// of it, by volume alone, because its corners may be gone.
+    /// cut may have taken it already. A bevel that a box cut meets is not compared at all, and the warning
+    /// says so: what the box leaves of it is not worked out here, and its corners may be gone.
     /// </summary>
     public string? NativeDifference(
         string preparationId,
@@ -1166,20 +1163,24 @@ public sealed class TeklaMemberEndPlan
         warning = null;
         var preparation = _kept.First(one => one.Id == preparationId);
         var section = SectionOf(preparation);
-        var cutAway = CutAwayMm3(preparationId);
-        var whole = cutAway <= LeastCutAwayMm3;
-        var expected = whole ? RemovedMm3(preparationId) : Math.Max(0, RemovedMm3(preparationId) - cutAway);
         var removed = volumeBeforeMm3 - volumeAfterMm3;
+        if (MeetsABoxCut(preparation))
+        {
+            warning = TeklaBevelGrooveFeature.Receipt(preparationId, "edge-preparation", "warning", VolumeNotCheckedCode,
+                $"volume not checked: a box cut meets the bevel of end preparation `{preparationId}`. The bevel removed {PreparationJson.Text(removed)} mm3 from member `{MemberId}`; neither that nor its corners are compared with what they should be, so check this bevel in the model");
+            warning["parentId"] = MemberId;
+            return null;
+        }
+        var expected = RemovedMm3(preparationId);
         var tolerance = Math.Max(1, 0.001 * expected);
         var said = $"end preparation `{preparationId}` removed {PreparationJson.Text(removed)} mm3 from member `{MemberId}` where {PreparationJson.Text(expected)} is expected";
-        var nothing = removed <= Math.Min(tolerance, expected / 2) && (whole || expected > tolerance);
-        if (nothing || removed > expected + tolerance + RootFilletMm3(preparation, section))
+        if (removed <= Math.Min(tolerance, expected / 2) || removed > expected + tolerance + RootFilletMm3(preparation, section))
             return said;
 
         var points = solidPoints.Select(Local).ToList();
         foreach (var front in new[] { true, false })
         {
-            if (!whole || preparation.Side(front) is not { } face) continue;
+            if (preparation.Side(front) is not { } face) continue;
             section.Curve(face, front, out var curve);
             foreach (var end in new[] { curve[0], curve[curve.Count - 1] })
             {
@@ -1398,17 +1399,6 @@ sealed class ConvexPiece
                 var (low, high) = Extent(direction!);
                 return high - low;
             }).DefaultIfEmpty(0).Min();
-        }
-    }
-
-    internal double VolumeMm3
-    {
-        get
-        {
-            var points = _faces.SelectMany(face => face).ToList();
-            var middle = Middle(points);
-            return _faces.Sum(face =>
-                Math.Abs(GrooveWeld.Dot(TwiceArea(face), GrooveWeld.Minus(face[0], middle)))) / 6;
         }
     }
 

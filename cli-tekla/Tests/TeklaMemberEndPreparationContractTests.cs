@@ -470,22 +470,54 @@ public sealed class TeklaMemberEndPreparationContractTests
         Assert.Equal("bevel-partly-cut", warning!["code"]);
     }
 
-    [Fact]
-    public void ABevelThatACopeTakesHalfOfIsComparedWithTheOtherHalf()
+    // Whatever was removed, right or wrong: the receipt must not read as if it was checked.
+    static void AssertVolumeNotChecked(TeklaMemberEndPlan plan, params double[] removedMm3)
     {
-        // Half of 7482.46 is 3741.23.
-        var plan = EndCutAndCope(110, 0);
-        var none = Array.Empty<double[]>();
-
-        Assert.Null(plan.NativeDifference("prep-1", 100_000, 100_000 - SquareEndMm3 / 2, none, out var warning));
-        Assert.Null(warning);
-        // The whole bevel is too much here, and nothing is too little.
-        Assert.Contains("where 3741.2", plan.NativeDifference("prep-1", 100_000, 100_000 - SquareEndMm3, none, out _));
-        Assert.Contains("removed 0 mm3", plan.NativeDifference("prep-1", 100_000, 100_000, none, out _));
+        Assert.Single(plan.Kept);
+        foreach (var removed in removedMm3)
+        {
+            Assert.Null(plan.NativeDifference("prep-1", 100_000, 100_000 - removed, Array.Empty<double[]>(), out var row));
+            Assert.Equal("bevel-volume-not-checked", row!["code"]);
+            Assert.Equal("warning", row["status"]);
+            Assert.Equal("B1", row["parentId"]);
+            Assert.StartsWith("volume not checked: a box cut meets the bevel of end preparation `prep-1`", (string)row["message"]);
+        }
     }
 
     [Fact]
-    public void ABevelThatABoxCutHasAlreadyMadeRemovesNothingMore()
+    public void ASlopedJBevelThatACopeTakesHalfOfIsNotRejected()
+    {
+        // The whole J bevel takes 28487.16 off this end, and the cope has half of that already.
+        var plan = SlopedJBevel(Box(P(0, 0, 150), P(400, 90, 250)));
+
+        Assert.Equal(28487.16, plan.RemovedMm3("prep-1"), 1);
+        AssertVolumeNotChecked(plan, 28487.16 / 2, 28487.16, 0);
+    }
+
+    [Fact]
+    public void ABevelOnAnEndThatABoxCutMakesIsStillCompared()
+    {
+        // The box ends the member where the bevel starts and takes nothing of it.
+        var plan = SlopedJBevel();
+
+        Assert.Contains("removed 0 mm3",
+            plan.NativeDifference("prep-1", 100_000, 100_000, Array.Empty<double[]>(), out var warning));
+        Assert.Null(warning);
+        Assert.Contains("where 28487.1",
+            plan.NativeDifference("prep-1", 100_000, 60_000, Array.Empty<double[]>(), out warning));
+        Assert.Null(warning);
+    }
+
+    /// <summary>A J bevel on a top flange whose end leans 30 degrees into the member.</summary>
+    static TeklaMemberEndPlan SlopedJBevel(IDictionary<string, object>? second = null) => Plan(
+        new[] { Record(("front", J(12, 30, 6)), ("plane", Plane(P(100, 0, 0), Out(30)))) }, BoxCut(30), second: second);
+
+    [Fact]
+    public void TheVolumeOfABevelThatACopeTakesHalfOfIsNotChecked() =>
+        AssertVolumeNotChecked(EndCutAndCope(110, 0), SquareEndMm3 / 2, SquareEndMm3, 0);
+
+    [Fact]
+    public void TheVolumeOfABevelThatABoxCutHasAlreadyMadeIsNotChecked()
     {
         // The box's face runs from (10, 188) to (16.928, 200), as the bevel's own.
         double sin = 0.5, cos = Math.Sqrt(3) / 2;
@@ -498,12 +530,9 @@ public sealed class TeklaMemberEndPreparationContractTests
                 ("normal", P(-cos, 0, sin)))),
             ("halfExtents", P(20, 100, 20)))));
         var plan = Plan(new[] { Record(("front", Bevel(12, 30))) }, cut);
-        var none = Array.Empty<double[]>();
 
-        Assert.Single(plan.Kept);
-        Assert.Null(plan.NativeDifference("prep-1", 100_000, 100_000, none, out var warning));
-        Assert.Null(warning);
-        Assert.Contains("where 0 is expected", plan.NativeDifference("prep-1", 100_000, 99_000, none, out _));
+        AssertVolumeNotChecked(plan, 0, 1000);
+        Assert.DoesNotContain(plan.Warnings(), row => (string)row["code"] == "bevel-partly-cut");
     }
 
     /// <summary>The plan on a Tekla profile 180 wide that reaches `half` to either side in depth.</summary>
