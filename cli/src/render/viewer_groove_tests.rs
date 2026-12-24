@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::viewer_3d_render;
 use crate::render::edge_prep::Mesh;
 use crate::render::edge_prep::member_tests::{
-    CHANNEL_COLUMN, channel_column, flange_joint, sloped_joint,
+    CHANNEL_COLUMN, channel_column, coped_flange_joint, flange_joint, sloped_joint,
 };
 use crate::render::edge_prep::tests::{
     PLACED_CORNERS, change, crowded, has_point, joint, near, one_sided, placed, unequal, volume,
@@ -589,6 +589,14 @@ fn a_member_is_drawn_from_its_cut_and_in_its_own_axes() {
     near(volume(&column), CHANNEL_COLUMN, 0.01);
     assert!(has_point(&column, [40.0, -100.0, 1990.0]));
     assert_eq!(row(&out, "warnings", "U")["code"], "web-in-the-way");
+}
+
+#[test]
+fn a_bevel_that_a_cope_takes_a_part_of_is_drawn_with_a_warning() {
+    let out = render(&coped_flange_joint());
+    row(&out, "emitted", "B1-prep-1");
+    let warning = row(&out, "warnings", "B1-prep-1");
+    assert_eq!(warning["code"], "bevel-partly-cut");
 }
 
 #[test]

@@ -45,8 +45,96 @@ public sealed class EdgePreparationSharedCaseTests
         if (expected["removedMm3"] is { } removed)
             Assert.Equal(removed.GetValue<double>(),
                 members.Sum(member => member.Kept.Sum(kept => member.RemovedMm3(kept.Id))), 2);
+        // A plate's volume is checked by the Rust reader alone; this contract has no body for it.
+        if (members.Count > 0 && expected["volumeMm3"] is { } volume)
+            Assert.InRange(members.Sum(member => member.BodyMm3()),
+                volume.GetValue<double>() - 0.1, volume.GetValue<double>() + 0.1);
+        // Only a Tekla profile has root fillets, so the Rust reader has no warning about them.
+        if (expected["endWarnings"] is { } endWarnings)
+            Assert.Equal(Texts(endWarnings),
+                members.SelectMany(member => member.Warnings()).Select(row => (string)row["code"])
+                    .Where(code => code != TeklaMemberEndPlan.RootFilletCode).ToList());
         if (expected["fit"] != null) Assert.Equal((string)expected["fit"]!, fit);
         if (expected["warnings"] != null) Assert.Equal(Texts(expected["warnings"]!), warnings);
+    }
+
+    // `bevelTable` of the shared cases: every pair of box cuts on two bevels, at each end of each flange.
+    [Fact]
+    public void EveryPairOfCutsOnTwoBevelsOfTheSharedTableIsReportedAsItStates()
+    {
+        var document = Documents["member_end_prep.cases.json"];
+        var table = document["bevelTable"]!;
+        // Null is a side without a bevel.
+        List<JsonNode?> Choices(string side) =>
+            new JsonNode?[] { null }.Concat(table[side]!["boxes"]!.AsArray()).ToList();
+        var wrong = new List<string>();
+        var tried = 0;
+        foreach (var front in Choices("front"))
+        foreach (var back in Choices("back").Where(back => front != null || back != null))
+        foreach (var end in new[] { "start", "end" })
+        foreach (var part in new[] { "topFlange", "bottomFlange" })
+        foreach (var backwards in new[] { false, true })
+        {
+            var record = new JsonObject { ["id"] = "A", ["end"] = end, ["part"] = part };
+            var cuts = new List<JsonNode>();
+            var sides = new[] { ("front", front), ("back", back) }.Where(side => side.Item2 != null).ToList();
+            foreach (var (side, chosen) in sides)
+            {
+                record[side] = table[side]!["cut"]!.DeepClone();
+                if (chosen!["box"] is { } box) cuts.Add(BoxCut(side, box, end == "end", part == "bottomFlange"));
+            }
+            if (backwards) cuts.Reverse();
+            var scene = document["scenes"]!["joint"]!.DeepClone();
+            scene["elements"]![0]!["endPreparations"] = new JsonArray(record);
+            scene["operations"] = new JsonArray(cuts.ToArray());
+
+            Assert.Null(Read(scene, out _, out var members, out _, out _));
+            var member = Assert.Single(members);
+            var takes = sides.Select(side => (string)side.Item2!["takes"]!).ToList();
+            var expected = takes.All(takes => takes == "all") ? "end-not-cut"
+                : takes.Any(takes => takes != "nothing") ? "bevel-partly-cut" : "made";
+            var found = member.LeftOutRows.Count > 0 ? (string)member.LeftOutRows[0]["code"]
+                : member.Warnings().Any(row => (string)row["code"] == "bevel-partly-cut") ? "bevel-partly-cut" : "made";
+            tried++;
+            if (found != expected)
+                wrong.Add($"{end} {part}, backwards {backwards}, front {front?["name"]}, back {back?["name"]}: {found}, not {expected}");
+            // Nothing removed is a fault of a bevel that no box meets, and any other one is not checked.
+            foreach (var kept in member.Kept)
+            {
+                var fault = member.NativeDifference(kept.Id, 100_000, 100_000, Array.Empty<double[]>(), out var row);
+                var check = fault != null ? "checked" : (string?)row?["code"] ?? "passed";
+                if (check != (cuts.Count > 0 ? "bevel-volume-not-checked" : "checked"))
+                    wrong.Add($"{end} {part}, backwards {backwards}, front {front?["name"]}, back {back?["name"]}: volume {check}");
+            }
+        }
+        Assert.Equal(504, tried);
+        Assert.True(wrong.Count == 0, $"{wrong.Count} wrong:\n{string.Join("\n", wrong)}");
+    }
+
+    /// <summary>A box cut of the table, mirrored to the far end or to the bottom flange.</summary>
+    static JsonNode BoxCut(string id, JsonNode box, bool atEnd, bool bottom)
+    {
+        double[] point = Numbers(box["point"]!), outward = Numbers(box["out"]!), half = Numbers(box["half"]!);
+        if (atEnd) (point[0], outward[0]) = (3010 - point[0], -outward[0]);
+        if (bottom) (point[2], outward[2]) = (-point[2], -outward[2]);
+        double[] across = { 0, 1, 0 };
+        JsonArray List(IEnumerable<double> values) => new(values.Select(value => (JsonNode)value).ToArray());
+        return new JsonObject
+        {
+            ["id"] = id, ["kind"] = "boolean-cut", ["targetId"] = "B1",
+            ["tool"] = new JsonObject
+            {
+                ["kind"] = "box",
+                ["frame"] = new JsonObject
+                {
+                    ["origin"] = List(point.Zip(outward, (from, along) => from + along * half[2])),
+                    ["uDir"] = List(across),
+                    ["vDir"] = List(ConvexPiece.Cross(outward, across)),
+                    ["normal"] = List(outward),
+                },
+                ["halfExtents"] = List(half),
+            },
+        };
     }
 
     /// <summary>Why the scene is refused, without the record's own name; null when it is sound.</summary>

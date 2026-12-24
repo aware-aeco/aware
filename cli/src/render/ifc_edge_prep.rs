@@ -313,16 +313,17 @@ pub(super) fn emit_end_preparations(
 
 /// The warning rows of a member's end preparations.
 pub(super) fn end_warnings(member: &MemberBody) -> impl Iterator<Item = Value> + '_ {
-    member.preparations.iter().filter_map(|one| {
-        let note = member.note(one)?;
-        Some(json!({
-            "id": one.id,
-            "parentId": member.id,
-            "reason": note.message,
-            "status": "warning",
-            "kind": "edge-preparation",
-            "code": note.code
-        }))
+    member.preparations.iter().flat_map(|one| {
+        member.notes(one).into_iter().map(|note| {
+            json!({
+                "id": one.id,
+                "parentId": member.id,
+                "reason": note.message,
+                "status": "warning",
+                "kind": "edge-preparation",
+                "code": note.code
+            })
+        })
     })
 }
 

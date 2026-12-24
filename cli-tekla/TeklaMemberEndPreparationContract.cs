@@ -246,9 +246,12 @@ public sealed class TeklaMemberEndPlan
     public const string ProfileDiffersCode = "profile-differs";
     public const string RootFilletCode = "root-fillet-left";
     public const string PartlyCutCode = "bevel-partly-cut";
+    public const string VolumeNotCheckedCode = "bevel-volume-not-checked";
 
     const double PlaneDistanceMm = 0.5;
     const double PlaneAngleDeg = 0.1;
+    /// <summary>How far inside the steel a bevelled face is judged; less on a very shallow bevel.</summary>
+    const double JustInsideMm = 0.01;
     const double TouchMm = 1e-6;
     /// <summary>A flange or web this short counts as used up.</summary>
     const double ShortestSlabMm = 1e-3;
@@ -333,15 +336,18 @@ public sealed class TeklaMemberEndPlan
 
     sealed class RealEnd
     {
-        internal RealEnd(EndPlane plane, IReadOnlyList<MemberPart> covers)
+        internal RealEnd(EndPlane plane, IReadOnlyList<MemberPart> covers, bool partlyCut)
         {
             Plane = plane;
             Covers = covers;
+            PartlyCut = partlyCut;
         }
 
         internal EndPlane Plane { get; }
-        /// <summary>The parts a box cut ends here; none at the member's own end.</summary>
+        /// <summary>The parts the box cuts end here; none at the member's own end.</summary>
         internal IReadOnlyList<MemberPart> Covers { get; }
+        /// <summary>Whether a box cut takes a part of the bevel away.</summary>
+        internal bool PartlyCut { get; }
     }
 
     /// <summary>The corners of a slab's end where a plane crosses it, in member coordinates.</summary>
@@ -380,25 +386,41 @@ public sealed class TeklaMemberEndPlan
                 }
         }
 
-        internal bool Holds(double[][] corners, double toleranceMm) => corners.All(corner =>
-        {
-            var offset = GrooveWeld.Minus(corner, _centre);
-            return Enumerable.Range(0, 3).All(index =>
-                Math.Abs(GrooveWeld.Dot(offset, _axes[index])) <= _half[index] + toleranceMm);
-        });
-
         /// <summary>
-        /// Whether this box takes the whole slab away from the member's own end, `square`, up to its face
-        /// `plane`. Both are convex, so the corners of that piece decide. A cut takes steel away and never
-        /// adds any, so a plane partly beyond the member does not make the end.
+        /// Whether it goes no more than a limit past the bevelled face with these corners, on the side the
+        /// outward direction points away from.
         /// </summary>
-        internal bool Ends(MemberSlab slab, EndPlane plane, EndPlane square, double lengthMm)
+        internal bool StaysAt(double[][] corners, double[] outward, double limitMm) => Faces().Any(own =>
+            GrooveWeld.Dot(own.Normal, outward) > TouchMm
+            && corners.All(corner => GrooveWeld.Dot(own.Normal, corner) - own.Offset <= limitMm + TouchMm));
+
+        /// <summary>What this box leaves of a piece, or null when it takes nothing.</summary>
+        internal List<ConvexPiece>? Cut(ConvexPiece piece, out ConvexPiece taken)
         {
-            var corners = EndCorners(slab, plane);
-            return corners.All(point => point[2] >= -PlaneDistanceMm && point[2] <= lengthMm + PlaneDistanceMm)
-                && Holds(corners, PlaneDistanceMm)
-                && Holds(EndCorners(slab, square), PlaneDistanceMm);
+            var left = new List<ConvexPiece>();
+            taken = piece;
+            foreach (var face in Faces())
+            {
+                var (within, outside) = taken.Split(GrooveWeld.Scale(face.Normal, -1), -face.Offset);
+                if (outside != null) left.Add(outside);
+                if (within == null) return null;
+                taken = within;
+            }
+            return left;
         }
+
+        /// <summary>What this box takes of a piece, or null.</summary>
+        internal ConvexPiece? Taken(ConvexPiece piece) => Cut(piece, out var taken) == null ? null : taken;
+    }
+
+    /// <summary>What all box cuts together leave of a piece, without parts no thicker than the tolerance.</summary>
+    static List<ConvexPiece> LeftBy(IReadOnlyList<BoxCut> cuts, ConvexPiece piece, double toleranceMm)
+    {
+        var pieces = new List<ConvexPiece> { piece };
+        foreach (var box in cuts)
+            pieces = pieces.SelectMany(one =>
+                box.Cut(one, out _)?.Where(part => part.WidthMm > toleranceMm) ?? new[] { one }).ToList();
+        return pieces;
     }
 
     double[] Local(double[] world) => LocalDirection(GrooveWeld.Minus(world, _from));
@@ -440,46 +462,155 @@ public sealed class TeklaMemberEndPlan
         _kept.Add(preparation);
     }
 
-    // The end's own plane is used, not the stated one, so the bevel starts where the steel ends. Returns
-    // why the steel does not end there.
+    // Returns why there is no steel to bevel. All box cuts of the member count together.
     string? FindRealEnd(EndPreparation preparation, MemberSlab slab, out RealEnd? real)
+    {
+        real = null;
+        var cuts = BoxCuts().ToList();
+        var problem = FindEndPlane(preparation, slab, cuts, out var plane, out var covers);
+        if (problem != null) return problem;
+        problem = FindBevelCut(preparation, slab, plane, cuts, out var partlyCut);
+        if (problem == null) real = new RealEnd(plane, covers, partlyCut);
+        return problem;
+    }
+
+    /// <summary>The corners of a bevelled face, moved into the steel: root, root, top, top.</summary>
+    static double[][] BevelFace(EndSection section, List<double[]> curve, double inside)
+    {
+        double[] root = curve[0], top = curve[curve.Count - 1];
+        return new[] { At(root, 0), At(root, 1), At(top, 1), At(top, 0) };
+
+        double[] At(double[] point, int side) =>
+            section.Point(point[0], point[1] + inside / section.Cos, section.Slab.Span[side]);
+    }
+
+    /// <summary>
+    /// The box cuts that take more than this one bevel at a plane takes anyway. A box that makes the bevel
+    /// too, or goes no more than the tolerance past it, is not one of them. A box can be one for the front
+    /// bevel and not for the back one, so each side is asked by itself.
+    /// </summary>
+    static List<BoxCut> CutsBesides(
+        EndSection section, List<double[]> curve, EndPlane plane, IEnumerable<BoxCut> cuts)
+    {
+        var corners = BevelFace(section, curve, 0);
+        var across = ConvexPiece.Cross(
+            GrooveWeld.Minus(corners[1], corners[0]), GrooveWeld.Minus(corners[3], corners[0]));
+        var outward = GrooveWeld.Scale(across, GrooveWeld.Dot(across, plane.Normal) < 0 ? -1 : 1);
+        var limit = Math.Min(PlaneDistanceMm, section.SetbackMm(curve[curve.Count - 1]) / 2);
+        return cuts.Where(box => !box.StaysAt(corners, outward, limit)).ToList();
+    }
+
+    // Whether box cuts take a part of the bevel. Returns why there is no bevel when they take all of it. A
+    // side whose slope has no face there is judged later, with its own cause.
+    static string? FindBevelCut(
+        EndPreparation preparation, MemberSlab slab, EndPlane plane, IReadOnlyList<BoxCut> cuts,
+        out bool partlyCut)
+    {
+        partlyCut = false;
+        var section = new EndSection(slab, plane);
+        var left = false;
+        foreach (var front in new[] { true, false })
+        {
+            if (preparation.Side(front) is not { } face) continue;
+            if (section.Curve(face, front, out var curve) != null)
+            {
+                left = true;
+                continue;
+            }
+            var others = CutsBesides(section, curve, plane, cuts);
+            var depth = section.SetbackMm(curve[curve.Count - 1]);
+            // Just inside the steel, where a box that only touches the bevelled face from outside is not.
+            var corners = BevelFace(section, curve, Math.Min(JustInsideMm, depth / 100));
+            var intoSteel = GrooveWeld.Minus(BevelFace(section, curve, PlaneDistanceMm)[0], corners[0]);
+            var inner = ConvexPiece.Flat(corners);
+            var tolerance = Math.Min(PlaneDistanceMm, inner.WidthMm / 2);
+            // What is left of the bevelled face counts only with steel behind it that counts.
+            if (!LeftBy(others, inner, tolerance)
+                    .Any(part => LeftBy(others, part.Moved(intoSteel), tolerance).Count > 0))
+            {
+                partlyCut = true;
+                continue;
+            }
+            left = true;
+            // A box that goes no deeper than the tolerance takes nothing that counts.
+            var deeper = ConvexPiece.Flat(BevelFace(section, curve, Math.Min(PlaneDistanceMm, depth / 2)));
+            partlyCut |= others.Any(box => box.Taken(deeper) is { } taken && taken.WidthMm > tolerance);
+        }
+        return left ? null : $"a box cut has removed the {slab.Words} where the bevel would be";
+    }
+
+    /// <summary>
+    /// The steel of a slab from the member's own end up to a plane. A cut takes steel away and never adds
+    /// any, so a plane partly beyond the member ends nothing.
+    /// </summary>
+    ConvexPiece? Beyond(MemberSlab slab, EndPlane plane)
+    {
+        if (EndCorners(slab, plane).Any(point => point[2] < -PlaneDistanceMm || point[2] > _length + PlaneDistanceMm))
+            return null;
+        return ConvexPiece.Between(EndCorners(slab, SquareEnd(true)), EndCorners(slab, SquareEnd(false)))
+            .Split(plane.Normal, plane.Offset).Above;
+    }
+
+    // The plane a slab really ends at, and the parts that the box cuts end there. The end's own plane is
+    // used, not the stated one, so the bevel starts where the steel ends.
+    string? FindEndPlane(
+        EndPreparation preparation, MemberSlab slab, IReadOnlyList<BoxCut> cuts, out EndPlane plane,
+        out IReadOnlyList<MemberPart> covers)
     {
         var origin = preparation.PlaneOrigin == null ? null : Local(preparation.PlaneOrigin);
         var normal = preparation.PlaneNormal == null ? null : LocalDirection(preparation.PlaneNormal);
         var outward = preparation.AtStart ? -1 : 1;
         var square = SquareEnd(preparation.AtStart);
-        var atOwnEnd = origin == null || normal == null || IsStated(square);
-        var cuts = BoxCuts().ToList();
-        real = null;
+        var atOwnEnd = origin == null || normal == null || FromStated(square) != null;
+        plane = square;
+        covers = Array.Empty<MemberPart>();
         if (atOwnEnd)
         {
             // Just inside the member, where a box that only touches the end from outside is not.
-            var corners = EndCorners(slab, new EndPlane(square.Normal, square.Offset - PlaneDistanceMm));
-            if (!cuts.Any(box => box.Holds(corners, TouchMm)))
-            {
-                real = new RealEnd(square, Array.Empty<MemberPart>());
-                return null;
-            }
+            var inside = new EndPlane(square.Normal, square.Offset - PlaneDistanceMm);
+            // A box that makes either bevel does not end the member.
+            var section = new EndSection(slab, square);
+            var others = cuts.ToList();
+            foreach (var front in new[] { true, false })
+                if (preparation.Side(front) is { } face && section.Curve(face, front, out var curve) == null)
+                    others = CutsBesides(section, curve, square, others);
+            if (!IsGone(slab, ConvexPiece.Flat(EndCorners(slab, inside)), others)) return null;
         }
-        foreach (var box in cuts)
-            foreach (var face in box.Faces())
-            {
-                if (!IsStated(face) || !box.Ends(slab, face, square, _length)) continue;
-                real = new RealEnd(face, _section.Slabs.Where(covered => box.Ends(covered, face, square, _length))
-                    .Select(covered => covered.Part).ToList());
-                return null;
-            }
-        return atOwnEnd
-            ? "a box cut has removed that end, and `plane` must say where the part ends now"
-            : "its `plane` is neither the end of the member nor a face of a box cut there";
-
-        bool IsStated(EndPlane plane)
+        var faces = (from box in cuts
+                     from face in box.Faces()
+                     let distance = FromStated(face)
+                     where distance != null
+                     let steel = Beyond(slab, face)
+                     where steel != null && box.Taken(steel) != null
+                     orderby distance
+                     select face).ToList();
+        if (faces.FirstOrDefault(face => Ends(slab, face)) is { } real)
         {
-            if (origin == null || normal == null) return false;
-            var cosine = Math.Max(-1, Math.Min(1, GrooveWeld.Dot(plane.Normal, normal)));
+            plane = real;
+            covers = _section.Slabs.Where(covered => Ends(covered, real)).Select(covered => covered.Part).ToList();
+            return null;
+        }
+        if (atOwnEnd) return "a box cut has removed that end, and `plane` must say where the part ends now";
+        return faces.Count == 0
+            ? "its `plane` is neither the end of the member nor a face of a box cut there"
+            : $"the box cuts do not remove the whole {slab.Words} from the member's end up to its `plane`";
+
+        static bool IsGone(MemberSlab ended, ConvexPiece piece, IReadOnlyList<BoxCut> by) =>
+            LeftBy(by, piece, Math.Min(PlaneDistanceMm, ended.ThicknessMm / 2)).Count == 0;
+
+        bool Ends(MemberSlab ended, EndPlane face) => Beyond(ended, face) is { } steel && IsGone(ended, steel, cuts);
+
+        // How far the stated plane is from this one, when it means this one.
+        double? FromStated(EndPlane candidate)
+        {
+            if (origin == null || normal == null) return null;
+            var cosine = Math.Max(-1, Math.Min(1, GrooveWeld.Dot(candidate.Normal, normal)));
+            var distance = Math.Abs(GrooveWeld.Dot(candidate.Normal, origin) - candidate.Offset);
             return Math.Acos(cosine) * 180 / Math.PI <= PlaneAngleDeg + 1e-6
-                && Math.Abs(GrooveWeld.Dot(plane.Normal, origin) - plane.Offset) <= PlaneDistanceMm + TouchMm
-                && plane.Normal[2] * outward > TouchMm;
+                && distance <= PlaneDistanceMm + TouchMm
+                && candidate.Normal[2] * outward > TouchMm
+                ? distance
+                : null;
         }
     }
 
@@ -553,6 +684,9 @@ public sealed class TeklaMemberEndPlan
         internal double Sin { get; }
 
         internal double PlaneAt(double y) => (y * Sin - _offset) / Cos;
+
+        /// <summary>How far the section point [y, x] is inside the end plane, square to it.</summary>
+        internal double SetbackMm(double[] point) => (point[1] - PlaneAt(point[0])) * Cos;
 
         /// <summary>The section point at `z` on the across axis, in member coordinates.</summary>
         internal double[] Point(double y, double x, double z) => Local(y, z, (x - Inward[0] * z) / Inward[1]);
@@ -901,6 +1035,44 @@ public sealed class TeklaMemberEndPlan
         return Math.Abs(TeklaEdgePreparationPlan.SignedArea(ring)) * RootLengthMm(section);
     }
 
+    // Whether a box cut takes any of the steel that a preparation takes, however little, also when it makes
+    // the same bevel. Only yes or no: how much it takes is not worked out.
+    bool MeetsABoxCut(EndPreparation preparation)
+    {
+        var section = SectionOf(preparation);
+        var cuts = BoxCuts().ToList();
+        return new[] { true, false }.Any(front =>
+        {
+            if (preparation.Side(front) is not { } face) return false;
+            section.Curve(face, front, out var curve);
+            return Enumerable.Range(1, curve.Count - 1).Any(i =>
+            {
+                double[] a = curve[i - 1], b = curve[i];
+                var ring = new[] { a, new[] { a[0], section.PlaneAt(a[0]) }, new[] { b[0], section.PlaneAt(b[0]) }, b };
+                var sides = section.Slab.Span
+                    .Select(z => ring.Select(point => section.Point(point[0], point[1], z)).ToArray()).ToArray();
+                var steel = ConvexPiece.Between(sides[0], sides[1]);
+                return cuts.Any(box => box.Taken(steel) != null);
+            });
+        });
+    }
+
+    /// <summary>The member as the viewer draws it: every slab between its two ends, less the kept bevels.</summary>
+    internal double BodyMm3()
+    {
+        return _section.Slabs.Sum(slab =>
+            slab.ThicknessMm * (slab.Span[1] - slab.Span[0]) * (MiddleOf(slab, false) - MiddleOf(slab, true)))
+            - _kept.Sum(one => RemovedMm3(one.Id));
+
+        // An end is flat, so the length along the middle of the slab is its mean length.
+        double MiddleOf(MemberSlab slab, bool atStart)
+        {
+            var section = new EndSection(slab, PlaneOf(slab, atStart, _kept));
+            var y = (slab.Low + slab.High) / 2;
+            return section.Point(y, section.PlaneAt(y), (slab.Span[0] + slab.Span[1]) / 2)[2];
+        }
+    }
+
     static double RootLengthMm(EndSection section) =>
         (section.Slab.Span[1] - section.Slab.Span[0]) / Math.Abs(section.Inward[1]);
 
@@ -978,7 +1150,8 @@ public sealed class TeklaMemberEndPlan
     /// <summary>
     /// Compares the native part before and after one preparation's cuts. A fault is a cut in the wrong
     /// place or of the wrong size. Less steel removed than expected is a warning only: a cope or another
-    /// cut may have taken it already.
+    /// cut may have taken it already. A bevel that a box cut meets is not compared at all, and the warning
+    /// says so: what the box leaves of it is not worked out here, and its corners may be gone.
     /// </summary>
     public string? NativeDifference(
         string preparationId,
@@ -990,8 +1163,15 @@ public sealed class TeklaMemberEndPlan
         warning = null;
         var preparation = _kept.First(one => one.Id == preparationId);
         var section = SectionOf(preparation);
-        var expected = RemovedMm3(preparationId);
         var removed = volumeBeforeMm3 - volumeAfterMm3;
+        if (MeetsABoxCut(preparation))
+        {
+            warning = TeklaBevelGrooveFeature.Receipt(preparationId, "edge-preparation", "warning", VolumeNotCheckedCode,
+                $"volume not checked: a box cut meets the bevel of end preparation `{preparationId}`. The bevel removed {PreparationJson.Text(removed)} mm3 from member `{MemberId}`; neither that nor its corners are compared with what they should be, so check this bevel in the model");
+            warning["parentId"] = MemberId;
+            return null;
+        }
+        var expected = RemovedMm3(preparationId);
         var tolerance = Math.Max(1, 0.001 * expected);
         var said = $"end preparation `{preparationId}` removed {PreparationJson.Text(removed)} mm3 from member `{MemberId}` where {PreparationJson.Text(expected)} is expected";
         if (removed <= Math.Min(tolerance, expected / 2) || removed > expected + tolerance + RootFilletMm3(preparation, section))
@@ -1042,7 +1222,10 @@ public sealed class TeklaMemberEndPlan
 
     // ---- what the reader should know ----
 
-    /// <summary>Warnings for the bevels that are made: the web in their way, and steel left in the root fillet.</summary>
+    /// <summary>
+    /// Warnings for the bevels that are made: the web in their way, a part that a box cut takes, and steel
+    /// left in the root fillet.
+    /// </summary>
     public IReadOnlyList<Dictionary<string, object>> Warnings()
     {
         var rows = new List<Dictionary<string, object>>();
@@ -1052,6 +1235,9 @@ public sealed class TeklaMemberEndPlan
             if (one.Part != MemberPart.Web && one.Back != null)
                 Add(WebInTheWayCode,
                     $"end preparation `{one.Id}` bevels the inner face of the {words}, and the web crosses that face: the web is left uncut, so the bevel cannot be cut or welded there without an access hole");
+            if (_realEnds[one].PartlyCut)
+                Add(PartlyCutCode,
+                    $"a box cut removes a part of the bevel of end preparation `{one.Id}` on the {words} at the {one.EndName} of member `{MemberId}`");
             if (one.Part == MemberPart.Web || one.Back != null)
                 Add(RootFilletCode,
                     $"end preparation `{one.Id}` leaves the steel of the root fillet between web and flange of member `{MemberId}` beside its cut on the {words}");
@@ -1134,4 +1320,142 @@ public sealed class TeklaMemberEndPlan
         var point = section.OnSlope(face, front, h, section.AlongEnd(face).SetbackAt(h));
         return section.Slab.Span.Select(z => World(section.Point(point[0], point[1], z))).ToArray();
     }
+}
+
+/// <summary>A convex piece of steel: the faces of a solid, or the one face of a flat polygon.</summary>
+sealed class ConvexPiece
+{
+    const double TouchMm = 1e-6;
+
+    readonly List<double[][]> _faces;
+
+    ConvexPiece(List<double[][]> faces) => _faces = faces;
+
+    internal static ConvexPiece Flat(params double[][] corners) => new(new List<double[][]> { corners });
+
+    internal ConvexPiece Moved(double[] by) => new(_faces.Select(face =>
+        face.Select(point => new[] { point[0] + by[0], point[1] + by[1], point[2] + by[2] }).ToArray()).ToList());
+
+    /// <summary>The solid between two flat rings with the same number of corners.</summary>
+    internal static ConvexPiece Between(double[][] near, double[][] far)
+    {
+        var faces = new List<double[][]> { near, far };
+        for (var i = 0; i < near.Length; i++)
+        {
+            var next = (i + 1) % near.Length;
+            faces.Add(new[] { near[i], near[next], far[next], far[i] });
+        }
+        return new ConvexPiece(faces);
+    }
+
+    /// <summary>The parts below and above the plane `normal · p = offset`. A flat piece in the plane is below.</summary>
+    internal (ConvexPiece? Below, ConvexPiece? Above) Split(double[] normal, double offset)
+    {
+        var (low, high) = Extent(normal);
+        if (high - offset <= TouchMm) return (this, null);
+        if (low - offset >= -TouchMm) return (null, this);
+        return (Part(normal, offset), Part(GrooveWeld.Scale(normal, -1), -offset));
+    }
+
+    // The part below a plane that crosses the piece.
+    ConvexPiece Part(double[] normal, double offset)
+    {
+        var faces = new List<double[][]>();
+        var onPlane = new List<double[]>();
+        foreach (var face in _faces)
+        {
+            var kept = new List<double[]>();
+            for (var i = 0; i < face.Length; i++)
+            {
+                double[] point = face[i], next = face[(i + 1) % face.Length];
+                double here = Height(point), there = Height(next);
+                if (here <= 0) kept.Add(point);
+                if (here == 0) onPlane.Add(point);
+                if (here * there >= 0) continue;
+                var crossing = GrooveWeld.Minus(point, GrooveWeld.Scale(GrooveWeld.Minus(point, next), here / (here - there)));
+                kept.Add(crossing);
+                onPlane.Add(crossing);
+            }
+            if (kept.Count >= 3) faces.Add(kept.ToArray());
+        }
+        if (_faces.Count > 1 && RingAround(onPlane, normal) is { } cap) faces.Add(cap);
+        return new ConvexPiece(faces);
+
+        double Height(double[] point)
+        {
+            var height = GrooveWeld.Dot(normal, point) - offset;
+            return Math.Abs(height) <= TouchMm ? 0 : height;
+        }
+    }
+
+    /// <summary>Its least extent square to one of its faces, or to one of the edges of a flat piece.</summary>
+    internal double WidthMm
+    {
+        get
+        {
+            var directions = _faces.Count > 1 ? _faces.Select(face => Unit(TwiceArea(face))) : EdgeNormals(_faces[0]);
+            return directions.Where(direction => direction != null).Select(direction =>
+            {
+                var (low, high) = Extent(direction!);
+                return high - low;
+            }).DefaultIfEmpty(0).Min();
+        }
+    }
+
+    (double Low, double High) Extent(double[] direction)
+    {
+        var places = _faces.SelectMany(face => face).Select(point => GrooveWeld.Dot(direction, point)).ToList();
+        return (places.Min(), places.Max());
+    }
+
+    static IEnumerable<double[]?> EdgeNormals(double[][] face)
+    {
+        var normal = Unit(TwiceArea(face));
+        if (normal == null) yield break;
+        for (var i = 0; i < face.Length; i++)
+            if (Unit(GrooveWeld.Minus(face[(i + 1) % face.Length], face[i])) is { } edge)
+                yield return Unit(Cross(normal, edge));
+    }
+
+    // Along the normal of a flat ring.
+    static double[] TwiceArea(double[][] ring)
+    {
+        var sum = new double[3];
+        for (var i = 1; i < ring.Length; i++)
+            sum = GrooveWeld.Minus(sum,
+                Cross(GrooveWeld.Minus(ring[i], ring[0]), GrooveWeld.Minus(ring[i - 1], ring[0])));
+        return sum;
+    }
+
+    /// <summary>The corners of a convex face, given in any order, as a ring around its normal.</summary>
+    static double[][]? RingAround(List<double[]> points, double[] normal)
+    {
+        var corners = new List<double[]>();
+        foreach (var point in points)
+            if (corners.All(known => GrooveWeld.Length(GrooveWeld.Minus(known, point)) > TouchMm))
+                corners.Add(point);
+        if (corners.Count < 3) return null;
+        var middle = Middle(corners);
+        if (Unit(GrooveWeld.Minus(corners[0], middle)) is not { } u) return null;
+        var v = Cross(normal, u);
+        return corners.OrderBy(point =>
+        {
+            var arm = GrooveWeld.Minus(point, middle);
+            return Math.Atan2(GrooveWeld.Dot(arm, v), GrooveWeld.Dot(arm, u));
+        }).ToArray();
+    }
+
+    static double[] Middle(List<double[]> points) =>
+        Enumerable.Range(0, 3).Select(axis => points.Average(point => point[axis])).ToArray();
+
+    static double[]? Unit(double[] vector)
+    {
+        var length = GrooveWeld.Length(vector);
+        return length > 1e-9 ? GrooveWeld.Scale(vector, 1 / length) : null;
+    }
+
+    internal static double[] Cross(double[] a, double[] b) => new[]
+    {
+        a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0],
+    };
 }

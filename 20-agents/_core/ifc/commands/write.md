@@ -87,10 +87,12 @@ written in IFC's words: `flush` is `plane`, `convex` is `curved` and `concave` i
 Each preparation has one row in `emitted` with `parentId` and its `features` (`side`, `ifcGuid`,
 `relationshipGuid`). A bevel that cannot be made is in `unsupported` with code
 `edge-preparation-not-possible` and the cause, and its edge or end stays square in the file. The code is
-`end-not-cut` when the part does not end at the `plane` of a member's end preparation: it is neither the
-end of the member nor a face of one box `boolean-cut` that removes the whole part up to there, or a box cut
-has removed the end that the preparation is on. The tool of a flange's inner bevel stops at the inner face,
-so the web is never cut; the preparation then has a `web-in-the-way` warning. A weld's row has
+`end-not-cut` when the part does not end at the `plane` of a member's end preparation. All box
+`boolean-cut`s of the member are judged together: `plane` must be the end of the member or a face of one of
+them, and between them they must remove the whole part up to there. The code is the same when they have
+removed the end or the steel that the bevel would be on. A bevel that a box cut removes only a part of is
+still written, with a `bevel-partly-cut` warning. The tool of a flange's inner bevel stops at the inner
+face, so the web is never cut; the preparation then has a `web-in-the-way` warning. A weld's row has
 `fit` (`checked`, `differs` or `not-checked`), and `notCarried` when the solid does not show a value.
 The reasons are in `warnings` with a `code`. A malformed record stops the export before a file is
 written.

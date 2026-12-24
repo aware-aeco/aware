@@ -717,9 +717,9 @@ try {
                 List<Tuple<string,string>> sideCuts;if(!bevelCutsById.TryGetValue(id,out sideCuts))bevelCutsById[id]=sideCuts=new List<Tuple<string,string>>();sideCuts.Add(Tuple.Create(cutter.Side,cut.Identifier.GUID.ToString()));
             }
             beam=m.SelectModelObject(new Identifier(parts[memberId].Identifier.GUID)) as Beam;if(beam==null)throw new Exception(id+": bevelled member GUID read-back failed");
-            var after=measureSolid(beam.GetSolid());Dictionary<string,object> partlyCut;
-            string solidDifference=plan.NativeDifference(id,before,after.Item1,after.Item2,out partlyCut);if(solidDifference!=null)throw new Exception(solidDifference);
-            if(partlyCut!=null)warnings.Add(partlyCut);
+            var after=measureSolid(beam.GetSolid());Dictionary<string,object> cutWarning;
+            string solidDifference=plan.NativeDifference(id,before,after.Item1,after.Item2,out cutWarning);if(solidDifference!=null)throw new Exception(solidDifference);
+            if(cutWarning!=null)warnings.Add(cutWarning);
         }
     }
 

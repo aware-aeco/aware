@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 0.1.11: `ifc.write` judges a bevelled member end by all box cuts of the member together. A bevel on a flange or web that a second cut has removed is now left out (`end-not-cut`); before, it was reported as made. An end that two or more cuts make together is now bevelled. A bevel that a cut removes a part of is written with a `bevel-partly-cut` warning. The `end-not-cut` message no longer says that `plane` is not a face of a box cut when it is one. Steel no thicker than 0.5 mm counts as removed, with and without `plane`.
+
 - 0.1.10: `ifc.write` writes bevelled member ends. Each bevelled side of a member's `endPreparations` is an `IfcVoidingFeature` (`EDGE`) on the unchanged `IfcBeam`, `IfcColumn` or `IfcMember`, with `end` and `part` in `Pset_AWARE_EdgePreparation`. A bevel that the section or the geometry does not allow, or whose `plane` no end or box cut makes (`end-not-cut`), is left out and named in `unsupported`. A groove weld may name an end preparation and is then `checked` against it. `web-in-the-way` warns about a bevel on a flange's inner face and about a weld that runs through the web. The builtin advertises `ifc.write.member-end-preparation/1`. A member without the field is written as before.
 
 - `fillet-leg-short` now also warns when a fillet's leg does not pass the bevel of the secondary part. The leg must be longer than the root opening plus the setback of every slope on its side; before, only the main part's slope was counted. The warning states the distance to pass.

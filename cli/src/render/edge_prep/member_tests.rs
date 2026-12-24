@@ -94,6 +94,14 @@ pub(crate) fn flange_joint() -> Value {
     })
 }
 
+/// `flange_joint()` with a cope over half the width of the top flange, from its end to x = 110.
+pub(crate) fn coped_flange_joint() -> Value {
+    let mut scene = flange_joint();
+    let cope = box_cut([110.0, 90.0, 193.0], [-1.0, 0.0, 0.0], [90.0, 7.0, 60.0]);
+    scene["operations"].as_array_mut().unwrap().push(cope);
+    scene
+}
+
 /// A beam rising 3 in 4 (its length runs along (0.8, 0, 0.6), its `d` along (-0.6, 0, 0.8)), cut
 /// plumb at x = 200, with both flanges bevelled there and the top one welded to a column face.
 ///
@@ -284,7 +292,9 @@ fn a_flange_bevelled_on_both_faces_leaves_the_web_whole() {
     near(extent(&back, 2)[0], -1.0, 1.0e-9);
     near(extent(&back, 2)[1], 4.0, 1.0e-9);
 
-    let note = body.note(&body.preparations[0]).unwrap();
+    let notes = body.notes(&body.preparations[0]);
+    assert_eq!(notes.len(), 1);
+    let note = &notes[0];
     assert_eq!(note.code, "web-in-the-way");
     assert!(
         note.message.contains("end preparation `A`"),
@@ -303,7 +313,7 @@ fn a_web_tool_stops_at_both_flanges() {
     assert!(volume(&tool) > 6_696.0);
     assert_eq!(extent(&tool, 1), [-186.0, 186.0]);
     assert_eq!(extent(&tool, 0), [-1.5, 5.5]);
-    assert_eq!(body.note(&body.preparations[0]), None);
+    assert!(body.notes(&body.preparations[0]).is_empty());
 }
 
 #[test]
@@ -570,10 +580,89 @@ fn only_a_cut_that_takes_the_whole_flange_makes_its_end() {
             assert_eq!(left.code, END_NOT_CUT);
             assert_eq!(
                 left.cause,
-                "its `plane` is neither the end of the member nor a face of a box cut there"
+                "the box cuts do not remove the whole top flange from the member's end up to its \
+                 `plane`"
             );
         }
     }
+}
+
+/// The start bevel of the top flange at x = 60, where a box over the whole section ends, with a
+/// second box over the top flange from x = 10 to `to` and from y = `side` to 90.
+fn end_cut_and_cope(to: f64, side: f64) -> Value {
+    let record = on_plane("topFlange", [60.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    let end = box_between([-90.0, -90.0, -200.0], [60.0, 90.0, 200.0]);
+    let cope = box_between([10.0, side, 186.0], [to, 90.0, 200.0]);
+    scene(beam(json!([record])), json!([end, cope]))
+}
+
+#[test]
+fn a_bevel_whose_steel_another_cut_has_removed_is_not_made() {
+    let body = body(&end_cut_and_cope(110.0, -90.0));
+    assert!(body.preparations.is_empty());
+    assert_eq!(body.left_out[0].code, END_NOT_CUT);
+    assert_eq!(
+        body.left_out[0].cause,
+        "a box cut has removed the top flange where the bevel would be"
+    );
+}
+
+#[test]
+fn a_bevel_that_loses_a_part_to_another_cut_is_made_with_a_warning() {
+    // The bevel runs from x = 60 to 66.93. A cope up to 60.4 is within the tolerance of its start,
+    // one up to 64 takes a strip, and one from y = 89.6 on takes less than 0.5 mm of the width.
+    for (to, side, partly) in [
+        (110.0, 0.0, true),
+        (64.0, -90.0, true),
+        (60.4, -90.0, false),
+        (110.0, 89.6, false),
+        (60.0, -90.0, false),
+    ] {
+        let body = body(&end_cut_and_cope(to, side));
+        assert!(body.left_out.is_empty(), "{to} {side}: {:?}", body.left_out);
+        let notes = body.notes(&body.preparations[0]);
+        assert_eq!(notes.len(), usize::from(partly), "{to} {side}");
+        for note in notes {
+            assert_eq!(note.code, "bevel-partly-cut");
+            assert_eq!(
+                note.message,
+                "a box cut removes a part of the bevel of end preparation `A` on the top flange at \
+                 the start of member `B1`"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bevel_on_two_sides_is_left_out_only_when_both_are_gone() {
+    // The front bevel is above z = 194 and the back one below z = 192. The cope takes the flange
+    // above `low`.
+    for (low, made) in [(193.0, true), (186.0, false)] {
+        let mut record = on_plane("topFlange", [60.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        record["front"] = bevel(6.0, 45.0);
+        record["back"] = bevel(6.0, 45.0);
+        let end = box_between([-90.0, -90.0, -200.0], [60.0, 90.0, 200.0]);
+        let cope = box_between([10.0, -90.0, low], [110.0, 90.0, 200.0]);
+        let body = body(&scene(beam(json!([record])), json!([end, cope])));
+        assert_eq!(body.preparations.len(), usize::from(made), "{low}");
+        if made {
+            let codes = body.notes(&body.preparations[0]);
+            let codes: Vec<&str> = codes.iter().map(|note| note.code).collect();
+            assert_eq!(codes, ["web-in-the-way", "bevel-partly-cut"]);
+        }
+    }
+}
+
+#[test]
+fn of_two_faces_near_the_stated_plane_the_closest_is_the_end() {
+    // Both boxes take the whole flange; x = 110.4 is stated, so 110.3 is meant and not 110.
+    let record = on_plane("topFlange", [110.4, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    let cut = |to: f64| box_between([10.0, -90.0, 186.0], [to, 90.0, 200.0]);
+    let mesh = made(&scene(
+        beam(json!([record])),
+        json!([cut(110.0), cut(110.3)]),
+    ));
+    near(volume(&mesh), BEAM - 2_520.0 * 100.3 - BEVEL, 0.01);
 }
 
 #[test]
@@ -979,6 +1068,15 @@ fn every_shared_case_is_read_as_it_states() {
                 0.1,
             );
         }
+        if let Some(expected) = case.get("endWarnings") {
+            let codes: Vec<&str> = body
+                .preparations
+                .iter()
+                .flat_map(|one| body.notes(one))
+                .map(|note| note.code)
+                .collect();
+            assert_eq!(&json!(codes), expected, "{name}");
+        }
         if let Some(expected) = case.get("fit") {
             assert_eq!(resolved.welds[0].fit.name(), expected, "{name}");
         }
@@ -991,6 +1089,107 @@ fn every_shared_case_is_read_as_it_states() {
             assert_eq!(&json!(codes), expected, "{name}");
         }
     }
+}
+
+/// `bevelTable` of the shared cases: every pair of box cuts on two bevels, at each end of each flange.
+#[test]
+fn every_pair_of_cuts_on_two_bevels_is_reported_as_the_table_states() {
+    let shared: Value =
+        serde_json::from_str(include_str!("../member_end_prep.cases.json")).unwrap();
+    let table = &shared["bevelTable"];
+    // `None` is a side without a bevel.
+    let choices = |side: &str| -> Vec<Option<Value>> {
+        let boxes = table[side]["boxes"].as_array().unwrap();
+        std::iter::once(None)
+            .chain(boxes.iter().cloned().map(Some))
+            .collect()
+    };
+    let mut wrong = Vec::new();
+    let mut tried = 0;
+    for (front, back) in choices("front")
+        .iter()
+        .flat_map(|front| {
+            choices("back")
+                .into_iter()
+                .map(move |back| (front.clone(), back))
+        })
+        .filter(|(front, back)| front.is_some() || back.is_some())
+    {
+        for (end, part, backwards) in [
+            ("start", "topFlange", false),
+            ("start", "topFlange", true),
+            ("start", "bottomFlange", false),
+            ("start", "bottomFlange", true),
+            ("end", "topFlange", false),
+            ("end", "topFlange", true),
+            ("end", "bottomFlange", false),
+            ("end", "bottomFlange", true),
+        ] {
+            let mut record = json!({ "id": "A", "end": end, "part": part });
+            let mut cuts = Vec::new();
+            for (side, chosen) in [("front", &front), ("back", &back)] {
+                let Some(chosen) = chosen else { continue };
+                record[side] = table[side]["cut"].clone();
+                if chosen["box"].is_null() {
+                    continue;
+                }
+                let read = |key: &str| -> Vec3 {
+                    std::array::from_fn(|axis| chosen["box"][key][axis].as_f64().unwrap())
+                };
+                let (mut point, mut out) = (read("point"), read("out"));
+                if end == "end" {
+                    (point[0], out[0]) = (3010.0 - point[0], -out[0]);
+                }
+                if part == "bottomFlange" {
+                    (point[2], out[2]) = (-point[2], -out[2]);
+                }
+                let mut cut = box_cut(point, out, read("half"));
+                cut["id"] = json!(side);
+                cuts.push(cut);
+            }
+            if backwards {
+                cuts.reverse();
+            }
+            let takes: Vec<&str> = [&front, &back]
+                .into_iter()
+                .flatten()
+                .map(|chosen| chosen["takes"].as_str().unwrap())
+                .collect();
+            let expected = if takes.iter().all(|takes| *takes == "all") {
+                "end-not-cut"
+            } else if takes.iter().any(|takes| *takes != "nothing") {
+                "bevel-partly-cut"
+            } else {
+                "made"
+            };
+            let body = body(&scene(beam(json!([record])), json!(cuts)));
+            let partly = body
+                .preparations
+                .iter()
+                .flat_map(|one| body.notes(one))
+                .any(|note| note.code == "bevel-partly-cut");
+            let found = match body.left_out.first() {
+                Some(left) => left.code,
+                None if partly => "bevel-partly-cut",
+                None => "made",
+            };
+            tried += 1;
+            if found != expected {
+                let name = |chosen: &Option<Value>| {
+                    chosen
+                        .as_ref()
+                        .map_or(json!("no bevel"), |one| one["name"].clone())
+                };
+                wrong.push(format!(
+                    "{end} {part}, backwards {backwards}, front {}, back {}: {found}, not {expected}",
+                    name(&front),
+                    name(&back)
+                ));
+            }
+        }
+    }
+    assert_eq!(tried, 504);
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
 #[test]

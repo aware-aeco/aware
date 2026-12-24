@@ -13,6 +13,7 @@
 
 use serde_json::Value;
 
+use super::convex::Piece;
 use super::mesh::{Mesh, MeshBuilder, counter_clockwise, triangulate, twice_area};
 use super::parse::parse_end_preparation;
 use super::plate::{Hole, bolt_holes, numbers, reaches};
@@ -27,12 +28,15 @@ use crate::render::geom::{
 };
 use crate::render::scene_roll::{SceneUp, member_frame, member_roll};
 
-/// Largest distance in mm between a stated end plane and the end or cut that makes it.
+/// Largest distance in mm between a stated end plane and the end or cut that makes it. Steel no
+/// thicker than this counts as removed.
 const PLANE_DISTANCE: f64 = 0.5;
 /// Largest angle in degrees between a stated end plane and the end or cut that makes it.
 const PLANE_ANGLE: f64 = 0.1;
+/// How far in mm inside the steel a bevelled face is judged; less on a very shallow bevel.
+const JUST_INSIDE: f64 = 0.01;
 /// Points and faces nearer than this in mm are one.
-const TOUCH: f64 = 1.0e-6;
+pub(super) const TOUCH: f64 = 1.0e-6;
 /// The least steel in mm that must stay between the two ends of a slab.
 const SHORTEST_SLAB: f64 = 1.0e-3;
 /// The least rise of a slope towards its face per mm along the end; below it the slope runs level.
@@ -212,11 +216,14 @@ struct RealEnd {
     end: MemberEnd,
     part: MemberPart,
     plane: Plane,
-    /// The slabs a box cut ends here; none at the member's own end.
+    /// The slabs the box cuts end here; none at the member's own end.
     covers: Vec<MemberPart>,
+    /// Whether a box cut takes a part of the bevel away.
+    partly_cut: bool,
 }
 
 /// A box cut in the member's frame.
+#[derive(Debug, Clone, Copy)]
 struct BoxCut {
     centre: Vec3,
     axes: [Vec3; 3],
@@ -365,6 +372,11 @@ impl<'a> EndSection<'a> {
     /// Where the end plane is at `y`.
     fn plane_at(&self, y: f64) -> f64 {
         (y * self.sin - self.offset) / self.cos
+    }
+
+    /// How far the section point `[y, x]` is inside the end plane, square to it.
+    fn setback(&self, [y, x]: Vec2) -> f64 {
+        (x - self.plane_at(y)) * self.cos
     }
 
     /// The section point `[y, x]` at `z` on the across axis, in the member's frame.
@@ -691,25 +703,122 @@ impl BoxCut {
         })
     }
 
-    fn holds(&self, corners: [Vec3; 4], tolerance: f64) -> bool {
-        corners.iter().all(|corner| {
-            let from_centre = add3(*corner, scale3(self.centre, -1.0));
-            (0..3).all(|index| {
-                dot3(from_centre, self.axes[index]).abs() <= self.half[index] + tolerance
-            })
+    /// Whether it goes no more than `limit` mm past the bevelled face with these corners, on the side
+    /// `outward` points away from.
+    fn stays_at(&self, corners: &[Vec3; 4], outward: Vec3, limit: f64) -> bool {
+        self.faces().iter().any(|own| {
+            let past = |corner: &Vec3| dot3(own.normal, *corner) - own.offset;
+            dot3(own.normal, outward) > TOUCH && corners.iter().all(|c| past(c) <= limit + TOUCH)
         })
     }
 
-    /// Whether this box takes the whole slab away from the member's own end, `square`, up to its
-    /// face `plane`. Both are convex, so the corners of that piece decide. A cut takes steel away and
-    /// never adds any, so a plane partly beyond a member of this `length` does not make the end.
-    fn ends(&self, slab: &Slab, plane: &Plane, square: &Plane, length: f64) -> bool {
-        let corners = end_corners(slab, plane);
-        corners
+    /// What this box leaves of `piece` and what it takes, or `None` when it takes nothing.
+    fn cut(&self, piece: &Piece) -> Option<(Vec<Piece>, Piece)> {
+        let mut left = Vec::new();
+        let mut inside = piece.clone();
+        for face in self.faces() {
+            let [within, outside] = inside.split(scale3(face.normal, -1.0), -face.offset);
+            left.extend(outside);
+            inside = within?;
+        }
+        Some((left, inside))
+    }
+}
+
+/// What all box cuts together leave of `piece`, without parts no thicker than `tolerance`.
+fn left_by(cuts: &[BoxCut], piece: Piece, tolerance: f64) -> Vec<Piece> {
+    cuts.iter().fold(vec![piece], |pieces, cut| {
+        pieces
+            .into_iter()
+            .flat_map(|piece| match cut.cut(&piece) {
+                Some((mut left, _)) => {
+                    left.retain(|part| part.width() > tolerance);
+                    left
+                }
+                None => vec![piece],
+            })
+            .collect()
+    })
+}
+
+/// The corners of a bevelled face, moved into the steel by `inside`: root, root, top, top.
+fn bevel_face(section: &EndSection, curve: &[Vec2], inside: f64) -> Option<[Vec3; 4]> {
+    let (root, top) = (*curve.first()?, *curve.last()?);
+    let [near, far] = section.slab.span;
+    let at = |[y, x]: Vec2, z: f64| section.point([y, x + inside / section.cos], z);
+    Some([at(root, near), at(root, far), at(top, far), at(top, near)])
+}
+
+/// The box cuts that take more than this one bevel at `plane` takes anyway. A box that makes the bevel
+/// too, or goes no more than the tolerance past it, is not one of them. A box can be one for the front
+/// bevel and not for the back one, so each side is asked by itself.
+fn cuts_besides(
+    section: &EndSection,
+    curve: &[Vec2],
+    plane: &Plane,
+    cuts: &[BoxCut],
+) -> Vec<BoxCut> {
+    let mut others = cuts.to_vec();
+    if let Some(corners) = bevel_face(section, curve, 0.0) {
+        let from_root = |corner: Vec3| add3(corner, scale3(corners[0], -1.0));
+        let across = cross3(from_root(corners[1]), from_root(corners[3]));
+        let outward = scale3(across, dot3(across, plane.normal).signum());
+        let depth = curve.last().map_or(0.0, |top| section.setback(*top));
+        let limit = PLANE_DISTANCE.min(depth / 2.0);
+        others.retain(|cut| !cut.stays_at(&corners, outward, limit));
+    }
+    others
+}
+
+/// Whether box cuts take a part of the bevel at `plane`; an error when they take all of it. A side
+/// whose slope has no face there is judged later, with its own cause.
+fn bevel_is_partly_cut(
+    one: &EndPreparation,
+    slab: &Slab,
+    plane: &Plane,
+    cuts: &[BoxCut],
+) -> Result<bool, String> {
+    let section = EndSection::new(slab, plane);
+    let (mut left, mut partly) = (false, false);
+    for (face, side) in one.sides() {
+        let curve = section.curve(face, side).unwrap_or_default();
+        let depth = curve.last().map_or(0.0, |top| section.setback(*top));
+        // Just inside the steel, where a box that only touches the bevelled face from outside is not.
+        let hair = JUST_INSIDE.min(depth / 100.0);
+        let [Some(inner), Some(behind), Some(deeper)] =
+            [hair, PLANE_DISTANCE, PLANE_DISTANCE.min(depth / 2.0)]
+                .map(|inside| bevel_face(&section, &curve, inside))
+        else {
+            left = true;
+            continue;
+        };
+        let others = cuts_besides(&section, &curve, plane, cuts);
+        let into_steel = add3(behind[0], scale3(inner[0], -1.0));
+        let inner = Piece::flat(inner);
+        let tolerance = PLANE_DISTANCE.min(inner.width() / 2.0);
+        // What is left of the bevelled face counts only with steel behind it that counts.
+        let stays = left_by(&others, inner, tolerance)
             .iter()
-            .all(|point| (-PLANE_DISTANCE..=length + PLANE_DISTANCE).contains(&point[2]))
-            && self.holds(corners, PLANE_DISTANCE)
-            && self.holds(end_corners(slab, square), PLANE_DISTANCE)
+            .any(|part| !left_by(&others, part.moved(into_steel), tolerance).is_empty());
+        if !stays {
+            partly = true;
+            continue;
+        }
+        left = true;
+        // A box that goes no deeper than the tolerance takes nothing that counts.
+        let deeper = Piece::flat(deeper);
+        partly |= others
+            .iter()
+            .filter_map(|cut| cut.cut(&deeper))
+            .any(|(_, taken)| taken.width() > tolerance);
+    }
+    if left {
+        Ok(partly)
+    } else {
+        Err(format!(
+            "a box cut has removed the {} where the bevel would be",
+            one.part.words()
+        ))
     }
 }
 
@@ -778,7 +887,7 @@ impl MemberBody {
                         member.real_ends.push(real);
                         None
                     }
-                    Err(cause) => Some((END_NOT_CUT, cause.to_owned())),
+                    Err(cause) => Some((END_NOT_CUT, cause)),
                 }
             } else {
                 let cause = format!("the section has no {}", one.part.words());
@@ -841,56 +950,112 @@ impl MemberBody {
         }
     }
 
+    /// The steel of `slab` from the member's own end up to `plane`. A cut takes steel away and never
+    /// adds any, so a plane partly beyond the member ends nothing.
+    fn beyond(&self, slab: &Slab, plane: &Plane) -> Option<Piece> {
+        let within = -PLANE_DISTANCE..=self.length + PLANE_DISTANCE;
+        if !end_corners(slab, plane)
+            .iter()
+            .all(|point| within.contains(&point[2]))
+        {
+            return None;
+        }
+        let [start, end] = MemberEnd::ALL.map(|end| end_corners(slab, &self.square_end(end)));
+        let [_, beyond] = Piece::between(&start, &end).split(plane.normal, plane.offset);
+        beyond
+    }
+
     /// The end or the cut a preparation starts from. Its own plane is used, not the stated one, so
-    /// the bevel starts where the steel ends. Or why the steel does not end there.
+    /// the bevel starts where the steel ends. Or why there is no steel to bevel. All box cuts of the
+    /// member count together.
     fn real_end(
         &self,
         one: &EndPreparation,
         slab: &Slab,
         operations: &[Value],
-    ) -> Result<RealEnd, &'static str> {
-        let real = |plane: Plane, covers: Vec<MemberPart>| RealEnd {
+    ) -> Result<RealEnd, String> {
+        let cuts = self.box_cuts(operations);
+        let (plane, covers) = self.end_plane(one, slab, &cuts)?;
+        Ok(RealEnd {
             end: one.end,
             part: one.part,
             plane,
             covers,
-        };
+            partly_cut: bevel_is_partly_cut(one, slab, &plane, &cuts)?,
+        })
+    }
+
+    /// The plane a slab really ends at, and the slabs that the box cuts end there.
+    fn end_plane(
+        &self,
+        one: &EndPreparation,
+        slab: &Slab,
+        cuts: &[BoxCut],
+    ) -> Result<(Plane, Vec<MemberPart>), String> {
         let stated = one
             .plane
             .map(|(origin, normal)| (self.local(origin), self.local_direction(normal)));
-        let is_stated = |plane: &Plane| {
-            stated.is_some_and(|(origin, normal)| {
-                let turned = dot3(plane.normal, normal).clamp(-1.0, 1.0).acos();
-                turned.to_degrees() <= PLANE_ANGLE + 1.0e-6
-                    && (dot3(plane.normal, origin) - plane.offset).abs() <= PLANE_DISTANCE + TOUCH
-                    && plane.normal[2] * one.end.outward() > TOUCH
-            })
+        // How far the stated plane is from this one, when it means this one.
+        let from_stated = |plane: &Plane| {
+            let (origin, normal) = stated?;
+            let turned = dot3(plane.normal, normal).clamp(-1.0, 1.0).acos();
+            let distance = (dot3(plane.normal, origin) - plane.offset).abs();
+            (turned.to_degrees() <= PLANE_ANGLE + 1.0e-6
+                && distance <= PLANE_DISTANCE + TOUCH
+                && plane.normal[2] * one.end.outward() > TOUCH)
+                .then_some(distance)
+        };
+        let gone = |slab: &Slab, piece: Piece, cuts: &[BoxCut]| {
+            left_by(cuts, piece, PLANE_DISTANCE.min(slab.thickness / 2.0)).is_empty()
         };
         let square = self.square_end(one.end);
-        let at_own_end = stated.is_none() || is_stated(&square);
-        let cuts = self.box_cuts(operations);
+        let at_own_end = stated.is_none() || from_stated(&square).is_some();
         if at_own_end {
             // Just inside the member, where a box that only touches the end from outside is not.
             let inside = Plane {
                 offset: square.offset - PLANE_DISTANCE,
                 ..square
             };
-            let corners = end_corners(slab, &inside);
-            if !cuts.iter().any(|cut| cut.holds(corners, TOUCH)) {
-                return Ok(real(square, Vec::new()));
+            // A box that makes either bevel does not end the member.
+            let section = EndSection::new(slab, &square);
+            let others = one.sides().fold(cuts.to_vec(), |left, (face, side)| {
+                let curve = section.curve(face, side).unwrap_or_default();
+                cuts_besides(&section, &curve, &square, &left)
+            });
+            if !gone(slab, Piece::flat(end_corners(slab, &inside)), &others) {
+                return Ok((square, Vec::new()));
             }
         }
-        cuts.iter()
-            .flat_map(|cut| cut.faces().map(|face| (cut, face)))
-            .find(|(cut, face)| is_stated(face) && cut.ends(slab, face, &square, self.length))
-            .map(|(cut, face)| {
-                let covered = self
-                    .slabs
-                    .iter()
-                    .filter(|slab| cut.ends(slab, &face, &square, self.length));
-                real(face, covered.map(|slab| slab.part).collect())
-            })
-            .ok_or(if at_own_end { END_REMOVED } else { NO_SUCH_END })
+        let mut faces: Vec<(f64, Plane)> = Vec::new();
+        for cut in cuts {
+            for face in cut.faces() {
+                if let Some(distance) = from_stated(&face)
+                    && let Some(steel) = self.beyond(slab, &face)
+                    && cut.cut(&steel).is_some()
+                {
+                    faces.push((distance, face));
+                }
+            }
+        }
+        faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let ends = |slab: &Slab, face: &Plane| {
+            self.beyond(slab, face)
+                .is_some_and(|steel| gone(slab, steel, cuts))
+        };
+        if let Some((_, face)) = faces.iter().find(|(_, face)| ends(slab, face)) {
+            let covered = self.slabs.iter().filter(|slab| ends(slab, face));
+            return Ok((*face, covered.map(|slab| slab.part).collect()));
+        }
+        Err(if at_own_end {
+            END_REMOVED.to_owned()
+        } else if faces.is_empty() {
+            NO_SUCH_END.to_owned()
+        } else {
+            format!(
+                "the box cuts do not remove the whole {} from the member's end up to its `plane`",
+                one.part.words()
+            )
+        })
     }
 
     fn box_cuts(&self, operations: &[Value]) -> Vec<BoxCut> {
@@ -1258,15 +1423,31 @@ impl MemberBody {
     // ───────────────────────────── the web ─────────────────────────────
 
     /// What a reader should know about a preparation that is cut.
-    pub fn note(&self, one: &EndPreparation) -> Option<Note> {
-        (one.part != MemberPart::Web && one.back.is_some()).then(|| Note {
-            code: "web-in-the-way",
-            message: format!(
-                "end preparation `{}` bevels the inner face of the {}, and the web crosses that face: the web is left uncut, so the bevel cannot be cut or welded there without an access hole",
-                one.id,
-                one.part.words()
-            ),
-        })
+    pub fn notes(&self, one: &EndPreparation) -> Vec<Note> {
+        let part = one.part.words();
+        let mut notes = Vec::new();
+        if one.part != MemberPart::Web && one.back.is_some() {
+            notes.push(Note {
+                code: "web-in-the-way",
+                message: format!(
+                    "end preparation `{}` bevels the inner face of the {part}, and the web crosses that face: the web is left uncut, so the bevel cannot be cut or welded there without an access hole",
+                    one.id
+                ),
+            });
+        }
+        let partly_cut = |real: &RealEnd| real.partly_cut && one.is_at(real.end, real.part);
+        if self.real_ends.iter().any(partly_cut) {
+            notes.push(Note {
+                code: "bevel-partly-cut",
+                message: format!(
+                    "a box cut removes a part of the bevel of end preparation `{}` on the {part} at the {} of member `{}`",
+                    one.id,
+                    one.end.name(),
+                    self.id
+                ),
+            });
+        }
+        notes
     }
 
     /// A note when a weld that names one of this member's flange preparations runs through the web.

@@ -1,5 +1,5 @@
 agent:        tekla
-version:      0.1.18
+version:      0.1.19
 sdk-target:   2025+         # version-agnostic shorthand; structured form lands in hardening pass
 display-name: Tekla Structures
 

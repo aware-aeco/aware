@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.19
+
+- `bake-scene` judges a bevelled member end by all box cuts of the member together, as the viewer and `ifc.write` do. A bevel on a flange or web that a second cut has removed is named with `end-not-cut`, and an end that two or more cuts make together is valid. The message says whether `plane` is no face of a box cut or the cuts leave a part of the steel. Bevels are still not written.
+
 ## 0.1.18
 
 - `bake-scene` recognises bevelled member ends (`endPreparations`) but does not write them yet; a later version will. Each valid one is named in `unsupported` (`tekla-bevel-groove-not-written`), one that cannot be made is named with the cause (`edge-preparation-not-possible`, or `end-not-cut` when no cut makes its plane), and the member and the rest of the scene are still baked. A malformed record is an error. No new capability is advertised.
