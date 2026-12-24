@@ -752,13 +752,14 @@ fn bevel_is_partly_cut(
             ])
         };
         let tolerance = PLANE_DISTANCE.min(bevel(0.0).width() / 2.0);
-        if left_by(cuts, bevel(0.0), tolerance).is_empty() {
+        // Judged just inside the steel, so a cut that ends on the bevelled face itself, or within the
+        // tolerance past it, does not count.
+        let inner = bevel(PLANE_DISTANCE);
+        if left_by(cuts, inner.clone(), tolerance).is_empty() {
             partly = true;
             continue;
         }
         left = true;
-        // A cut that ends within the tolerance past the end does not count.
-        let inner = bevel(PLANE_DISTANCE);
         partly |= cuts
             .iter()
             .filter_map(|cut| cut.cut(&inner))

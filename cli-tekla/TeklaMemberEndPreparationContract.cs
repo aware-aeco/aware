@@ -481,16 +481,16 @@ public sealed class TeklaMemberEndPlan
                 continue;
             }
             double[] root = curve[0], top = curve[curve.Count - 1];
-            var whole = Bevel(0);
-            var tolerance = Math.Min(PlaneDistanceMm, whole.WidthMm / 2);
-            if (LeftBy(cuts, whole, tolerance).Count == 0)
+            // Judged just inside the steel, so a cut that ends on the bevelled face itself, or within the
+            // tolerance past it, does not count.
+            var inner = Bevel(PlaneDistanceMm);
+            var tolerance = Math.Min(PlaneDistanceMm, inner.WidthMm / 2);
+            if (LeftBy(cuts, inner, tolerance).Count == 0)
             {
                 partlyCut = true;
                 continue;
             }
             left = true;
-            // A cut that ends within the tolerance past the end does not count.
-            var inner = Bevel(PlaneDistanceMm);
             partlyCut |= cuts.Any(box => box.Taken(inner) is { } taken && taken.WidthMm > tolerance);
 
             // The bevelled face, `inside` mm further into the member than it is.

@@ -387,6 +387,23 @@
       "endWarnings": []
     },
     {
+      "name": "a box cut whose face lies on the bevelled face",
+      "note": "The same bevel is modelled as a box cut too: its face runs from (10, 188) to (16.928, 200). The flange is there with exactly that face, so the bevel is made: 25080120 - 7482.459 = 25072637.541.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-3.8564064606, 0, 204], "uDir": [0.5, 0, 0.866025403784], "vDir": [0, 1, 0], "normal": [-0.866025403784, 0, 0.5] },
+            "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null,
+      "volumeMm3": 25072637.541,
+      "removedMm3": 7482.459,
+      "endWarnings": []
+    },
+    {
       "name": "one end cut at the far end",
       "note": "Guard: right before cuts were judged together too. The section of 2 x 180 x 14 + 372 x 9 = 8388 mm2 ends at x = 2950: 8388 x 2940 - 7482.459 = 24653237.541.",
       "scene": "joint",
