@@ -495,6 +495,20 @@ public sealed class TeklaMemberEndPreparationContractTests
     }
 
     [Fact]
+    public void ACopeOverOnlyTheTopOfAJBevelMeetsItToo() =>
+        // The curve ends at z = 191; the cope starts at 198, on the straight part.
+        AssertVolumeNotChecked(
+            Plan(new[] { Record(("front", J(12, 30, 6))) }, Box(P(0, 0, 198), P(400, 90, 250))), 0, 5000);
+
+    [Fact]
+    public void ABoxCutAlsoCountsOnTheNativeProfile()
+    {
+        AssertVolumeNotChecked(Native(14, 9, 200, out _, Box(P(0, 0, 150), P(110, 90, 250))), SquareEndMm3, 0);
+        Assert.Contains("removed 0 mm3",
+            Native(14, 9, 200, out _).NativeDifference("prep-1", 100_000, 100_000, Array.Empty<double[]>(), out _));
+    }
+
+    [Fact]
     public void ABevelOnAnEndThatABoxCutMakesIsStillCompared()
     {
         // The box ends the member where the bevel starts and takes nothing of it.
@@ -536,14 +550,15 @@ public sealed class TeklaMemberEndPreparationContractTests
     }
 
     /// <summary>The plan on a Tekla profile 180 wide that reaches `half` to either side in depth.</summary>
-    static TeklaMemberEndPlan Native(double flangeThickness, double webThickness, double half, out List<Dictionary<string, object>> warnings)
+    static TeklaMemberEndPlan Native(double flangeThickness, double webThickness, double half, out List<Dictionary<string, object>> warnings,
+        params IDictionary<string, object>[] operations)
     {
         var corners = (from x in new[] { 10.0, 3000 }
                        from y in new[] { -90.0, 90 }
                        from z in new[] { -half, half }
                        select P(x, y, z)).ToList();
         return Plan(Record(("front", Bevel(12, 30)))).OnNativeProfile("IPE400", flangeThickness, webThickness, corners,
-            Array.Empty<IDictionary<string, object>>(), out warnings);
+            operations, out warnings);
     }
 
     static TeklaMemberEndPlan Plan(params IDictionary<string, object>[] records) => Plan(records, null);
