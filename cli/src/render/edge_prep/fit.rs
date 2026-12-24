@@ -2,11 +2,13 @@
 //!
 //! What must match is the sloped face itself: its root line, its angle and its radius. Depths are
 //! not compared for equality, because a thicker plate standing proud of the path plane has a deeper
-//! bevel on the same slope; a bevel shallower than the weld is a difference.
+//! bevel on the same slope; a bevel shallower than the weld is a difference. On a sloped member end
+//! the depth is the one along the end, which is where the weld's depth is measured.
 
 use super::weld::{along, end_point};
 use super::{
-    EdgePreparation, Face, GrooveWeld, Note, Part, PlateBody, ResolvedPlate, SideCut, WeldFace,
+    EdgePreparation, EndPreparation, Face, GrooveWeld, MemberBody, Note, Part, PlateBody,
+    ResolvedMember, ResolvedPlate, SideCut, WeldFace,
 };
 use crate::render::geom::{Vec3, add3, dot3, scale3};
 
@@ -36,10 +38,101 @@ impl Fit {
     }
 }
 
+/// A preparation that is cut, with the steel it is cut in.
+#[derive(Clone, Copy)]
+enum Prepared<'a> {
+    Edge(&'a PlateBody, &'a EdgePreparation),
+    End(&'a MemberBody, &'a EndPreparation),
+}
+
+impl<'a> Prepared<'a> {
+    /// The preparation `id`; `Err` says why there is none.
+    fn find(
+        id: &str,
+        plates: &'a [ResolvedPlate],
+        members: &'a [ResolvedMember],
+    ) -> Result<Self, String> {
+        let not_made = || format!("linked edge preparation `{id}` could not be made");
+        if let Some(plate) = plates.iter().map(|plate| &plate.body).find(|p| p.knows(id)) {
+            let kept = plate.preparations.iter().find(|kept| kept.id == *id);
+            return kept
+                .map(|kept| Self::Edge(plate, kept))
+                .ok_or_else(not_made);
+        }
+        let Some(member) = members.iter().map(|one| &one.body).find(|m| m.knows(id)) else {
+            return Err(format!(
+                "linked edge preparation `{id}` is not in the scene"
+            ));
+        };
+        let kept = member.preparations.iter().find(|kept| kept.id == *id);
+        kept.map(|kept| Self::End(member, kept))
+            .ok_or_else(not_made)
+    }
+
+    fn id(self) -> &'a str {
+        match self {
+            Self::Edge(_, one) => &one.id,
+            Self::End(_, one) => &one.id,
+        }
+    }
+
+    /// What it is cut in, and that record's id.
+    fn steel(self) -> (&'static str, &'a str) {
+        match self {
+            Self::Edge(plate, _) => ("plate", &plate.id),
+            Self::End(member, _) => ("member", &member.id),
+        }
+    }
+
+    /// Unit directions: along the edge, into the steel, and towards the front face.
+    fn directions(self) -> Option<[Vec3; 3]> {
+        match self {
+            Self::Edge(plate, one) => {
+                let (edge, inward) = plate.edge_directions(one.edge);
+                Some([edge, inward, plate.normal()])
+            }
+            Self::End(member, one) => member.end_directions(one),
+        }
+    }
+
+    fn side(self, face: Face) -> Option<SideCut> {
+        match self {
+            Self::Edge(_, one) => one.side(face).cloned(),
+            Self::End(member, one) => member.cut_along_end(one, face),
+        }
+    }
+
+    fn faces(self) -> Vec<Face> {
+        [Face::Front, Face::Back]
+            .into_iter()
+            .filter(|face| match self {
+                Self::Edge(_, one) => one.side(*face).is_some(),
+                Self::End(_, one) => one.side(*face).is_some(),
+            })
+            .collect()
+    }
+
+    /// The two ends of the edge line at `h` above the root line of a prepared face.
+    fn line(self, face: Face, h: f64) -> Option<(Vec3, Vec3)> {
+        match self {
+            Self::Edge(plate, one) => {
+                let level = plate.root_level(face, one.side(face)?.depth)
+                    + match face {
+                        Face::Front => h,
+                        Face::Back => -h,
+                    };
+                Some(plate.edge_ends(one.edge, level))
+            }
+            Self::End(member, one) => member.slope_line(one, face, h),
+        }
+    }
+}
+
 /// A linked preparation and what of it the weld has used.
 struct Linked<'a> {
-    plate: &'a PlateBody,
-    preparation: &'a EdgePreparation,
+    prepared: Prepared<'a>,
+    /// See [`Prepared::directions`].
+    directions: [Vec3; 3],
     part: Part,
     runs_along: bool,
     used: Vec<Face>,
@@ -86,15 +179,16 @@ fn runs_along(weld: &GrooveWeld, segment: usize, link: &Linked) -> bool {
 
 /// How far the edge is turned from the segment, in degrees.
 fn turned_by(weld: &GrooveWeld, segment: usize, link: &Linked) -> f64 {
-    let (edge, inward) = link.plate.edge_directions(link.preparation.edge);
+    let [edge, inward, _] = link.directions;
     let run = degrees_between(edge, along(weld, segment));
     let away = scale3(weld.across[segment], link.part.sign());
     run.min(180.0 - run).max(degrees_between(inward, away))
 }
 
-/// The plate face on the slope's side of the joint.
-fn plate_face(weld: &GrooveWeld, segment: usize, slope: &Slope, plate: &PlateBody) -> Face {
-    let into = dot3(plate.normal(), weld.into[segment]);
+/// The face of the steel on the slope's side of the joint.
+fn steel_face(weld: &GrooveWeld, segment: usize, slope: &Slope, link: &Linked) -> Face {
+    let [_, _, front] = link.directions;
+    let into = dot3(front, weld.into[segment]);
     let outward = match slope.face {
         WeldFace::Arrow => -into,
         WeldFace::Other => into,
@@ -108,9 +202,10 @@ fn plate_face(weld: &GrooveWeld, segment: usize, slope: &Slope, plate: &PlateBod
 
 /// Every measured difference between a slope of the weld and one linked bevel.
 fn differences(weld: &GrooveWeld, segment: usize, slope: &Slope, link: &Linked) -> Vec<String> {
-    let id = &link.preparation.id;
-    let face = plate_face(weld, segment, slope, link.plate);
-    let Some(cut) = link.preparation.side(face) else {
+    let id = link.prepared.id();
+    let face = steel_face(weld, segment, slope, link);
+    let (Some(cut), Some((one, two))) = (link.prepared.side(face), link.prepared.line(face, 0.0))
+    else {
         return vec![format!("`{id}` has no {} preparation", face.name())];
     };
     let mut found = Vec::new();
@@ -120,8 +215,6 @@ fn differences(weld: &GrooveWeld, segment: usize, slope: &Slope, link: &Linked) 
     }
     let [[x, d], _] = slope.section_points(weld);
     let start = weld.path[segment];
-    let root = link.plate.root_level(face, cut.depth);
-    let (one, two) = link.plate.edge_ends(link.preparation.edge, root);
     let farthest = |direction: Vec3, wanted: f64| {
         [one, two]
             .map(|end| dot3(from_to(start, end), direction))
@@ -156,17 +249,19 @@ fn differences(weld: &GrooveWeld, segment: usize, slope: &Slope, link: &Linked) 
             cut.angle, slope.cut.angle
         ));
     }
-    if let (Some(plate), Some(weld)) = (cut.radius, slope.cut.radius)
-        && (plate - weld).abs() > LENGTH_TOLERANCE
+    if let (Some(steel), Some(weld)) = (cut.radius, slope.cut.radius)
+        && (steel - weld).abs() > LENGTH_TOLERANCE
     {
         found.push(format!(
-            "`{id}` has a radius of {plate} mm, the weld {weld} mm"
+            "`{id}` has a radius of {steel} mm, the weld {weld} mm"
         ));
     }
     if cut.depth < slope.cut.depth - LENGTH_TOLERANCE {
         found.push(format!(
             "`{id}` is {} mm deep, the weld {} mm",
-            cut.depth, slope.cut.depth
+            // The depth along a sloped end has no short decimal form.
+            (cut.depth * 1.0e6).round() / 1.0e6,
+            slope.cut.depth
         ));
     }
     found
@@ -187,14 +282,8 @@ fn uncovered(weld: &GrooveWeld, segment: usize, slope: &Slope, links: &[&Linked]
             let mut spans: Vec<[f64; 2]> = links
                 .iter()
                 .filter_map(|link| {
-                    let face = plate_face(weld, segment, slope, link.plate);
-                    let cut = link.preparation.side(face)?;
-                    let level = link.plate.root_level(face, cut.depth)
-                        + match face {
-                            Face::Front => h,
-                            Face::Back => -h,
-                        };
-                    let (one, two) = link.plate.edge_ends(link.preparation.edge, level);
+                    let face = steel_face(weld, segment, slope, link);
+                    let (one, two) = link.prepared.line(face, h)?;
                     let (one, two) = (run(one), run(two));
                     Some([one.min(two), one.max(two)])
                 })
@@ -210,36 +299,41 @@ fn uncovered(weld: &GrooveWeld, segment: usize, slope: &Slope, links: &[&Linked]
         .fold(0.0, f64::max)
 }
 
-/// Compare a groove weld with the plates' preparations it names.
-pub(super) fn check_fit(weld: &GrooveWeld, plates: &[ResolvedPlate]) -> (Fit, Vec<Note>) {
+/// Compare a groove weld with the preparations it names, on plates and on member ends.
+pub(super) fn check_fit(
+    weld: &GrooveWeld,
+    plates: &[ResolvedPlate],
+    members: &[ResolvedMember],
+) -> (Fit, Vec<Note>) {
     let mut found: Vec<String> = Vec::new();
     let mut lost: Vec<String> = Vec::new();
     let mut links: Vec<Linked> = Vec::with_capacity(weld.preparation_ids.len());
     for id in &weld.preparation_ids {
-        let Some(plate) = plates.iter().map(|plate| &plate.body).find(|p| p.knows(id)) else {
-            lost.push(format!(
-                "linked edge preparation `{id}` is not in the scene"
-            ));
-            continue;
+        let prepared = match Prepared::find(id, plates, members) {
+            Ok(prepared) => prepared,
+            Err(cause) => {
+                lost.push(cause);
+                continue;
+            }
         };
-        let Some(preparation) = plate.preparations.iter().find(|kept| kept.id == *id) else {
-            lost.push(format!("linked edge preparation `{id}` could not be made"));
-            continue;
-        };
-        let part = if plate.id == weld.main_id {
+        let (kind, owner) = prepared.steel();
+        let part = if owner == weld.main_id {
             Part::Main
-        } else if plate.id == weld.secondary_id {
+        } else if owner == weld.secondary_id {
             Part::Secondary
         } else {
             found.push(format!(
-                "`{id}` is on plate `{}`, which is neither part of this weld",
-                plate.id
+                "`{id}` is on {kind} `{owner}`, which is neither part of this weld"
             ));
             continue;
         };
+        let Some(directions) = prepared.directions() else {
+            lost.push(format!("linked edge preparation `{id}` could not be made"));
+            continue;
+        };
         links.push(Linked {
-            plate,
-            preparation,
+            prepared,
+            directions,
             part,
             runs_along: false,
             used: Vec::new(),
@@ -277,8 +371,8 @@ pub(super) fn check_fit(weld: &GrooveWeld, plates: &[ResolvedPlate]) -> (Fit, Ve
             if matching.is_empty() {
                 match nearest {
                     Some((index, differs)) => {
-                        let link = &mut links[index];
-                        link.used.push(plate_face(weld, segment, slope, link.plate));
+                        let face = steel_face(weld, segment, slope, &links[index]);
+                        links[index].used.push(face);
                         found.extend(differs);
                     }
                     None => missing.push(format!(
@@ -297,19 +391,19 @@ pub(super) fn check_fit(weld: &GrooveWeld, plates: &[ResolvedPlate]) -> (Fit, Ve
                 ));
             }
             for index in matching {
-                let link = &mut links[index];
-                link.used.push(plate_face(weld, segment, slope, link.plate));
+                let face = steel_face(weld, segment, slope, &links[index]);
+                links[index].used.push(face);
             }
         }
     }
     for link in &links {
-        let id = &link.preparation.id;
+        let id = link.prepared.id();
         if link.used.is_empty() && !link.runs_along {
             found.push(format!("`{id}` is not along any sloped face of the weld"));
             continue;
         }
         // Partial penetration may leave a bevel open; complete penetration fills every one.
-        for (face, _) in link.preparation.sides() {
+        for face in link.prepared.faces() {
             if weld.complete && !link.used.contains(&face) {
                 found.push(format!(
                     "the {} preparation of `{id}` has no matching groove",

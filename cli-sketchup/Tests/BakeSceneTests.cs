@@ -387,6 +387,71 @@ public class BakeSceneTests : IDisposable
         Assert.Contains(pf.Failed, r => Id(r) == "p2" && Code(r) == "invalid-collection");
     }
 
+    /// <summary>A bevelled member is drawn with square ends, and each bevel says so by name.</summary>
+    [Fact]
+    public void ABevelledMemberIsDrawnSquareAndEveryBevelIsNamed()
+    {
+        var pf = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"B1","kind":"member",
+                          "endPreparations":[{"id":"B1-top","end":"start","part":"topFlange"},
+                                             {"id":"B1-web","end":"end","part":"web"}]},
+                         {"id":"p1","kind":"plate","endPreparations":[{"id":"not-a-record"}]}]}
+            """));
+
+        Assert.True(pf.Ok);
+        Assert.Equal(new[] { "B1" }, pf.Supported.Select(Id).ToArray());
+        Assert.Equal(new[] { "B1-top", "B1-web", "p1" },
+            pf.Unsupported.Select(Id).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        foreach (var id in new[] { "B1-top", "B1-web" })
+        {
+            var row = pf.Unsupported.Single(r => Id(r) == id)!;
+            Assert.Equal("edge-preparation", Kind(row));
+            Assert.Equal("unsupported-end-preparation", Code(row));
+            Assert.Equal("B1", row["parentId"]!.GetValue<string>());
+            Assert.Contains($"`{id}` on member `B1`", row["message"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public void EndPreparationsFollowTheHoleRules()
+    {
+        var pf = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"dup","kind":"plate","edgePreparations":[{"id":"shared"}]},
+                         {"id":"dup","kind":"member",
+                          "endPreparations":[{"id":"e-a"},{"id":"shared"},"nope"]},
+                         {"id":"m2","kind":"member","endPreparations":{"id":"nope"}}]}
+            """));
+
+        Assert.False(pf.Ok);
+        // The member's own id is refused, and its bevels are still classified and still claim their ids.
+        Assert.Contains(pf.Unsupported, r => Id(r) == "e-a" && Kind(r) == "edge-preparation");
+        Assert.Contains(pf.Failed, r => Id(r) == "shared" && Code(r) == "duplicate-id");
+        Assert.Contains(pf.Failed, r => Kind(r) == "edge-preparation" && Code(r) == "invalid-record");
+        Assert.Contains(pf.Failed, r => Id(r) == "m2" && Code(r) == "invalid-collection");
+    }
+
+    [Fact]
+    public void NullPreparationsMeanNone()
+    {
+        var pf = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"B1","kind":"member","endPreparations":null},
+                         {"id":"p1","kind":"plate","edgePreparations":null}]}
+            """));
+
+        Assert.True(pf.Ok);
+        Assert.Empty(pf.Failed);
+
+        // Any other collection must still be an array.
+        var holes = BakeScene.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"p1","kind":"plate","holes":null}]}
+            """));
+        Assert.Contains(holes.Failed, r => Id(r) == "p1" && Code(r) == "invalid-collection");
+    }
+
     // ── receipt shape ────────────────────────────────────────────────────────
 
     [Fact]

@@ -1,10 +1,11 @@
-//! Bevelled plates and groove welds in the viewer: their receipt rows, and the triangles the page
-//! draws them from.
+//! Bevelled plates and members and groove welds in the viewer: their receipt rows, and the triangles
+//! the page draws them from.
 //!
 //! The page does not repeat the bevel and groove geometry. `render::edge_prep` works it out once,
 //! and the scene embedded in the page gets it as `_edgePrepMesh` on a bevelled plate (in the plate's
-//! frame, from the mid-plane) and `_weldMesh` on a groove weld (from its first path point). A scene
-//! that uses neither is embedded exactly as it was given.
+//! frame, from the mid-plane) or member (section width, section depth and length, from `from`), and
+//! as `_weldMesh` on a groove weld (from its first path point). A scene that uses none of these is
+//! embedded exactly as it was given.
 
 use std::collections::HashSet;
 
@@ -13,10 +14,10 @@ use serde_json::{Map, Value, json};
 use super::{SceneReceipt, error_text, failed_row, scene_error, valid_record_id};
 use crate::error::AwareError;
 use crate::render::edge_prep::{
-    self, GrooveWeld, Mesh, NOT_POSSIBLE, PlateBody, RecordError, Resolved, not_carried,
+    self, GrooveWeld, MemberBody, Mesh, NOT_POSSIBLE, PlateBody, RecordError, Resolved, not_carried,
 };
 
-const PLATE_MESH: &str = "_edgePrepMesh";
+const STEEL_MESH: &str = "_edgePrepMesh";
 const WELD_MESH: &str = "_weldMesh";
 
 fn invalid(error: RecordError) -> AwareError {
@@ -33,28 +34,39 @@ pub(super) fn classify(
     let resolved = edge_prep::resolve(scene, lenient).map_err(invalid)?;
     for plate in &resolved.plates {
         let body = &plate.body;
+        receipt.emitted.extend(
+            body.preparations
+                .iter()
+                .map(|preparation| drawn_row(&preparation.id, &body.id)),
+        );
+        receipt.unsupported.extend(
+            body.left_out
+                .iter()
+                .map(|left| left_out_row(&left.id, &body.id, NOT_POSSIBLE, &left.message())),
+        );
+    }
+    for member in &resolved.members {
+        let body = &member.body;
+        receipt.emitted.extend(
+            body.preparations
+                .iter()
+                .map(|preparation| drawn_row(&preparation.id, &body.id)),
+        );
+        receipt.unsupported.extend(
+            body.left_out
+                .iter()
+                .map(|left| left_out_row(&left.id, &body.id, left.code, &left.message())),
+        );
         receipt
-            .emitted
-            .extend(body.preparations.iter().map(|preparation| {
-                json!({
+            .warnings
+            .extend(body.preparations.iter().filter_map(|preparation| {
+                let note = body.note(preparation)?;
+                Some(json!({
+                    "status": "warning",
+                    "code": note.code,
                     "id": preparation.id,
-                    "status": "emitted",
-                    "kind": "edge-preparation",
-                    "parentId": body.id,
-                    "renderedKind": "bevelled-edge"
-                })
-            }));
-        receipt
-            .unsupported
-            .extend(body.left_out.iter().map(|left_out| {
-                json!({
-                    "id": left_out.id,
-                    "status": "unsupported",
-                    "kind": "edge-preparation",
-                    "parentId": body.id,
-                    "code": NOT_POSSIBLE,
-                    "message": left_out.message()
-                })
+                    "message": note.message
+                }))
             }));
     }
     for resolved in &resolved.welds {
@@ -85,6 +97,28 @@ pub(super) fn classify(
         }));
     }
     Ok(resolved)
+}
+
+/// The receipt row of a preparation the page draws on the plate or member `parent`.
+fn drawn_row(id: &str, parent: &str) -> Value {
+    json!({
+        "id": id,
+        "status": "emitted",
+        "kind": "edge-preparation",
+        "parentId": parent,
+        "renderedKind": "bevelled-edge"
+    })
+}
+
+fn left_out_row(id: &str, parent: &str, code: &str, message: &str) -> Value {
+    json!({
+        "id": id,
+        "status": "unsupported",
+        "kind": "edge-preparation",
+        "parentId": parent,
+        "code": code,
+        "message": message
+    })
 }
 
 /// What a groove weld says that the picture does not show.
@@ -141,7 +175,7 @@ fn page_mesh(bodies: &[Mesh], origin: [f64; 3]) -> Map<String, Value> {
 
 /// Whether the author wrote one of the two fields only this module may write.
 fn has_derived_field(scene: &Value) -> bool {
-    [("elements", PLATE_MESH), ("operations", WELD_MESH)]
+    [("elements", STEEL_MESH), ("operations", WELD_MESH)]
         .into_iter()
         .any(|(list, field)| {
             scene
@@ -162,15 +196,19 @@ pub(super) fn page_scene(scene: &Value, resolved: &Resolved) -> Option<Value> {
             let Some(object) = element.as_object_mut() else {
                 continue;
             };
-            object.remove(PLATE_MESH);
-            // A plate whose preparations were all left out is an ordinary plate.
-            if let Some(mesh) = resolved
+            object.remove(STEEL_MESH);
+            // A plate or member whose preparations were all left out is an ordinary one.
+            let plate = resolved
                 .plate(index)
                 .filter(|body| !body.preparations.is_empty())
-                .and_then(PlateBody::mesh)
-            {
+                .and_then(PlateBody::mesh);
+            let member = resolved
+                .member(index)
+                .filter(|body| !body.preparations.is_empty())
+                .and_then(MemberBody::mesh);
+            if let Some(mesh) = plate.or(member) {
                 let mesh = page_mesh(&[mesh], [0.0; 3]);
-                object.insert(PLATE_MESH.into(), Value::Object(mesh));
+                object.insert(STEEL_MESH.into(), Value::Object(mesh));
             }
         }
     }
@@ -201,10 +239,66 @@ pub(super) fn filter_preparations(
     owned: &mut HashSet<String>,
     failed: &mut Vec<Value>,
 ) {
-    let Some(object) = plate.as_object_mut() else {
+    let edges = plate
+        .get("outline")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let thickness = plate
+        .get("thicknessMm")
+        .and_then(Value::as_f64)
+        .unwrap_or_default();
+    let read = |value: &Value, at: &str| {
+        let one = edge_prep::parse_edge_preparation(value, at, edges, thickness)?;
+        Ok(Placed {
+            id: one.id,
+            field: "edge",
+            place: format!("edge {}", one.edge),
+        })
+    };
+    filter_records(plate, (path, "edgePreparations"), owned, failed, read);
+}
+
+/// The same for a member's end preparations.
+pub(super) fn filter_end_preparations(
+    member: &mut Value,
+    path: &str,
+    owned: &mut HashSet<String>,
+    failed: &mut Vec<Value>,
+) {
+    if member.get("endPreparations").is_none() {
+        return;
+    }
+    let steel = member.clone();
+    let read = |value: &Value, at: &str| {
+        let one = edge_prep::parse_end_preparation(value, at, &steel)?;
+        Ok(Placed {
+            id: one.id,
+            field: "part",
+            place: format!("the {} at the {}", one.part.words(), one.end.name()),
+        })
+    };
+    filter_records(member, (path, "endPreparations"), owned, failed, read);
+}
+
+/// The id of a preparation that can be read and the place it takes, which only one may have.
+struct Placed {
+    id: String,
+    /// The field that says where it is.
+    field: &'static str,
+    place: String,
+}
+
+fn filter_records(
+    steel: &mut Value,
+    (path, list): (&str, &str),
+    owned: &mut HashSet<String>,
+    failed: &mut Vec<Value>,
+    read: impl Fn(&Value, &str) -> Result<Placed, RecordError>,
+) {
+    let Some(object) = steel.as_object_mut() else {
         return;
     };
-    let authored = match object.get("edgePreparations") {
+    let authored = match object.get(list) {
         None | Some(Value::Null) => return,
         Some(authored) => authored.clone(),
     };
@@ -223,32 +317,24 @@ pub(super) fn filter_preparations(
             Some(&parent),
         ));
     };
-    let field = format!("{path}.edgePreparations");
-    let Value::Array(list) = authored else {
+    let field = format!("{path}.{list}");
+    let Value::Array(records) = authored else {
         let error = scene_error(&field, "must be an array");
         fail(None, "invalid-edge-preparation", error, &field);
-        object.remove("edgePreparations");
+        object.remove(list);
         return;
     };
-    let edges = object
-        .get("outline")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    let thickness = object
-        .get("thicknessMm")
-        .and_then(Value::as_f64)
-        .unwrap_or_default();
     let mut taken = HashSet::new();
-    let mut kept = Vec::with_capacity(list.len());
-    for (index, value) in list.into_iter().enumerate() {
+    let mut kept = Vec::with_capacity(records.len());
+    for (index, value) in records.into_iter().enumerate() {
         let at = format!("{field}[{index}]");
         let id = value.get("id").and_then(Value::as_str);
-        match edge_prep::parse_edge_preparation(&value, &at, edges, thickness) {
+        match read(&value, &at) {
             Err(error) => fail(id, "invalid-edge-preparation", invalid(error), &at),
-            Ok(preparation) if taken.contains(&preparation.edge) => {
+            Ok(preparation) if taken.contains(&preparation.place) => {
                 let error = scene_error(
-                    &format!("{at}.edge"),
-                    &format!("already has a preparation on edge {}", preparation.edge),
+                    &format!("{at}.{}", preparation.field),
+                    &format!("already has a preparation on {}", preparation.place),
                 );
                 fail(id, "invalid-edge-preparation", error, &at);
             }
@@ -264,11 +350,11 @@ pub(super) fn filter_preparations(
                 fail(id, "duplicate-id", error, &at);
             }
             Ok(preparation) => {
-                taken.insert(preparation.edge);
+                taken.insert(preparation.place);
                 owned.insert(preparation.id);
                 kept.push(value);
             }
         }
     }
-    object.insert("edgePreparations".into(), Value::Array(kept));
+    object.insert(list.into(), Value::Array(kept));
 }

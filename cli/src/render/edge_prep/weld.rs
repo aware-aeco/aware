@@ -87,7 +87,7 @@ fn groove_face(side: &WeldSide, face: WeldFace, part: Part, weld: &GrooveWeld) -
 }
 
 /// The bodies of the section, and a note for every part of it that encloses nothing.
-fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
+pub(super) fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
     let half = weld.root_opening / 2.0;
     let thickness = weld.joint_thickness;
     let depth = |face| weld.side(face).map_or(0.0, WeldSide::depth);
@@ -144,13 +144,11 @@ fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
 
     // A fillet stands on the weld where the weld reaches that surface, and is a body of its own
     // where it does not.
-    let main_setback = |side: &WeldSide| {
-        side.slope(Part::Main)
-            .map_or(0.0, |cut| cut.setback(cut.depth))
-    };
+    let setback =
+        |side: &WeldSide, part| side.slope(part).map_or(0.0, |cut| cut.setback(cut.depth));
     let fillet = |face: WeldFace| {
         let side = weld.side(face)?;
-        Some((-half - main_setback(side), side.leg()?))
+        Some((-half - setback(side, Part::Main), side.leg()?))
     };
     let mut rings = Vec::with_capacity(bodies.len() + 2);
     let last = bodies.len().saturating_sub(1);
@@ -179,24 +177,27 @@ fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
         ]);
     }
     for (face, side) in weld.sides() {
-        let setback = main_setback(side);
+        // On its face the fillet starts where the main part's surface ends, at the top of any slope, and
+        // the secondary part's surface starts at the top of that part's slope. The leg has both to cross.
+        let (main, secondary) = (setback(side, Part::Main), setback(side, Part::Secondary));
+        let gap = weld.root_opening + main + secondary;
         if let Some(leg) = side.leg()
-            && leg <= weld.root_opening + setback + SAME_DEPTH
+            && leg <= gap + SAME_DEPTH
         {
-            // The fillet starts at the top of the main part's slope, so it has that to cross too.
-            let slope = if setback > 0.0 {
-                format!(
-                    " and the main part's {} mm setback",
-                    (setback * 100.0).round() / 100.0
-                )
-            } else {
-                String::new()
-            };
+            let rounded = |value: f64| (value * 100.0).round() / 100.0;
+            let slopes: String = [("main", main), ("secondary", secondary)]
+                .into_iter()
+                .filter(|(_, setback)| *setback > 0.0)
+                .map(|(part, setback)| {
+                    format!(" and the {part} part's {} mm setback", rounded(setback))
+                })
+                .collect();
             notes.push(Note {
                 code: "fillet-leg-short",
                 message: format!(
-                    "the {} side fillet leg of {leg} mm does not reach past the root opening of {} mm{slope} to the secondary part",
+                    "the {} side fillet leg of {leg} mm does not reach past the {} mm to the secondary part's surface: the root opening of {} mm{slopes}",
                     face.name(),
+                    rounded(gap),
                     weld.root_opening
                 ),
             });
@@ -221,24 +222,22 @@ fn tidy_ring(ring: Vec<Vec2>) -> Vec<Vec2> {
 }
 
 /// The weld's closed bodies in the world and what a reader should know about them. No bodies when
-/// no part of the weld has volume, or when its section does not fit round its path.
+/// no part of the weld has volume, or when its section cannot be made into a solid along its path.
 pub(super) fn weld_bodies(weld: &GrooveWeld) -> (Vec<Mesh>, Vec<Note>) {
     let (rings, mut notes) = sections(weld);
-    let bodies: Option<Vec<Mesh>> = rings.iter().map(|ring| sweep(weld, ring)).collect();
+    let bodies: Result<Vec<Mesh>, Note> = rings.iter().map(|ring| sweep(weld, ring)).collect();
     match bodies {
-        Some(bodies) => (bodies, notes),
-        None => {
-            notes.push(Note {
-                code: "groove-path-too-tight",
-                message: "the weld section does not fit between two corners of its path, so the weld is written as a line and values".to_owned(),
-            });
+        Ok(bodies) => (bodies, notes),
+        Err(note) => {
+            notes.push(note);
             (Vec::new(), notes)
         }
     }
 }
 
-/// `None` when a segment is too short for the mitres at its ends.
-fn sweep(weld: &GrooveWeld, ring: &[Vec2]) -> Option<Mesh> {
+/// The section swept along the path, or a note that says why there is no solid: a segment is too short
+/// for the mitres at its ends, or the ends of an open path cannot be closed with triangles.
+pub(super) fn sweep(weld: &GrooveWeld, ring: &[Vec2]) -> Result<Mesh, Note> {
     let segments = weld.segments();
     for segment in 0..segments {
         let direction = along(weld, segment);
@@ -246,7 +245,10 @@ fn sweep(weld: &GrooveWeld, ring: &[Vec2]) -> Option<Mesh> {
             let start = end_point(weld, segment, false, *point);
             let end = end_point(weld, segment, true, *point);
             if dot3(add3(end, scale3(start, -1.0)), direction) <= SAME_DEPTH {
-                return None;
+                return Err(Note {
+                    code: "groove-path-too-tight",
+                    message: "the weld section does not fit between two corners of its path, so the weld is written as a line and values".to_owned(),
+                });
             }
         }
     }
@@ -272,7 +274,11 @@ fn sweep(weld: &GrooveWeld, ring: &[Vec2]) -> Option<Mesh> {
         builder.walls(&pair[0], &pair[1]);
     }
     if !weld.closed {
-        for triangle in triangulate(ring, &[])? {
+        let end_face = triangulate(ring, &[]).ok_or_else(|| Note {
+            code: "groove-section-not-solid",
+            message: "the outline of the weld section does not enclose one clean face, so the weld is written as a line and values".to_owned(),
+        })?;
+        for triangle in end_face {
             for (segment, end) in [(0, false), (segments - 1, true)] {
                 let [a, b, c] = triangle.map(|point| end_point(weld, segment, end, point));
                 if end == forward {
@@ -283,5 +289,5 @@ fn sweep(weld: &GrooveWeld, ring: &[Vec2]) -> Option<Mesh> {
             }
         }
     }
-    Some(builder.finish())
+    Ok(builder.finish())
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.10 — 2026-12-24
+
+- Draws bevelled member ends. A member's `endPreparations` bevel the end of a flange or the web (`i`, `channel`, and the flange and web of a `tee`), square or on the sloped face of a box `boolean-cut`, and turn with the member. The member is then drawn as one closed body that ends at that face. A bevel on another section, one that would use up the part or reach a hole, or one whose `plane` no end or cut makes (`end-not-cut`) is left out by name, and the end stays square. A groove weld may name an end preparation in `preparationIds` and is then `checked` against it. `web-in-the-way` warns about a bevel on a flange's inner face and about a weld that runs through the web. `render` advertises `viewer-3d.member-end-preparation/1`. A member without the field is drawn as before.
+- `fillet-leg-short` now also warns when a fillet's leg does not pass the bevel of the secondary part. The leg must be longer than the root opening plus the setback of every slope on its side; before, only the main part's slope was counted. The warning states the distance to pass.
+
 ## 0.2.9 — 2026-12-23
 
 - Draws bevelled plate edges and groove welds. A plate's `edgePreparations` give an edge a bevel or J on one or both faces, mitred with its neighbours, with the round holes kept. A bevel that would use up an edge or reach a hole is left out and named in `unsupported` (`edge-preparation-not-possible`), and the rest of the scene is still drawn. A `weldType:"groove"` weld (square, V, bevel, U or J on either side, or a groove with a fillet on the other side) is drawn as a solid from its own record. Its receipt row says whether it fits the bevels it names (`fit`: `checked`, `differs` or `not-checked`) and what is not shown (`notCarried`). `partial: true` leaves only an invalid edge preparation out (`invalid-edge-preparation`). `render` advertises `viewer-3d.edge-preparation/1` and `viewer-3d.groove-weld/1`. Fillet welds and plates without bevels are drawn as before.

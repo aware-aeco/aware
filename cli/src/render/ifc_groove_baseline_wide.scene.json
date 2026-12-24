@@ -1,0 +1,60 @@
+{
+  "meta": { "name": "Old connection", "units": "mm", "up": "z", "sourceId": "old-connection", "sceneHash": "sha256:old-connection" },
+  "elements": [
+    { "id": "BEAM-1", "kind": "member", "role": "beam", "from": [0, 0, -206], "to": [3000, 0, -206],
+      "section": { "w": 140, "d": 400 }, "meta": { "profile": "W16X26" },
+      "xsection": { "shape": "i", "d": 400, "bf": 140, "tw": 6, "tf": 9 } },
+    { "id": "ROLLED-1", "kind": "member", "role": "beam", "from": [0, 1000, 0], "to": [2000, 1000, 500],
+      "rot": 30, "section": { "w": 140, "d": 400 }, "meta": { "profile": "W16X26" },
+      "xsection": { "shape": "i", "d": 400, "bf": 140, "tw": 6, "tf": 9 } },
+    { "id": "PL-1", "kind": "plate", "material": "S355",
+      "frame": { "origin": [200, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+      "outline": [[-100, -60], [100, -60], [100, 60], [-100, 60]], "thicknessMm": 12,
+      "holes": [{ "id": "PL-1-H1", "center": [60, 0], "diameterMm": 22 }] },
+    { "id": "SHANK-1", "kind": "bolt-shank", "axis": { "from": [200, -35, -35], "to": [200, -35, 6] }, "diameterMm": 20 },
+    { "id": "HEAD-1", "kind": "bolt-head", "center": [200, -35, 12], "axis": [0, 0, 1], "acrossFlatsMm": 30, "thicknessMm": 12 },
+    { "id": "WASHER-1", "kind": "washer", "center": [200, -35, -16.5], "axis": [0, 0, 1],
+      "outerDiameterMm": 36, "innerDiameterMm": 22, "thicknessMm": 3 },
+    { "id": "NUT-1", "kind": "nut", "center": [200, -35, -26], "axis": [0, 0, 1], "acrossFlatsMm": 30, "thicknessMm": 16 },
+    { "id": "SHANK-2", "kind": "bolt-shank", "axis": { "from": [200, 35, -35], "to": [200, 35, 6] }, "diameterMm": 20 },
+    { "id": "HEAD-2", "kind": "bolt-head", "center": [200, 35, 12], "axis": [0, 0, 1], "acrossFlatsMm": 30, "thicknessMm": 12 },
+    { "id": "WASHER-2", "kind": "washer", "center": [200, 35, -16.5], "axis": [0, 0, 1],
+      "outerDiameterMm": 36, "innerDiameterMm": 22, "thicknessMm": 3 },
+    { "id": "NUT-2", "kind": "nut", "center": [200, 35, -26], "axis": [0, 0, 1], "acrossFlatsMm": 30, "thicknessMm": 16 }
+  ],
+  "operations": [
+    { "id": "BA-1", "kind": "bolt-array", "partToBoltTo": "PL-1", "partToBeBolted": "BEAM-1",
+      "frame": { "origin": [200, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+      "uOffsetsMm": [0], "vOffsetsMm": [-35, 35], "diameterMm": 20, "standard": "A325N", "toleranceMm": 2,
+      "boltType": "shop", "components": { "bolt": true, "nut": true, "washer": true },
+      "instances": [
+        { "id": "BA-1-I1", "point": [200, -35, 0], "shankId": "SHANK-1", "headId": "HEAD-1",
+          "nutIds": ["NUT-1"], "washerIds": ["WASHER-1"],
+          "holeEffects": [
+            { "id": "BA-1-I1-PL", "targetId": "PL-1", "center": [200, -35, 0], "axis": [0, 0, 1], "diameterMm": 22 },
+            { "id": "BA-1-I1-BEAM", "targetId": "BEAM-1", "center": [200, -35, 0], "axis": [0, 0, 1], "diameterMm": 22 }
+          ] },
+        { "id": "BA-1-I2", "point": [200, 35, 0], "shankId": "SHANK-2", "headId": "HEAD-2",
+          "nutIds": ["NUT-2"], "washerIds": ["WASHER-2"],
+          "holeEffects": [
+            { "id": "BA-1-I2-PL", "targetId": "PL-1", "center": [200, 35, 0], "axis": [0, 0, 1], "diameterMm": 22 },
+            { "id": "BA-1-I2-BEAM", "targetId": "BEAM-1", "center": [200, 35, 0], "axis": [0, 0, 1], "diameterMm": 22 }
+          ] }
+      ] },
+    { "id": "WELD-1", "kind": "weld", "mainId": "BEAM-1", "secondaryId": "PL-1", "weldType": "fillet", "sizeMm": 6,
+      "path": [[100, 60, -6], [300, 60, -6]], "around": false, "shop": true },
+    { "id": "CUT-1", "kind": "boolean-cut", "targetId": "BEAM-1",
+      "tool": { "kind": "cylinder", "axis": { "from": [1500, -50, -206], "to": [1500, 50, -206] }, "diameterMm": 80 } }
+  ],
+  "referenceSystems": [
+    { "id": "GRID-1", "kind": "structural-grid", "name": "Main grid", "origin": [0, 0, 0],
+      "axes": [
+        { "id": "GRID-X-A", "direction": "x", "offsetMm": 0, "label": "A" },
+        { "id": "GRID-X-B", "direction": "x", "offsetMm": 3000, "label": "B" },
+        { "id": "GRID-Y-1", "direction": "y", "offsetMm": 0, "label": "1" },
+        { "id": "GRID-Y-2", "direction": "y", "offsetMm": 1000, "label": "2" }
+      ],
+      "levels": [{ "id": "LEVEL-0", "elevationMm": 0, "label": "TOS 0" }],
+      "bounds": { "minX": -1000, "maxX": 4000, "minY": -1000, "maxY": 2000 } }
+  ]
+}

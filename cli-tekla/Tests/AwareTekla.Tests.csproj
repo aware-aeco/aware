@@ -27,6 +27,7 @@
     <EmbeddedResource Include="Fixtures\bake-scene-udas.json" LogicalName="bake-scene-udas.json" />
     <!-- The bevel and groove weld cases the viewer's and the IFC writer's reader runs too. -->
     <EmbeddedResource Include="..\..\cli\src\render\edge_prep.cases.json" LogicalName="edge_prep.cases.json" />
+    <EmbeddedResource Include="..\..\cli\src\render\member_end_prep.cases.json" LogicalName="member_end_prep.cases.json" />
   </ItemGroup>
 
   <ItemGroup>

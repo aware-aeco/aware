@@ -1,5 +1,5 @@
 agent:        viewer-3d
-version:      0.2.9
+version:      0.2.10
 display-name: 3D Viewer
 description: |
   Utility agent that renders a generic 3D scene into a single-file interactive HTML
@@ -47,7 +47,8 @@ commands:
       validated by the same parser as `ifc.write`). Plate holes and extrusion openings are rendered as real voids.
       Bevelled plate edges (`edgePreparations`) and groove welds (`weldType: "groove"`) are drawn as
       solids; check for `viewer-3d.edge-preparation/1` and `viewer-3d.groove-weld/1` in the `render`
-      command's capabilities in `aware agent describe viewer-3d --json`.
+      command's capabilities in `aware agent describe viewer-3d --json`. Bevelled member ends
+      (`endPreparations`) are drawn on the member; check for `viewer-3d.member-end-preparation/1`.
       `referenceSystems` render structural grid axes and elevation datums; legacy `grids` labels remain supported. Operations are classified without
       duplicating their physical child geometry. The camera auto-fits the scene. No template
       needed.

@@ -207,6 +207,86 @@ public class BakeSceneRulesTests
             r => r["id"]!.GetValue<string>() == "P2" && r["code"]!.GetValue<string>() == "invalid-collection");
     }
 
+    /// <summary>A bevelled member is drawn with square ends, and each bevel says so by name.</summary>
+    [Fact]
+    public void ABevelledMemberIsDrawnSquareAndEveryBevelIsNamed()
+    {
+        var pf = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[
+               {"id":"B1","kind":"member","from":[0,0,0],"to":[1,0,0],"section":{"w":1,"d":1},
+                "endPreparations":[{"id":"B1-top","end":"start","part":"topFlange"},
+                                   {"id":"B1-web","end":"end","part":"web"}]},
+               {"id":"L1","kind":"line","endPreparations":[{"id":"L1-top"}]},
+               {"id":"P","kind":"plate","endPreparations":[{"id":"not-a-record"}]}]}
+            """));
+
+        Assert.True(pf.Ok);
+        Assert.Equal("B1", Assert.Single(pf.Supported.OfType<JsonObject>())["id"]!.GetValue<string>());
+        var rows = pf.Unsupported.OfType<JsonObject>().ToList();
+        Assert.Equal(new[] { "B1-top", "B1-web", "L1", "L1-top", "P" },
+            rows.Select(r => r["id"]!.GetValue<string>()).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        foreach (var id in new[] { "B1-top", "B1-web" })
+        {
+            var row = rows.Single(r => r["id"]!.GetValue<string>() == id);
+            Assert.Equal("edge-preparation", row["kind"]!.GetValue<string>());
+            Assert.Equal("unsupported-end-preparation", row["code"]!.GetValue<string>());
+            Assert.Equal("B1", row["parentId"]!.GetValue<string>());
+            Assert.Contains($"`{id}` on member `B1`", row["message"]!.GetValue<string>());
+        }
+        // This sink draws no `line`, so there it is the parent that is missing.
+        Assert.Contains(rows, r => r["id"]!.GetValue<string>() == "L1-top"
+                                   && r["code"]!.GetValue<string>() == "unsupported-parent");
+    }
+
+    [Fact]
+    public void EndPreparationsFollowTheHoleRules()
+    {
+        var pf = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[
+               {"id":"dup","kind":"plate","edgePreparations":[{"id":"shared"}]},
+               {"id":"dup","kind":"member","from":[0,0,0],"to":[1,0,0],"section":{"w":1,"d":1},
+                "endPreparations":[{"id":"e-a"},{"id":"shared"},"nope"]},
+               {"id":"B2","kind":"member","from":[0,0,0],"to":[1,0,0],"section":{"w":1,"d":1},
+                "endPreparations":{"id":"nope"}}]}
+            """));
+
+        Assert.False(pf.Ok);
+        // The member's own id is refused, and its bevels are still classified and still claim their ids.
+        Assert.Contains(pf.Unsupported.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "e-a" && r["kind"]!.GetValue<string>() == "edge-preparation");
+        Assert.Contains(pf.Failed.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "shared" && r["code"]!.GetValue<string>() == "duplicate-id");
+        Assert.Contains(pf.Failed.OfType<JsonObject>(),
+            r => r["kind"]!.GetValue<string>() == "edge-preparation" && r["code"]!.GetValue<string>() == "invalid-record");
+        Assert.Contains(pf.Failed.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "B2" && r["code"]!.GetValue<string>() == "invalid-collection");
+    }
+
+    [Fact]
+    public void NullPreparationsMeanNone()
+    {
+        var pf = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[
+               {"id":"B1","kind":"member","from":[0,0,0],"to":[1,0,0],"section":{"w":1,"d":1},
+                "endPreparations":null},
+               {"id":"P","kind":"plate","edgePreparations":null}]}
+            """));
+
+        Assert.True(pf.Ok);
+        Assert.Empty(pf.Failed);
+
+        // Any other collection must still be an array.
+        var holes = BakeSceneRules.Validate(JsonNode.Parse("""
+            {"meta":{"units":"mm","sourceId":"s","sceneHash":"h"},
+             "elements":[{"id":"P","kind":"plate","holes":null}]}
+            """));
+        Assert.Contains(holes.Failed.OfType<JsonObject>(),
+            r => r["id"]!.GetValue<string>() == "P" && r["code"]!.GetValue<string>() == "invalid-collection");
+    }
+
     [Fact]
     public void OwnershipMarkerRetiresV1AndV2WhileNewHashIsRevisionBound()
     {

@@ -12,5 +12,7 @@
 /cli-connection-reader/snapshot-clash-geometry.mjs text eol=lf
 /cli-connection-reader/snapshot-compare.mjs text eol=lf
 /cli-connection-reader/manifold-wasm.mjs text eol=lf
-# A test compares the IFC writer's output with these bytes.
+# A test compares the output of the IFC writer and the viewer with these bytes.
 /cli/src/render/ifc_groove_baseline.ifc text eol=lf
+/cli/src/render/ifc_groove_baseline_wide.ifc text eol=lf
+/cli/src/render/ifc_groove_baseline_wide.viewer-data.json text eol=lf

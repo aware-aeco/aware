@@ -24,6 +24,27 @@ with code `edge-preparation-not-possible` and the cause: it would use up an edge
 break the outline, or reach a plate hole or bolt hole. A malformed bevel or
 groove weld is an error and stops the batch before anything is written.
 
+Bevelled member ends (`endPreparations` on a member) are **not written yet**
+either. The member is placed with a square end, and each valid bevel is listed in
+`unsupported` with the same code `tekla-bevel-groove-not-written` and its member
+as `parentId`. One that cannot be made is listed with the cause: code
+`edge-preparation-not-possible` when the section has no such flange or web (a
+double angle, for example), or when the bevel would leave no steel or reach a bolt
+hole or cylinder cut; code `end-not-cut` when its `plane` is neither the end of
+the member nor a face of one box cut that removes the whole flange or web up to
+there, or when a box cut has removed the end it is on. A malformed record is an
+error, as for a plate.
+
+A Tekla weld joins one part to one other part. A fillet or groove weld whose
+`mainId` or `secondaryId` is an element that Tekla does not hold as one part is
+listed in `unsupported` with code `tekla-weld-participant-not-one-part`, and the
+rest of the scene is baked. That is a double-angle member (two parts), or an
+element of a kind this command does not place, such as a `mesh` or an
+`extrusion`. The message names the weld, the field, the element and the reason.
+The weld is still checked first: a malformed weld, an ID that is nowhere in the
+scene, or a weld to a shank, head, nut or washer of a bolt array is an error and
+stops the batch.
+
 Tekla stores one shared rectangular envelope per native Grid, while the canonical
 scene may give each axis an independent `startMm` and `endMm`. The bridge inserts
 the tightest rectangle that contains every authored segment and both families'
@@ -86,9 +107,10 @@ does contribute 2 to `created`/`native`. The pair's geometry is proved against
 the canonical section before commit, so a catalog whose parametric `L` is seated
 differently fails the bake rather than committing a wrong pair, and its
 `xsection` envelope must agree with the authored `section` exactly as the IFC
-and Rhino sinks require. Because one record owns two parts, a bolt, weld or
+and Rhino sinks require. Because one record owns two parts, a bolt or
 boolean-cut that names a double-angle member is refused rather than bound to one
-leg. `tee` remains explicitly unsupported.
+leg, and a weld that names one is left out (see above). `tee` remains explicitly
+unsupported.
 
 A canonical `xsection.shape:"angle"` is built **mirrored**, because Tekla's
 parametric `L h*b*t` seats its vertical leg on +X where the canonical descriptor

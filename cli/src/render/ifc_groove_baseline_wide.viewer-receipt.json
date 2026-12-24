@@ -1,0 +1,192 @@
+{
+  "ok": true,
+  "emitted": [
+    {
+      "id": "BEAM-1",
+      "status": "emitted",
+      "kind": "member",
+      "renderedKind": "member"
+    },
+    {
+      "id": "ROLLED-1",
+      "status": "emitted",
+      "kind": "member",
+      "renderedKind": "member"
+    },
+    {
+      "id": "PL-1",
+      "status": "emitted",
+      "kind": "plate",
+      "renderedKind": "plate"
+    },
+    {
+      "id": "PL-1-H1",
+      "status": "emitted",
+      "kind": "hole",
+      "parentId": "PL-1",
+      "renderedKind": "plate-hole"
+    },
+    {
+      "id": "SHANK-1",
+      "status": "emitted",
+      "kind": "bolt-shank",
+      "renderedKind": "bolt-shank"
+    },
+    {
+      "id": "HEAD-1",
+      "status": "emitted",
+      "kind": "bolt-head",
+      "renderedKind": "bolt-head"
+    },
+    {
+      "id": "WASHER-1",
+      "status": "emitted",
+      "kind": "washer",
+      "renderedKind": "washer"
+    },
+    {
+      "id": "NUT-1",
+      "status": "emitted",
+      "kind": "nut",
+      "renderedKind": "nut"
+    },
+    {
+      "id": "SHANK-2",
+      "status": "emitted",
+      "kind": "bolt-shank",
+      "renderedKind": "bolt-shank"
+    },
+    {
+      "id": "HEAD-2",
+      "status": "emitted",
+      "kind": "bolt-head",
+      "renderedKind": "bolt-head"
+    },
+    {
+      "id": "WASHER-2",
+      "status": "emitted",
+      "kind": "washer",
+      "renderedKind": "washer"
+    },
+    {
+      "id": "NUT-2",
+      "status": "emitted",
+      "kind": "nut",
+      "renderedKind": "nut"
+    },
+    {
+      "id": "BA-1",
+      "status": "emitted",
+      "kind": "bolt-array",
+      "renderedKind": "relationship",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "BA-1-I1",
+      "status": "emitted",
+      "kind": "bolt-instance",
+      "realizedBy": "BA-1",
+      "renderedKind": "relationship",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "BA-1-I1-PL",
+      "status": "emitted",
+      "kind": "hole-effect",
+      "realizedBy": "BA-1",
+      "renderedKind": "relationship",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "BA-1-I1-BEAM",
+      "status": "emitted",
+      "kind": "hole-effect",
+      "realizedBy": "BA-1",
+      "renderedKind": "relationship",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "BA-1-I2",
+      "status": "emitted",
+      "kind": "bolt-instance",
+      "realizedBy": "BA-1",
+      "renderedKind": "relationship",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "BA-1-I2-PL",
+      "status": "emitted",
+      "kind": "hole-effect",
+      "realizedBy": "BA-1",
+      "renderedKind": "relationship",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "BA-1-I2-BEAM",
+      "status": "emitted",
+      "kind": "hole-effect",
+      "realizedBy": "BA-1",
+      "renderedKind": "relationship",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "WELD-1",
+      "status": "emitted",
+      "kind": "weld",
+      "renderedKind": "weld-path",
+      "geometryDuplicated": false
+    },
+    {
+      "id": "GRID-1",
+      "status": "emitted",
+      "kind": "structural-grid",
+      "renderedKind": "structural-grid"
+    },
+    {
+      "id": "GRID-X-A",
+      "status": "emitted",
+      "kind": "grid-axis",
+      "parentId": "GRID-1",
+      "renderedKind": "grid-line"
+    },
+    {
+      "id": "GRID-X-B",
+      "status": "emitted",
+      "kind": "grid-axis",
+      "parentId": "GRID-1",
+      "renderedKind": "grid-line"
+    },
+    {
+      "id": "GRID-Y-1",
+      "status": "emitted",
+      "kind": "grid-axis",
+      "parentId": "GRID-1",
+      "renderedKind": "grid-line"
+    },
+    {
+      "id": "GRID-Y-2",
+      "status": "emitted",
+      "kind": "grid-axis",
+      "parentId": "GRID-1",
+      "renderedKind": "grid-line"
+    },
+    {
+      "id": "LEVEL-0",
+      "status": "emitted",
+      "kind": "elevation-datum",
+      "parentId": "GRID-1",
+      "renderedKind": "grid-level"
+    }
+  ],
+  "failed": [],
+  "unsupported": [
+    {
+      "id": "CUT-1",
+      "status": "unsupported",
+      "kind": "boolean-cut",
+      "code": "exact-csg-not-available",
+      "message": "viewer-3d does not approximate Boolean CSG"
+    }
+  ],
+  "warnings": []
+}

@@ -612,8 +612,10 @@ internal static class AwareBakeRules
                 continue;
             }
 
-            // A supported kind carries no nested collection of its own, so there is
-            // nothing further to walk once its id is refused.
+            // A member is placed with square ends, so each of its end preparations is named here. A
+            // refused id does not cost them their rows either.
+            ParseUnsupportedChildren(el, parsed, acceptId, "endPreparations", "edge-preparation", null, null,
+                preparationId => EndPreparationRow(id, preparationId));
             if (!accepted) continue;
 
             var member = ReadMember(el, id, kind, parsed);
@@ -750,6 +752,7 @@ internal static class AwareBakeRules
     /// <param name="grandchildProperty">A collection nested one level deeper inside each child —
     /// a bolt instance's `holeEffects`. Null when the child carries none. Bolt holes live TWO levels
     /// below the operation, which is exactly why they were the records this receipt used to drop.</param>
+    /// <param name="childRow">The row of a child whose parent IS built. Null when the parent is not.</param>
     static void ParseUnsupportedChildren(
         System.Text.Json.JsonElement parent,
         ParsedScene parsed,
@@ -757,10 +760,13 @@ internal static class AwareBakeRules
         string property,
         string childKind,
         string grandchildProperty,
-        string grandchildKind)
+        string grandchildKind,
+        Func<string, Dictionary<string, object>> childRow = null)
     {
         System.Text.Json.JsonElement children;
         if (!parent.TryGetProperty(property, out children)) return;
+        // The canonical scene reads a null list of preparations as none.
+        if (childKind == "edge-preparation" && children.ValueKind == System.Text.Json.JsonValueKind.Null) return;
         if (children.ValueKind != System.Text.Json.JsonValueKind.Array)
         {
             parsed.Failed.Add(Row(Str(parent, "id"), childKind, "failed", "invalid-collection",
@@ -777,8 +783,10 @@ internal static class AwareBakeRules
             }
             var id = Str(child, "id");
             if (acceptId(id, childKind))
-                parsed.Unsupported.Add(Row(id, childKind, "unsupported", "unsupported-parent",
-                    "the parent record is not supported by the Revit sink"));
+                parsed.Unsupported.Add(childRow != null
+                    ? childRow(id)
+                    : Row(id, childKind, "unsupported", "unsupported-parent",
+                        "the parent record is not supported by the Revit sink"));
             // A rejected child id must NOT cost its grandchildren their rows. The hole effects under
             // a bolt instance are records in their own right: skipping them would leave valid ids
             // unclassified and — worse — let a duplicate among THEM go undetected. Both reference
@@ -786,6 +794,16 @@ internal static class AwareBakeRules
             if (grandchildProperty != null)
                 ParseUnsupportedChildren(child, parsed, acceptId, grandchildProperty, grandchildKind, null, null);
         }
+    }
+
+    /// <summary>The row of a bevelled member end: the member is built, the bevel is not.</summary>
+    static Dictionary<string, object> EndPreparationRow(string memberId, string preparationId)
+    {
+        var row = Row(preparationId, "edge-preparation", "unsupported", "unsupported-end-preparation",
+            "end preparation `" + preparationId + "` on member `" + memberId
+            + "` is not made: the Revit bake does not bevel member ends, and this one stays square");
+        row["parentId"] = memberId;
+        return row;
     }
 
     /// <summary>Give every supported record that never got its own verdict a

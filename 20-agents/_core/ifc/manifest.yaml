@@ -1,5 +1,5 @@
 agent:        ifc
-version:      0.1.9
+version:      0.1.10
 display-name: IFC Writer
 description: |
   Utility agent that writes a generic 3D scene to a universal IFC4 file (STEP / .ifc).
@@ -124,8 +124,9 @@ commands:
           for `ifc.write.typed-property-sets/1` before sending typed sets.
           A plate may carry `edgePreparations` (bevelled edges), and a weld may be `weldType: "groove"`
           with a `groove` object. Check for `ifc.write.edge-preparation/1` and
-          `ifc.write.groove-weld/1` in the same `capabilities` before sending them. See
-          commands/write.md for what is written.
+          `ifc.write.groove-weld/1` in the same `capabilities` before sending them. A member may carry
+          `endPreparations` (bevelled ends of its flanges and web); check for
+          `ifc.write.member-end-preparation/1`. See commands/write.md for what is written.
           IFC currently accepts only absent/`z`
           `meta.up`; Y-up fails until an explicit export transform is reviewed. `viewer-3d` renders
           the same `xsection`/`rot` contract. The producer owns all domain meaning; the writer is

@@ -537,6 +537,89 @@ public class BakeSceneRulesTests
         Assert.Contains(parsed.Failed, r => (string)r["id"] == "p2" && (string)r["code"] == "invalid-collection");
     }
 
+    /// <summary>A bevelled member is placed with square ends, and each bevel says so by name.</summary>
+    [Fact]
+    public void ParseScene_PlacesABevelledMemberSquareAndNamesEveryBevel()
+    {
+        var parsed = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [
+            { "id": "B1", "kind": "member", "from": [0,0,0], "to": [3000,0,0], "meta": { "profile": "W16X50" },
+              "endPreparations": [ { "id": "B1-top", "end": "start", "part": "topFlange" },
+                                   { "id": "B1-web", "end": "end", "part": "web" } ] },
+            { "id": "p1", "kind": "plate", "endPreparations": [ { "id": "not-a-record" } ] }
+          ]
+        }
+        """));
+
+        Assert.True(parsed.Ok);
+        Assert.Equal("B1", Assert.Single(parsed.Members).Id);
+        Assert.Equal(new[] { "B1-top", "B1-web", "p1" },
+            parsed.Unsupported.Select(r => (string)r["id"]).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        foreach (var id in new[] { "B1-top", "B1-web" })
+        {
+            var row = parsed.Unsupported.Single(r => (string)r["id"] == id);
+            Assert.Equal("edge-preparation", (string)row["kind"]);
+            Assert.Equal("unsupported-end-preparation", (string)row["code"]);
+            Assert.Equal("B1", (string)row["parentId"]);
+            Assert.Contains("`" + id + "` on member `B1`", (string)row["message"]);
+        }
+    }
+
+    [Fact]
+    public void ParseScene_AppliesTheHoleRulesToEndPreparations()
+    {
+        var parsed = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [
+            { "id": "dup", "kind": "plate", "edgePreparations": [ { "id": "shared" } ] },
+            { "id": "dup", "kind": "member", "from": [0,0,0], "to": [3000,0,0], "meta": { "profile": "W16X50" },
+              "endPreparations": [ { "id": "e-a" }, { "id": "shared" }, "nope" ] },
+            { "id": "B2", "kind": "member", "from": [0,0,0], "to": [3000,0,0], "meta": { "profile": "W16X50" },
+              "endPreparations": { "id": "nope" } }
+          ]
+        }
+        """));
+
+        Assert.False(parsed.Ok);
+        // The member's own id is refused, and its bevels are still classified and still claim their ids.
+        Assert.Contains(parsed.Unsupported, r => (string)r["id"] == "e-a" && (string)r["kind"] == "edge-preparation");
+        Assert.Contains(parsed.Failed, r => (string)r["id"] == "shared" && (string)r["code"] == "duplicate-id");
+        Assert.Contains(parsed.Failed, r => (string)r["kind"] == "edge-preparation" && (string)r["code"] == "invalid-record");
+        Assert.Contains(parsed.Failed, r => (string)r["id"] == "B2" && (string)r["code"] == "invalid-collection");
+    }
+
+    [Fact]
+    public void ParseScene_ReadsNullPreparationsAsNone()
+    {
+        var parsed = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [
+            { "id": "B1", "kind": "member", "from": [0,0,0], "to": [3000,0,0], "meta": { "profile": "W16X50" },
+              "endPreparations": null },
+            { "id": "p1", "kind": "plate", "edgePreparations": null }
+          ]
+        }
+        """));
+
+        Assert.True(parsed.Ok);
+        Assert.Empty(parsed.Failed);
+        Assert.Equal("B1", Assert.Single(parsed.Members).Id);
+        Assert.Equal("p1", (string)Assert.Single(parsed.Unsupported)["id"]);
+
+        // Any other collection must still be an array.
+        var holes = AwareBakeRules.ParseScene(Json("""
+        {
+          "meta": { "units": "mm", "sourceId": "s", "sceneHash": "h" },
+          "elements": [ { "id": "p1", "kind": "plate", "holes": null } ]
+        }
+        """));
+        Assert.Contains(holes.Failed, r => (string)r["id"] == "p1" && (string)r["code"] == "invalid-collection");
+    }
+
     [Fact]
     public void AppendBatchAborted_GivesEverySupportedRecordAVerdict()
     {

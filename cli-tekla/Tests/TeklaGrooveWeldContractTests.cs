@@ -172,6 +172,31 @@ public sealed class TeklaGrooveWeldContractTests
         Assert.Equal(isShort, plan.Warnings().Any(row => (string)row["code"] == "fillet-leg-short"));
     }
 
+    // Main bevel 10: 3 + 10 = 13. Secondary bevel 12: 3 + 12 = 15. V 10, both parts: 3 + 10 + 10 = 23.
+    [Theory]
+    [InlineData("bevel", "main", 10, 13, "the 13 mm to the secondary part's surface: the 3 mm root opening and the main part's 10 mm setback")]
+    [InlineData("bevel", "secondary", 12, 15, "the 15 mm to the secondary part's surface: the 3 mm root opening and the secondary part's 12 mm setback")]
+    [InlineData("v", null, 10, 23, "the 23 mm to the secondary part's surface: the 3 mm root opening")]
+    public void AFilletIsShortUntilItReachesTheSecondaryPartsSurface(
+        string shape, string? preparedPart, double depth, double reach, string distances)
+    {
+        foreach (var onArrow in new[] { true, false })
+        {
+            List<Dictionary<string, object>> Short(double leg)
+            {
+                var fields = new List<(string, object)> { ("depthMm", depth), ("angleDeg", 45), ("reinforcingFilletMm", leg) };
+                if (preparedPart != null) fields.Add(("preparedPart", preparedPart));
+                var side = Side(shape, fields.ToArray());
+                var weld = Read(Weld(onArrow ? side : null, onArrow ? null : side, penetration: "partial"));
+                return new TeklaGrooveWeldPlan(weld).Warnings()
+                    .Where(row => (string)row["code"] == "fillet-leg-short").ToList();
+            }
+
+            Assert.Contains(distances, (string)Assert.Single(Short(reach))["message"]);
+            Assert.Empty(Short(reach + 0.01));
+        }
+    }
+
     [Fact]
     public void DirectionsOfFourDecimalsAreMadeSquare()
     {
@@ -195,6 +220,9 @@ public sealed class TeklaGrooveWeldContractTests
         yield return Case("arrow depth + other depth is 18, more than jointThicknessMm 17", ("jointThicknessMm", 17));
         yield return Case("acrossDir, intoDir and path segment 0 must be perpendicular to each other", ("acrossDir", V(-1, 0.1, 0)));
         yield return Case("groove.intoDir must be one nonzero vector, or one for each of the 1 path segments", ("intoDir", V(0, 0, 0)));
+        // 1e200 squared is more than a number can hold, so these have no length to divide by.
+        yield return Case("groove.acrossDir must be one nonzero vector, or one for each of the 1 path segments", ("acrossDir", V(1e200, 0, 0)));
+        yield return Case("groove.intoDir must be one nonzero vector, or one for each of the 1 path segments", ("intoDir", V(0, 0, -1e200)));
         yield return Case("groove.arrow: preparedPart must be `main` or `secondary`",
             ("arrow", Side("bevel", ("depthMm", 12), ("angleDeg", 45))));
         yield return Case("groove.arrow: preparedPart is not allowed on a `v` side",
