@@ -249,6 +249,8 @@ public sealed class TeklaMemberEndPlan
 
     const double PlaneDistanceMm = 0.5;
     const double PlaneAngleDeg = 0.1;
+    /// <summary>How far inside the steel a bevelled face is judged; less on a very shallow bevel.</summary>
+    const double JustInsideMm = 0.01;
     const double TouchMm = 1e-6;
     /// <summary>A flange or web this short counts as used up.</summary>
     const double ShortestSlabMm = 1e-3;
@@ -385,6 +387,15 @@ public sealed class TeklaMemberEndPlan
                 }
         }
 
+        /// <summary>
+        /// Whether one of its faces is this one, or the box ends short of it. Then it takes nothing that a
+        /// bevel there does not take.
+        /// </summary>
+        internal bool EndsAt(EndPlane face) => Faces().Any(own =>
+            Math.Acos(Math.Max(-1, Math.Min(1, GrooveWeld.Dot(own.Normal, face.Normal)))) * 180 / Math.PI
+                <= PlaneAngleDeg + 1e-6
+            && own.Offset >= face.Offset - PlaneDistanceMm - TouchMm);
+
         /// <summary>What this box leaves of a piece, or null when it takes nothing.</summary>
         internal List<ConvexPiece>? Cut(ConvexPiece piece, out ConvexPiece taken)
         {
@@ -460,7 +471,7 @@ public sealed class TeklaMemberEndPlan
         var cuts = BoxCuts().ToList();
         var problem = FindEndPlane(preparation, slab, cuts, out var plane, out var covers);
         if (problem != null) return problem;
-        problem = FindBevelCut(preparation, new EndSection(slab, plane), cuts, out var partlyCut);
+        problem = FindBevelCut(preparation, slab, plane, cuts, out var partlyCut);
         if (problem == null) real = new RealEnd(plane, covers, partlyCut);
         return problem;
     }
@@ -468,9 +479,11 @@ public sealed class TeklaMemberEndPlan
     // Whether box cuts take a part of the bevel. Returns why there is no bevel when they take all of it. A
     // side whose slope has no face there is judged later, with its own cause.
     static string? FindBevelCut(
-        EndPreparation preparation, EndSection section, IReadOnlyList<BoxCut> cuts, out bool partlyCut)
+        EndPreparation preparation, MemberSlab slab, EndPlane plane, IReadOnlyList<BoxCut> cuts,
+        out bool partlyCut)
     {
         partlyCut = false;
+        var section = new EndSection(slab, plane);
         var left = false;
         foreach (var front in new[] { true, false })
         {
@@ -481,27 +494,37 @@ public sealed class TeklaMemberEndPlan
                 continue;
             }
             double[] root = curve[0], top = curve[curve.Count - 1];
-            // The bevelled face is judged just inside the steel, so a cut that ends on the face itself, or
-            // within that distance past it, does not count. It ends as far into the member as the bevel
-            // does, so a square cut that takes the whole bevel takes all of it.
             var depth = section.SetbackMm(top);
-            var inside = Math.Min(PlaneDistanceMm, depth / 2);
-            var end = 1 - inside / depth;
-            var inner = ConvexPiece.Flat(At(0, 0), At(0, 1), At(end, 1), At(end, 0));
+            // A box that makes the same bevel does not count.
+            var corners = FaceAt(0);
+            var across = ConvexPiece.Cross(GrooveWeld.Minus(corners[1], corners[0]), GrooveWeld.Minus(corners[3], corners[0]));
+            var outward = GrooveWeld.Dot(across, plane.Normal) < 0 ? -1 : 1;
+            var normal = GrooveWeld.Scale(across, outward / GrooveWeld.Length(across));
+            var bevel = new EndPlane(normal, GrooveWeld.Dot(normal, corners[0]));
+            var others = cuts.Where(box => !box.EndsAt(bevel)).ToList();
+            // Just inside the steel, where a box that only touches the bevelled face from outside is not.
+            var inner = ConvexPiece.Flat(FaceAt(Math.Min(JustInsideMm, depth / 100)));
             var tolerance = Math.Min(PlaneDistanceMm, inner.WidthMm / 2);
-            if (LeftBy(cuts, inner, tolerance).Count == 0)
+            if (LeftBy(others, inner, tolerance).Count == 0)
             {
                 partlyCut = true;
                 continue;
             }
             left = true;
-            partlyCut |= cuts.Any(box => box.Taken(inner) is { } taken && taken.WidthMm > tolerance);
+            // A box that goes no deeper than the tolerance takes nothing that counts.
+            var deeper = ConvexPiece.Flat(FaceAt(Math.Min(PlaneDistanceMm, depth / 2)));
+            partlyCut |= others.Any(box => box.Taken(deeper) is { } taken && taken.WidthMm > tolerance);
 
-            double[] At(double part, int side) => section.Point(
-                root[0] + (top[0] - root[0]) * part,
-                root[1] + (top[1] - root[1]) * part + inside / section.Cos, section.Slab.Span[side]);
+            // The bevelled face, moved into the steel.
+            double[][] FaceAt(double inside)
+            {
+                return new[] { At(root, 0), At(root, 1), At(top, 1), At(top, 0) };
+
+                double[] At(double[] point, int side) =>
+                    section.Point(point[0], point[1] + inside / section.Cos, slab.Span[side]);
+            }
         }
-        return left ? null : $"a box cut has removed the {section.Slab.Words} there";
+        return left ? null : $"a box cut has removed the {slab.Words} there";
     }
 
     /// <summary>
@@ -1441,7 +1464,7 @@ sealed class ConvexPiece
         return length > 1e-9 ? GrooveWeld.Scale(vector, 1 / length) : null;
     }
 
-    static double[] Cross(double[] a, double[] b) => new[]
+    internal static double[] Cross(double[] a, double[] b) => new[]
     {
         a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0],
     };

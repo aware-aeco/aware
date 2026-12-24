@@ -33,6 +33,8 @@ use crate::render::scene_roll::{SceneUp, member_frame, member_roll};
 const PLANE_DISTANCE: f64 = 0.5;
 /// Largest angle in degrees between a stated end plane and the end or cut that makes it.
 const PLANE_ANGLE: f64 = 0.1;
+/// How far in mm inside the steel a bevelled face is judged; less on a very shallow bevel.
+const JUST_INSIDE: f64 = 0.01;
 /// Points and faces nearer than this in mm are one.
 pub(super) const TOUCH: f64 = 1.0e-6;
 /// The least steel in mm that must stay between the two ends of a slab.
@@ -221,6 +223,7 @@ struct RealEnd {
 }
 
 /// A box cut in the member's frame.
+#[derive(Debug, Clone, Copy)]
 struct BoxCut {
     centre: Vec3,
     axes: [Vec3; 3],
@@ -720,6 +723,16 @@ impl BoxCut {
         })
     }
 
+    /// Whether one of its faces is `face`, or the box ends short of it. Then it takes nothing that a
+    /// bevel there does not take.
+    fn ends_at(&self, face: &Plane) -> bool {
+        self.faces().iter().any(|own| {
+            let cosine = dot3(own.normal, face.normal).clamp(-1.0, 1.0);
+            cosine.acos().to_degrees() <= PLANE_ANGLE + 1.0e-6
+                && own.offset >= face.offset - PLANE_DISTANCE - TOUCH
+        })
+    }
+
     /// What this box leaves of `piece` and what it takes, or `None` when it takes nothing.
     fn cut(&self, piece: &Piece) -> Option<(Vec<Piece>, Piece)> {
         let mut left = Vec::new();
@@ -766,26 +779,44 @@ fn bevel_is_partly_cut(
             left = true;
             continue;
         };
-        // The bevelled face is judged just inside the steel, so a cut that ends on the face itself, or
-        // within that distance past it, does not count. It ends as far into the member as the bevel
-        // does, so a square cut that takes the whole bevel takes all of it.
-        let depth = section.setback(*top);
-        let inside = PLANE_DISTANCE.min(depth / 2.0);
-        let part = 1.0 - inside / depth;
-        let at = |part: f64, z: f64| {
-            let [y, x] = [0, 1].map(|i| root[i] + (top[i] - root[i]) * part);
-            section.point([y, x + inside / section.cos], z)
+        // The bevelled face, moved into the steel by `inside`.
+        let face_at = |inside: f64| {
+            let at = |[y, x]: Vec2, z: f64| section.point([y, x + inside / section.cos], z);
+            [
+                at(*root, near),
+                at(*root, far),
+                at(*top, far),
+                at(*top, near),
+            ]
         };
-        let inner = Piece::flat([at(0.0, near), at(0.0, far), at(part, far), at(part, near)]);
+        let depth = section.setback(*top);
+        // A box that makes the same bevel does not count.
+        let corners = face_at(0.0);
+        let from_root = |corner: Vec3| add3(corner, scale3(corners[0], -1.0));
+        let across = cross3(from_root(corners[1]), from_root(corners[3]));
+        let outward = dot3(across, plane.normal).signum();
+        let others: Vec<BoxCut> = match normalized3(scale3(across, outward)) {
+            Some(normal) => {
+                let offset = dot3(normal, corners[0]);
+                let bevel = Plane { normal, offset };
+                let other = |cut: &&BoxCut| !cut.ends_at(&bevel);
+                cuts.iter().filter(other).cloned().collect()
+            }
+            None => cuts.to_vec(),
+        };
+        // Just inside the steel, where a box that only touches the bevelled face from outside is not.
+        let inner = Piece::flat(face_at(JUST_INSIDE.min(depth / 100.0)));
         let tolerance = PLANE_DISTANCE.min(inner.width() / 2.0);
-        if left_by(cuts, inner.clone(), tolerance).is_empty() {
+        if left_by(&others, inner, tolerance).is_empty() {
             partly = true;
             continue;
         }
         left = true;
-        partly |= cuts
+        // A box that goes no deeper than the tolerance takes nothing that counts.
+        let deeper = Piece::flat(face_at(PLANE_DISTANCE.min(depth / 2.0)));
+        partly |= others
             .iter()
-            .filter_map(|cut| cut.cut(&inner))
+            .filter_map(|cut| cut.cut(&deeper))
             .any(|(_, taken)| taken.width() > tolerance);
     }
     if left {

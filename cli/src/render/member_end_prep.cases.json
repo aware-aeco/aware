@@ -488,6 +488,103 @@
       "leftOut": { "B1-prep-1": "end-not-cut" }
     },
     {
+      "name": "at the far end a cope that ends where the bevel ends",
+      "note": "The bevel runs from x = 2950.1 to 2938.1, 12 mm at 45 degrees. CUT ends the section at x = 2950.1 and COPE takes the flange from x = 2938.1, so nothing is left to bevel.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/end": "end",
+        "/elements/0/endPreparations/0/plane": { "origin": [2950.1, 0, 0], "normal": [1, 0, 0] },
+        "/elements/0/endPreparations/0/front/angleDeg": 45,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [3025.1, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [75, 90, 200] } },
+          { "id": "COPE", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [2969.1, 0, 193], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [31, 90, 7] } }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" }
+    },
+    {
+      "name": "a square cope that ends where the bevel of a sloped end ends",
+      "note": "The end leans 15 degrees away from a bevel of 30 degrees. The bevel starts at (60, 188) and ends at x = 60 + 12 tan 15 = 63.2154, where COPE ends too, so nothing is left to bevel.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": { "origin": [60, 0, 188], "normal": [-0.965925826289, 0, -0.258819045103] },
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-12.4444369717, 0, 168.5885716173], "uDir": [0, 1, 0], "vDir": [0.258819045103, 0, -0.965925826289], "normal": [-0.965925826289, 0, -0.258819045103] },
+            "halfExtents": [300, 500, 75] } },
+          { "id": "COPE", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [31.6076951546, 0, 193], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [31.6076951546, 90, 7] } }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" }
+    },
+    {
+      "name": "a cope through the upper half of a bevel of 5 degrees",
+      "note": "The bevel is 12 mm deep and COPE takes the flange above z = 194.3. The bevel takes 12 x 12 x tan 5 / 2 x 180 = 1133.853, of which 6.3 x 6.3 x tan 5 / 2 x 180 = 312.518 is below COPE.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane/origin": [60, 0, 0],
+        "/elements/0/endPreparations/0/front/angleDeg": 5,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-15, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [75, 90, 200] } },
+          { "id": "COPE", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [60, 0, 198.15], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [50, 90, 3.85] } }
+        ]
+      },
+      "refused": null,
+      "removedMm3": 1133.853,
+      "bevelLeftMm3": 312.518,
+      "endWarnings": ["bevel-partly-cut"]
+    },
+    {
+      "name": "a cope through the lower half of a bevel of 5 degrees",
+      "note": "COPE takes the flange from z = 185 to 194.2 and leaves 5.8 mm with the bevel on it: 1133.853 - 6.2 x 6.2 x tan 5 / 2 x 180 = 831.177.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane/origin": [60, 0, 0],
+        "/elements/0/endPreparations/0/front/angleDeg": 5,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-15, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [75, 90, 200] } },
+          { "id": "COPE", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [60, 0, 189.6], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [50, 90, 4.6] } }
+        ]
+      },
+      "refused": null,
+      "removedMm3": 1133.853,
+      "bevelLeftMm3": 831.177,
+      "endWarnings": ["bevel-partly-cut"]
+    },
+    {
+      "name": "a box cut that lies 0.3 mm past the bevelled face",
+      "note": "The same bevel is modelled as a box cut too, 0.3 mm deeper. Within 0.5 mm it is the same face, so the bevel is made and nothing of it is cut away.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane": null,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-3.5965988395, 0, 203.85], "uDir": [0.5, 0, 0.866025403784], "vDir": [0, 1, 0], "normal": [-0.866025403784, 0, 0.5] },
+            "halfExtents": [20, 100, 20] } }
+        ]
+      },
+      "refused": null,
+      "removedMm3": 7482.459,
+      "bevelLeftMm3": 0,
+      "endWarnings": []
+    },
+    {
       "name": "one end cut at the far end",
       "note": "Guard: right before cuts were judged together too. The section of 2 x 180 x 14 + 372 x 9 = 8388 mm2 ends at x = 2950: 8388 x 2940 - 7482.459 = 24653237.541.",
       "scene": "joint",
