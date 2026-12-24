@@ -766,21 +766,18 @@ fn bevel_is_partly_cut(
             left = true;
             continue;
         };
-        // The bevelled face, `inside` mm further into the member than it is.
-        let bevel = |inside: f64| {
-            let at = |[y, x]: Vec2, z: f64| section.point([y, x + inside / section.cos], z);
-            Piece::flat([
-                at(*root, near),
-                at(*root, far),
-                at(*top, far),
-                at(*top, near),
-            ])
+        // The bevelled face is judged just inside the steel, so a cut that ends on the face itself, or
+        // within that distance past it, does not count. It ends as far into the member as the bevel
+        // does, so a square cut that takes the whole bevel takes all of it.
+        let depth = section.setback(*top);
+        let inside = PLANE_DISTANCE.min(depth / 2.0);
+        let part = 1.0 - inside / depth;
+        let at = |part: f64, z: f64| {
+            let [y, x] = [0, 1].map(|i| root[i] + (top[i] - root[i]) * part);
+            section.point([y, x + inside / section.cos], z)
         };
-        let tolerance = PLANE_DISTANCE.min(bevel(0.0).width() / 2.0);
-        // Judged just inside the steel, so a cut that ends on the bevelled face itself, or within that
-        // distance past it, does not count. On a very shallow bevel that distance is smaller, or a cut
-        // that takes the whole bevel would not count either.
-        let inner = bevel(PLANE_DISTANCE.min(section.setback(*top) / 2.0));
+        let inner = Piece::flat([at(0.0, near), at(0.0, far), at(part, far), at(part, near)]);
+        let tolerance = PLANE_DISTANCE.min(inner.width() / 2.0);
         if left_by(cuts, inner.clone(), tolerance).is_empty() {
             partly = true;
             continue;

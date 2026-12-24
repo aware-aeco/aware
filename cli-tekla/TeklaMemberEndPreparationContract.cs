@@ -481,10 +481,13 @@ public sealed class TeklaMemberEndPlan
                 continue;
             }
             double[] root = curve[0], top = curve[curve.Count - 1];
-            // Judged just inside the steel, so a cut that ends on the bevelled face itself, or within that
-            // distance past it, does not count. On a very shallow bevel that distance is smaller, or a cut
-            // that takes the whole bevel would not count either.
-            var inner = Bevel(Math.Min(PlaneDistanceMm, section.SetbackMm(top) / 2));
+            // The bevelled face is judged just inside the steel, so a cut that ends on the face itself, or
+            // within that distance past it, does not count. It ends as far into the member as the bevel
+            // does, so a square cut that takes the whole bevel takes all of it.
+            var depth = section.SetbackMm(top);
+            var inside = Math.Min(PlaneDistanceMm, depth / 2);
+            var end = 1 - inside / depth;
+            var inner = ConvexPiece.Flat(At(0, 0), At(0, 1), At(end, 1), At(end, 0));
             var tolerance = Math.Min(PlaneDistanceMm, inner.WidthMm / 2);
             if (LeftBy(cuts, inner, tolerance).Count == 0)
             {
@@ -494,14 +497,9 @@ public sealed class TeklaMemberEndPlan
             left = true;
             partlyCut |= cuts.Any(box => box.Taken(inner) is { } taken && taken.WidthMm > tolerance);
 
-            // The bevelled face, `inside` mm further into the member than it is.
-            ConvexPiece Bevel(double inside)
-            {
-                return ConvexPiece.Flat(At(root, 0), At(root, 1), At(top, 1), At(top, 0));
-
-                double[] At(double[] point, int side) =>
-                    section.Point(point[0], point[1] + inside / section.Cos, section.Slab.Span[side]);
-            }
+            double[] At(double part, int side) => section.Point(
+                root[0] + (top[0] - root[0]) * part,
+                root[1] + (top[1] - root[1]) * part + inside / section.Cos, section.Slab.Span[side]);
         }
         return left ? null : $"a box cut has removed the {section.Slab.Words} there";
     }

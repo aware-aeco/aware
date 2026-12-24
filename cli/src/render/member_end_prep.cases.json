@@ -426,27 +426,46 @@
     },
     {
       "name": "two box cuts whose faces lie on both bevels without a root face",
-      "note": "Both bevels are 7 mm deep at 45 degrees and modelled as box cuts too: 2 x 7 x 7 / 2 x 180 = 8820.",
+      "note": "Both bevels are 7 mm deep at 70 degrees and modelled as box cuts too. Together they leave 2 x 0.5 / tan 70 = 0.36 mm of the flange at 0.5 mm from the end: 2 x 7 x 7 x tan 70 / 2 x 180 = 24232.751.",
       "scene": "joint",
       "set": {
         "/elements/0/endPreparations/0/plane": null,
-        "/elements/0/endPreparations/0/front": { "form": "bevel", "depthMm": 7, "angleDeg": 45 },
-        "/elements/0/endPreparations/0/back": { "form": "bevel", "depthMm": 7, "angleDeg": 45 },
+        "/elements/0/endPreparations/0/front": { "form": "bevel", "depthMm": 7, "angleDeg": 70 },
+        "/elements/0/endPreparations/0/back": { "form": "bevel", "depthMm": 7, "angleDeg": 70 },
         "/elements/0/endPreparations/0/rootFaceMm": 0,
         "/operations": [
           { "id": "FRONT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
-            "frame": { "origin": [-0.6421356237, 0, 210.6421356237], "uDir": [0.7071067812, 0, 0.7071067812], "vDir": [0, 1, 0], "normal": [-0.7071067812, 0, 0.7071067812] },
-            "halfExtents": [4.9497474683, 100, 20] } },
+            "frame": { "origin": [12.7757681016, 0, 215.2938524157], "uDir": [0.9396926208, 0, 0.3420201433], "vDir": [0, 1, 0], "normal": [-0.3420201433, 0, 0.9396926208] },
+            "halfExtents": [10.2333154006, 100, 20] } },
           { "id": "BACK", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
-            "frame": { "origin": [-0.6421356237, 0, 175.3578643763], "uDir": [0.7071067812, 0, -0.7071067812], "vDir": [0, 1, 0], "normal": [-0.7071067812, 0, -0.7071067812] },
-            "halfExtents": [4.9497474683, 100, 20] } }
+            "frame": { "origin": [12.7757681016, 0, 170.7061475843], "uDir": [0.9396926208, 0, -0.3420201433], "vDir": [0, 1, 0], "normal": [-0.3420201433, 0, -0.9396926208] },
+            "halfExtents": [10.2333154006, 100, 20] } }
         ]
       },
       "refused": null,
-      "volumeMm3": 25071300.0,
-      "removedMm3": 8820.0,
+      "volumeMm3": 25055887.249,
+      "removedMm3": 24232.751,
       "bevelLeftMm3": 0,
       "endWarnings": ["web-in-the-way"]
+    },
+    {
+      "name": "a cope that ends where the bevel ends",
+      "note": "The bevel is 12 mm deep at 45 degrees and runs from x = 60 to 72. CUT ends the section at x = 60 and COPE takes the flange up to x = 72, so nothing is left to bevel.",
+      "scene": "joint",
+      "set": {
+        "/elements/0/endPreparations/0/plane/origin": [60, 0, 0],
+        "/elements/0/endPreparations/0/front/angleDeg": 45,
+        "/operations": [
+          { "id": "CUT", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [-15, 0, 0], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [75, 90, 200] } },
+          { "id": "COPE", "kind": "boolean-cut", "targetId": "B1", "tool": { "kind": "box",
+            "frame": { "origin": [41, 0, 193], "uDir": [1, 0, 0], "vDir": [0, 1, 0], "normal": [0, 0, 1] },
+            "halfExtents": [31, 90, 7] } }
+        ]
+      },
+      "refused": null,
+      "leftOut": { "B1-prep-1": "end-not-cut" }
     },
     {
       "name": "a cope that takes the whole of a very shallow bevel",
