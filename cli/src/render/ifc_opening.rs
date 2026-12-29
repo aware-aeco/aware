@@ -59,9 +59,9 @@ impl Span {
             if reached(ply) || Some(i) == nearest {
                 continue;
             }
-            if ply.bore.1 <= required.0 {
+            if ply.bore.1 <= required.0 || ply.contact().1 <= self.0 {
                 limits.0 = limits.0.max(ply.bore.1);
-            } else if ply.bore.0 >= required.1 {
+            } else if ply.bore.0 >= required.1 || ply.contact().0 >= self.1 {
                 limits.1 = limits.1.min(ply.bore.0);
             }
         }
