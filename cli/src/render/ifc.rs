@@ -5992,6 +5992,75 @@ mod tests {
     }
 
     #[test]
+    fn short_shanks_clear_round_stock_custom_rings_and_the_near_angle_only() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for (profile, expected) in [
+            (
+                json!({"shape":"solid-circle","diameter":200}),
+                (-101., 101.),
+            ),
+            (
+                json!({"shape":"outline","outer":[[-100,-100],[100,-100],[100,100],[-100,100]]}),
+                (-101., 101.),
+            ),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&profile),
+                width: 200.,
+                depth: 200.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 0., -20.], [100., 0., 20.]],
+                [100., 0., 0.],
+                [0., 0., 1.],
+                5.,
+            );
+            assert_eq!((lo, hi), expected);
+        }
+        let hollow = json!({"shape":"outline","outer":[[-100,-100],[100,-100],[100,100],[-100,100]],"holes":[[[-50,-50],[50,-50],[50,50],[-50,50]]]});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&hollow),
+            width: 200.,
+            depth: 200.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 0., 70.], [100., 0., 90.]],
+            [100., 0., 0.],
+            [0., 0., 1.],
+            5.,
+        );
+        assert_eq!((lo, hi), (49., 101.));
+        for (mode, w, d) in [("llbb", 212., 150.), ("slbb", 312., 100.)] {
+            let xs =
+                json!({"shape":"double-angle","b":100,"d":150,"gap":12,"t":10,"orientation":mode});
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: w,
+                depth: d,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 9., 0.], [100., 13., 0.]],
+                [100., 0., 0.],
+                [0., 1., 0.],
+                5.,
+            );
+            assert_eq!((lo, hi), (5., 17.));
+        }
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

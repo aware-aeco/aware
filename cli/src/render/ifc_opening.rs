@@ -345,7 +345,7 @@ pub(super) fn opening(
             };
             let shape = xs["shape"].as_str().unwrap_or("");
             match shape {
-                "i" | "channel" | "tee" | "angle" | "rhs" => {
+                "i" | "channel" | "tee" | "angle" | "rhs" | "double-angle" => {
                     let angle = shape == "angle";
                     let tube = shape == "rhs";
                     let uniform = angle || tube;
@@ -379,6 +379,26 @@ pub(super) fn opening(
                             bore: full,
                         })
                     };
+                    if shape == "double-angle" {
+                        // Same back and outstanding legs as double_angle_outlines.
+                        let (back, leg) = if xs["orientation"] == "slbb" {
+                            (field("b"), h)
+                        } else {
+                            (h, field("b"))
+                        };
+                        let t = field("t");
+                        let gap = field("gap");
+                        for sign in [-1., 1.] {
+                            plies.extend(material(sign * (gap + t) / 2., t / 2., t, back - t));
+                            plies.extend(material(
+                                sign * (gap + leg) / 2.,
+                                (t - back) / 2.,
+                                leg,
+                                t,
+                            ));
+                        }
+                        return grip.plies(&plies);
+                    }
                     plies.extend(material(0., (h - top) / 2., w, top));
                     plies.extend(material(0., (bottom - h) / 2., w, bottom));
                     let web_height = h - top - bottom;
@@ -405,12 +425,67 @@ pub(super) fn opening(
                     }
                     grip.plies(&plies)
                 }
-                "chs" => {
+                "outline" => {
+                    // Intersections with outer and inner rings alternate between
+                    // material and air. A half-open edge rule counts a vertex once.
+                    let mut crossings = Vec::new();
+                    if let Some(section) = xs
+                        .as_object()
+                        .and_then(|map| super::parse_outline(map, Some((*width, *depth))).ok())
+                    {
+                        for ring in std::iter::once(&section.outer).chain(&section.holes) {
+                            for (a, b) in ring
+                                .iter()
+                                .zip(ring.iter().cycle().skip(1))
+                                .take(ring.len())
+                            {
+                                let side = |p: &[f64; 2]| (p[0] + u) * y - (p[1] + v) * x;
+                                if (side(a) > 0.) == (side(b) > 0.) {
+                                    continue;
+                                }
+                                let dx = b[0] - a[0];
+                                let dy = b[1] - a[1];
+                                let det = x * dy - y * dx;
+                                let station = ((a[0] + u) * dy - (a[1] + v) * dx) / det;
+                                let cosine = det.abs() / dx.hypot(dy);
+                                crossings.push((station, rim(cosine) / cosine));
+                            }
+                        }
+                    }
+                    crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut plies = Vec::new();
+                    for pair in crossings.chunks_exact(2) {
+                        let (a, b) = (pair[0], pair[1]);
+                        if let Some(hit) = Span(a.0, b.0).intersect(ends(0.)) {
+                            let bore = Span(a.0 - a.1, b.0 + b.1)
+                                .intersect(ends(end_rim))
+                                .unwrap_or(hit);
+                            plies.push(Ply {
+                                axis: Some(hit),
+                                bore,
+                            });
+                        }
+                    }
+                    if !plies.is_empty() {
+                        return grip.plies(&plies);
+                    }
+                    // A grazing bore can miss the centreline. Retain the stock
+                    // bounds in that case, as for a fallback rectangular shape.
+                    grip.extend(prism(0., 0., *width, *depth, 1.).unwrap_or(grip))
+                        .pad(1.)
+                }
+                "chs" | "solid-circle" => {
                     // Rims change both the closest approach to the centre and the
                     // axial station of the chord when the bolt is oblique.
                     let speed = x.hypot(y);
                     let mid = (u * x + v * y) / speed.powi(2);
                     let miss = (u * y - v * x).abs() / speed;
+                    if shape == "solid-circle" {
+                        let half = field("diameter") / 2.;
+                        let along = half / speed + rim(speed) / speed;
+                        let stock = Span(mid - along, mid + along).intersect(ends(end_rim));
+                        return grip.extend(stock.unwrap_or(grip)).pad(1.);
+                    }
                     let outer = field("od") / 2.;
                     let inner = outer - field("t");
                     let reach = |r: f64, d: f64| (r * r - d * d).max(0.).sqrt() / speed;
