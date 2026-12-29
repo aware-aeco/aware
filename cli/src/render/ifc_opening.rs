@@ -100,7 +100,11 @@ fn tube(
         if let Some(material) = hit.intersect(ends) {
             plies.push((material, bore.intersect(rim_ends).unwrap_or(material)));
         } else if let Some(edge) = bore.intersect(rim_ends)
-            && rim_contact(side)
+            && (if side == 0. {
+                rim_contact(-1.) || rim_contact(1.)
+            } else {
+                rim_contact(side)
+            })
         {
             plies.push((edge, edge));
         }
@@ -111,7 +115,8 @@ fn tube(
         add(Span(outer.0, gap.0), Span(full.0, safe.0), -1.);
         add(Span(gap.1, outer.1), Span(safe.1, full.1), 1.);
     } else {
-        add(outer, full, 1.);
+        // An uninterrupted chord spans both radial halves.
+        add(outer, full, 0.);
     }
     grip.plies(&plies)
 }
@@ -256,29 +261,21 @@ pub(super) fn opening(
                     let top = if angle { 0. } else { tf };
                     let bottom = if shape == "tee" { 0. } else { tf };
                     let mut plies = Vec::with_capacity(3);
-                    for (cx, cy, b, d, normal) in [
-                        (0., (h - top) / 2., w, top, y),
-                        (0., (bottom - h) / 2., w, bottom, y),
-                        // A crossing of the web must be possible between its
-                        // roots. Otherwise this is a bore running down the web
-                        // from a flange, even with a small transverse slope.
+                    // A crossing of the web must be possible between its
+                    // roots. Otherwise this is a bore running down the web
+                    // from a flange, even with a small transverse slope.
+                    let crosses_web =
+                        x.abs() * (h - top - bottom) >= tw * y.abs() && x.abs() > 1e-8;
+                    for (cx, cy, b, d) in [
+                        (0., (h - top) / 2., w, top),
+                        (0., (bottom - h) / 2., w, bottom),
                         (
                             side,
                             (bottom - top) / 2.,
                             tw,
-                            h - top - bottom,
-                            if x.abs() * (h - top - bottom) >= tw * y.abs() {
-                                x
-                            } else {
-                                0.
-                            },
+                            if crosses_web { h - top - bottom } else { 0. },
                         ),
                     ] {
-                        // A bolt parallel to a web must not drill down the whole
-                        // web just because it entered the flange at the root.
-                        if normal.abs() < 1e-8 {
-                            continue;
-                        }
                         if d <= 0. {
                             continue;
                         }

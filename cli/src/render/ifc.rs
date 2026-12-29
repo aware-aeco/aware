@@ -5727,6 +5727,45 @@ mod tests {
     }
 
     #[test]
+    fn in_plane_flange_holes_and_continuous_round_chords_clear_the_stock() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 50., 48.], [100., 49., 48.]],
+            [100., 0., 48.],
+            [0., 1., 0.],
+            1.,
+        );
+        assert_eq!((lo, hi), (-51., 51.));
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[3., 47., -12.], [2.4, 47., -11.2]],
+            [-6., 47., 0.],
+            [-0.6, 0., 0.8],
+            2.,
+        );
+        assert!(lo < -20. && hi >= -10., "{lo}..{hi}");
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({
