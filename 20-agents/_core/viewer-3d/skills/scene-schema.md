@@ -331,7 +331,8 @@ Every writer reports a preparation with `id`, `kind` (`edge-preparation`), `stat
 `parentId` (the plate or member). Only the viewer adds `renderedKind: "bevelled-edge"` to a
 drawn preparation. A bevel left square goes to `unsupported` with a `code` and a `message`.
 In the viewer's partial mode a failed parent puts each of its preparations in `failed` with
-`depends-on-failed` and its own `path`. Use the path if an invalid record has no usable id.
+`depends-on-failed` and its own `path`. If the parent has no string id, use the path in place of
+the missing `parentId`.
 
 The scene determines the geometric causes below. Check all preparations and cuts together.
 Triangulation failures require building the faces. Native profile checks require Tekla's actual
@@ -673,11 +674,11 @@ survives (a left-out record is not in the page's scene JSON).
 `code` is one of `invalid-record` (an element failed its own rules), `invalid-hole` (a plate hole
 was left off its plate; the plate is kept), `invalid-edge-preparation` (that edge or member end stays
 square; the plate or member and its other bevels are kept, and a weld linked to it is `not-checked`), `duplicate-id`
-(the first authored record keeps the id), `depends-on-failed` (an operation named something left out, so it goes whole: a bolt array is
-never half-drawn), `rejected` (the strict check refused an operation or element for another
+(the first authored record keeps the id), `depends-on-failed` (a preparation lost its parent or an
+operation named something left out, so the whole operation is skipped), `rejected` (the strict check refused an operation or element for another
 reason, e.g. two bolt arrays claiming one part: the earlier one wins) and
 `invalid-reference-system` (a grid with any invalid axis or level is left out whole; the row
-carries `childCount`). The message is the strict validator's own sentence.
+carries `childCount`). A preparation skipped with its parent names the parent path in its message.
 
 Still atomic, because there is nothing to act on: `scene` not an object, `elements`/`operations`/
 `referenceSystems`/`groups`/`grids`/`panels` present but not arrays, a panel whose `columns`/
