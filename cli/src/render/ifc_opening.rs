@@ -240,7 +240,20 @@ pub(super) fn opening(
                     .extend(Span::new(axial / z, (axial + length) / z))
                     .pad(1.);
             }
-            let rim = |s: f64| radius * (1. - s * s).max(0.).sqrt();
+            // A transverse bore overhanging a member end has only a chord of
+            // the drill disk inside the stock. Use it for cross-section reach,
+            // retaining the original radius along the member axis.
+            let overhang = if z.abs() < 1e-10 {
+                axial.max(-axial - length).max(0.)
+            } else {
+                0.
+            };
+            if overhang >= radius {
+                return grip.pad(1.);
+            }
+            let section_radius = (radius * radius - overhang * overhang).sqrt();
+            let rim = |s: f64| section_radius * (1. - s * s).max(0.).sqrt();
+            let end_rim = radius * (1. - z * z).max(0.).sqrt();
             let field = |key: &str| pos(xs.get(key)).unwrap_or_default();
             let u = dot3(offset, frame.rolled_x);
             let v = dot3(offset, frame.rolled_y);
@@ -253,7 +266,7 @@ pub(super) fn opening(
                     [
                         w / 2. + expand * rim(x),
                         h / 2. + expand * rim(y),
-                        length / 2. + expand * rim(z),
+                        length / 2. + expand * end_rim,
                     ],
                 )
             };
@@ -305,7 +318,9 @@ pub(super) fn opening(
                     if tube {
                         plies.extend(material((tw - w) / 2., cy, tw, web_height));
                         plies.extend(material((w - tw) / 2., cy, tw, web_height));
-                    } else if plies.is_empty() || x.abs() * web_height >= tw * y.abs() {
+                    } else if !plies.iter().any(|(hit, _)| grip.intersect(*hit).is_some())
+                        || x.abs() * web_height >= tw * y.abs()
+                    {
                         // Do not chase a flange bore down the web at the root.
                         // A web-only intersection still clears the finite stock.
                         let side = if angle || shape == "channel" {
@@ -328,14 +343,14 @@ pub(super) fn opening(
                     let reach = |r: f64, d: f64| (r * r - d * d).max(0.).sqrt() / speed;
                     let chord = |h: f64| Span(mid - h, mid + h);
                     let shift = rim(speed) / speed;
-                    let clear = reach(inner, miss + radius) - shift;
+                    let clear = reach(inner, miss + section_radius) - shift;
                     tube(
                         grip,
                         chord(reach(outer, miss)),
-                        chord(reach(outer, (miss - radius).max(0.)) + shift),
+                        chord(reach(outer, (miss - section_radius).max(0.)) + shift),
                         (miss < inner).then(|| chord(reach(inner, miss))),
                         (clear > 0.).then(|| chord(clear)),
-                        (ends(0.), ends(rim(z))),
+                        (ends(0.), ends(end_rim)),
                         |side| {
                             let start = speed * (axial - z * mid);
                             round_wall_contact(

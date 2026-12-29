@@ -5838,6 +5838,47 @@ mod tests {
     }
 
     #[test]
+    fn web_bolt_without_flange_contact_and_overhanging_circle_keep_the_air_gap() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":300,"bf":150,"tf":10,"tw":12});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 150.,
+            depth: 300.,
+            length: 3000.,
+        };
+        let axis = normalized3([0., 0.04, 1.]).unwrap();
+        let center = [100., 5., 0.];
+        let opening::Span(_, hi) = opening::opening(
+            Some(&target),
+            [center, add3(center, axis)],
+            center,
+            axis,
+            3.,
+        );
+        assert!(hi > 99. && hi < 110., "{hi}");
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[-4., 40., 40.], [-4., 40., -12.]],
+            [-4., 40., 0.],
+            [0., 0., 1.],
+            5.,
+        );
+        assert!(lo > -16. && hi > 40., "{lo}..{hi}");
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({
