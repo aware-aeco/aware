@@ -30,19 +30,27 @@ impl Span {
             .enumerate()
             .min_by(|(_, a), (_, b)| distance(a.0).total_cmp(&distance(b.0)))
             .map(|(i, _)| i);
-        let mut cut = self;
+        let Some(nearest) = nearest else {
+            return self.pad(1.);
+        };
+        let mut required = plies[nearest].1;
         let mut limits = Self(f64::NEG_INFINITY, f64::INFINITY);
         for (i, &(hit, full)) in plies.iter().enumerate() {
-            if distance(hit) < 0. || Some(i) == nearest {
-                cut = cut.extend(full);
+            if distance(hit) < 0. || i == nearest {
+                required = required.extend(full);
             } else if hit.1 <= self.0 {
                 limits.0 = limits.0.max(full.1);
             } else {
                 limits.1 = limits.1.min(full.0);
             }
         }
-        let padded = cut.pad(1.);
-        padded.intersect(limits).unwrap_or(padded)
+        // An adjoining web can overlap the flange's rim envelope. Limit free
+        // travel and overshoot only, never truncate the required ply itself.
+        let padded = self.extend(required).pad(1.);
+        Self(
+            padded.0.max(limits.0).min(required.0),
+            padded.1.min(limits.1).max(required.1),
+        )
     }
 }
 
@@ -58,9 +66,12 @@ fn tube(
     rim_ends: Span,
 ) -> Span {
     let mut plies = Vec::with_capacity(2);
+    let mut edges = Vec::new();
     let mut add = |hit: Span, bore: Span| {
         if let Some(material) = hit.intersect(ends) {
             plies.push((material, bore.intersect(rim_ends).unwrap_or(material)));
+        } else if let Some(edge) = bore.intersect(rim_ends) {
+            edges.push((edge, edge));
         }
     };
     if let Some(gap) = gap {
@@ -71,7 +82,7 @@ fn tube(
     } else {
         add(outer, full);
     }
-    grip.plies(&plies)
+    grip.plies(if plies.is_empty() { &edges } else { &plies })
 }
 
 // Clip an infinite line against a section rectangle. Infinite limits are
@@ -214,6 +225,7 @@ pub(super) fn opening(
                     let top = if angle { 0. } else { tf };
                     let bottom = if shape == "tee" { 0. } else { tf };
                     let mut plies = Vec::with_capacity(3);
+                    let mut edges = Vec::new();
                     for (cx, cy, b, d, normal) in [
                         (0., (h - top) / 2., w, top, y),
                         (0., (bottom - h) / 2., w, bottom, y),
@@ -224,13 +236,18 @@ pub(super) fn opening(
                         if normal.abs() < 1e-8 {
                             continue;
                         }
-                        let Some(hit) = prism(cx, cy, b, d, 0.) else {
+                        if d <= 0. {
                             continue;
-                        };
-                        let full = prism(cx, cy, b, d, 1.).unwrap_or(hit);
-                        plies.push((hit, full));
+                        }
+                        if let Some(full) = prism(cx, cy, b, d, 1.) {
+                            if let Some(hit) = prism(cx, cy, b, d, 0.) {
+                                plies.push((hit, full));
+                            } else {
+                                edges.push((full, full));
+                            }
+                        }
                     }
-                    grip.plies(&plies)
+                    grip.plies(if plies.is_empty() { &edges } else { &plies })
                 }
                 "rhs" => {
                     let w = field("b") / 2.;

@@ -5624,6 +5624,50 @@ mod tests {
     }
 
     #[test]
+    fn a_flange_root_and_bores_overhanging_a_member_end_still_clear_the_ply() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let flange = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&flange),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 2., 50.], [100., 1.4, 49.2]],
+            [100., 2., 50.],
+            [0., 0.6, 0.8],
+            5.,
+        );
+        assert!(lo <= -10. && hi >= 3.75, "{lo}..{hi}");
+        for xs in [
+            flange,
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"chs","od":100,"t":4}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[-2., 0., 60.], [-2., 0., 49.]],
+                [-2., 0., 0.],
+                [0., 0., 1.],
+                5.,
+            );
+            assert!(lo <= 45. && lo > 0. && hi > 50., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({
