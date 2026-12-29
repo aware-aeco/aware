@@ -5766,6 +5766,39 @@ mod tests {
     }
 
     #[test]
+    fn a_flange_corner_must_be_inside_the_round_bore_to_count() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        // Four mm beyond the end leaves only three mm for transverse reach.
+        // Descending misses the corner by four mm, ascending touches it.
+        for sign in [-1., 1.] {
+            let opening::Span(_, hi) = opening::opening(
+                Some(&target),
+                [
+                    [-4., -53.8, 45. + 1.6 * sign],
+                    [-4., -53.2, 45. + 2.4 * sign],
+                ],
+                [-4., -55., 45.],
+                [0., 0.6, 0.8 * sign],
+                5.,
+            );
+            if sign < 0. {
+                assert!(hi > 96.6, "{hi}");
+            } else {
+                assert!(hi > 7. && hi < 20., "{hi}");
+            }
+        }
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

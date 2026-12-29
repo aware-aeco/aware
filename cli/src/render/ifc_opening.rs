@@ -121,6 +121,29 @@ fn tube(
     grip.plies(&plies)
 }
 
+// Independently expanding three faces also includes the corners of a box
+// around the bore. For rim-only contact, check the actual distance to the
+// stock. Squared distance to a convex box has a monotone derivative.
+fn bore_touches_box(offset: Vec3, axis: Vec3, half: Vec3, radius: f64, mut range: Span) -> bool {
+    for _ in 0..56 {
+        let t = (range.0 + range.1) / 2.;
+        let mut delta = [0.; 3];
+        for i in 0..3 {
+            let at = t * axis[i] - offset[i];
+            delta[i] = at - at.clamp(-half[i], half[i]);
+        }
+        if dot3(delta, delta) < radius * radius {
+            return true;
+        }
+        if dot3(delta, axis) > 0. {
+            range.1 = t;
+        } else {
+            range.0 = t;
+        }
+    }
+    false
+}
+
 // Clip an infinite line against a section rectangle. Infinite limits are
 // allowed on one coordinate (a face parallel to the bolt).
 fn clip<const N: usize>(offset: [f64; N], slope: [f64; N], half: [f64; N]) -> Option<Span> {
@@ -282,7 +305,13 @@ pub(super) fn opening(
                         if let Some(full) = prism(cx, cy, b, d, 1.) {
                             if let Some(hit) = prism(cx, cy, b, d, 0.) {
                                 plies.push((hit, full));
-                            } else {
+                            } else if bore_touches_box(
+                                [u + cx, v + cy, axial + length / 2.],
+                                [x, y, z],
+                                [b / 2., d / 2., length / 2.],
+                                radius,
+                                full,
+                            ) {
                                 plies.push((full, full));
                             }
                         }
