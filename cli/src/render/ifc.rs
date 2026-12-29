@@ -5940,6 +5940,32 @@ mod tests {
     }
 
     #[test]
+    fn a_rim_only_hit_is_not_a_second_through_wall() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for (xs, end) in [
+            (json!({"shape":"rhs","b":100,"d":100,"t":4}), [0., 0., 44.]),
+            (json!({"shape":"chs","od":100,"t":4}), [-2.4, 0., 47.2]),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[78., 0., -60.], end],
+                [33., 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo < -75. && hi < 54., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

@@ -6,6 +6,19 @@ use crate::render::scene_roll::MemberRollFrame;
 #[derive(Clone, Copy)]
 pub(super) struct Span(pub f64, pub f64);
 
+struct Ply {
+    // A rim that grazes a member end can be the nearest target, but does
+    // not establish that the shank has penetrated a second wall.
+    axis: Option<Span>,
+    bore: Span,
+}
+
+impl Ply {
+    fn contact(&self) -> Span {
+        self.axis.unwrap_or(self.bore)
+    }
+}
+
 impl Span {
     fn new(a: f64, b: f64) -> Self {
         Self(a.min(b), a.max(b))
@@ -21,27 +34,35 @@ impl Span {
         (hit.0 < hit.1).then_some(hit)
     }
 
-    // Each pair gives the material on the centre line and the extent needed
-    // to clear the whole bore. Select plies with the first, cut with the second.
-    fn plies(self, plies: &[(Self, Self)]) -> Self {
-        let distance = |p: Self| (self.0 - p.1).max(p.0 - self.1);
-        let nearest = plies
+    fn plies(self, plies: &[Ply]) -> Self {
+        let distance = |p: Span| (self.0 - p.1).max(p.0 - self.1);
+        let reached = |ply: &Ply| ply.axis.is_some_and(|p| distance(p) < 0.);
+        let mut selected = plies
             .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| distance(a.0).total_cmp(&distance(b.0)))
-            .map(|(i, _)| i);
-        let Some(nearest) = nearest else {
+            .filter(|p| reached(p))
+            .map(|p| p.bore)
+            .reduce(Self::extend);
+        let mut nearest = None;
+        if selected.is_none() {
+            nearest = plies
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| distance(a.contact()).total_cmp(&distance(b.contact())))
+                .map(|(i, _)| i);
+            selected = nearest.map(|i| plies[i].bore);
+        }
+        let Some(required) = selected else {
             return self.pad(1.);
         };
-        let mut required = plies[nearest].1;
         let mut limits = Self(f64::NEG_INFINITY, f64::INFINITY);
-        for (i, &(hit, full)) in plies.iter().enumerate() {
-            if distance(hit) < 0. || i == nearest {
-                required = required.extend(full);
-            } else if hit.1 <= self.0 {
-                limits.0 = limits.0.max(full.1);
-            } else {
-                limits.1 = limits.1.min(full.0);
+        for (i, ply) in plies.iter().enumerate() {
+            if reached(ply) || Some(i) == nearest {
+                continue;
+            }
+            if ply.bore.1 <= required.0 {
+                limits.0 = limits.0.max(ply.bore.1);
+            } else if ply.bore.0 >= required.1 {
+                limits.1 = limits.1.min(ply.bore.0);
             }
         }
         // An adjoining web can overlap the flange's rim envelope. Limit free
@@ -133,7 +154,10 @@ fn tube(
     let mut plies = Vec::with_capacity(2);
     let mut add = |hit: Span, bore: Span, side: f64| {
         if let Some(material) = hit.intersect(ends) {
-            plies.push((material, bore.intersect(rim_ends).unwrap_or(material)));
+            plies.push(Ply {
+                axis: Some(material),
+                bore: bore.intersect(rim_ends).unwrap_or(material),
+            });
         } else if let Some(edge) = bore.intersect(rim_ends)
             && (if side == 0. {
                 rim_contact(-1.) || rim_contact(1.)
@@ -141,9 +165,10 @@ fn tube(
                 rim_contact(side)
             })
         {
-            // The clearance envelope can reach farther than the shank.
-            // Keep the nominal wall interval for deciding through penetration.
-            plies.push((hit, edge));
+            plies.push(Ply {
+                axis: None,
+                bore: edge,
+            });
         }
     };
     if let Some(gap) = gap {
@@ -337,7 +362,10 @@ pub(super) fn opening(
                         }
                         let full = prism(cx, cy, b, d, 1.)?;
                         if let Some(hit) = prism(cx, cy, b, d, 0.) {
-                            return Some((hit, full));
+                            return Some(Ply {
+                                axis: Some(hit),
+                                bore: full,
+                            });
                         }
                         bore_touches_box(
                             [u + cx, v + cy, axial + length / 2.],
@@ -346,7 +374,10 @@ pub(super) fn opening(
                             radius,
                             full,
                         )
-                        .then_some((full, full))
+                        .then_some(Ply {
+                            axis: None,
+                            bore: full,
+                        })
                     };
                     plies.extend(material(0., (h - top) / 2., w, top));
                     plies.extend(material(0., (bottom - h) / 2., w, bottom));
@@ -365,7 +396,8 @@ pub(super) fn opening(
                         };
                         if let Some(web) = material(side, cy, tw, web_height) {
                             let gap = |hit: Span| (grip.0 - hit.1).max(hit.0 - grip.1).max(0.);
-                            let web_nearer = plies.iter().all(|(hit, _)| gap(web.0) < gap(*hit));
+                            let web_nearer =
+                                plies.iter().all(|p| gap(web.contact()) < gap(p.contact()));
                             if web_nearer || x.abs() * web_height >= tw * y.abs() {
                                 plies.push(web);
                             }
