@@ -1533,6 +1533,34 @@ fn graph_by_token(before: (Json, Reply), after: (Json, Reply)) -> Fixture {
     }))
 }
 
+// Show the last step reached without logging request headers or credentials.
+fn tenant_steps(graph: &Fixture, refresh: &Fixture) -> String {
+    let steps: Vec<_> = graph
+        .requests()
+        .iter()
+        .map(|head| {
+            let path = path_of(head);
+            let step = if is_organization(&path) {
+                "organization"
+            } else if is_identity_path(&path) {
+                "me"
+            } else {
+                "data"
+            };
+            let token = if head.contains("Bearer ms-refreshed-764") {
+                "refreshed"
+            } else {
+                "original"
+            };
+            format!("{step}({token})")
+        })
+        .collect();
+    format!(
+        "refresh requests: {}, Graph steps: {steps:?}",
+        refresh.requests().len()
+    )
+}
+
 #[tokio::test]
 async fn the_tenant_is_always_that_of_the_token_actually_used() {
     let guest = "1b2c3d4e-0000-4000-8000-000000000002";
@@ -1541,25 +1569,28 @@ async fn the_tenant_is_always_that_of_the_token_actually_used() {
     // A guest whose first `/organization` read failed: the refreshed token's
     // read names its directory, and that — not the consumer home tenant
     // `client_info` reports — is the tenant.
-    let (h, _token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
+    let (h, token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
     let f = graph_by_token((me(guest, UPN), failed()), (me(guest, UPN), org(OTHER_TID)));
     let e = pinned(&f, &token_url);
     let cap = ms_caps(h.path(), &e).await;
     assert_eq!(
         cap["credential"]["principal"]["tenant_id"],
         json!(OTHER_TID),
-        "{cap}"
+        "{cap} {}",
+        tenant_steps(&f, &token_endpoint)
     );
     let binding = binding_id("microsoft-365", "microsoft-365", guest, Some(OTHER_TID));
     assert_eq!(cap["credential"]["binding_id"], json!(binding));
 
     // The bound call reads data with the token whose tenant was verified.
-    let (h, _token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
+    let (h, token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
     let f = graph_by_token((me(guest, UPN), failed()), (me(guest, UPN), org(OTHER_TID)));
     let e = pinned(&f, &token_url);
     let mut req = ms_request(h.path(), root_inputs());
     req.insert("bindingId".into(), json!(binding));
-    call_with(h.path(), &parsed(&req), &e).await.unwrap();
+    call_with(h.path(), &parsed(&req), &e)
+        .await
+        .unwrap_or_else(|failure| panic!("{failure:?} {}", tenant_steps(&f, &token_endpoint)));
     let data: Vec<String> = f
         .requests()
         .into_iter()
@@ -1570,7 +1601,7 @@ async fn the_tenant_is_always_that_of_the_token_actually_used() {
     assert!(!data[0].contains(&format!("Bearer {MS_TOKEN}")));
 
     // The refreshed token answering another account: unverified.
-    let (h, _token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
+    let (h, token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
     let f = graph_by_token(
         (me(MSA_ID, UPN), failed()),
         (me("7e7e7e7e7e7e7e7e", UPN), failed()),
@@ -1579,18 +1610,20 @@ async fn the_tenant_is_always_that_of_the_token_actually_used() {
     assert_eq!(
         cap["unavailableCode"],
         json!("identity-unverified"),
-        "{cap}"
+        "{cap} {}",
+        tenant_steps(&f, &token_endpoint)
     );
 
     // Both reads failing for a directory object (a GUID id): never consumers,
     // however `client_info` reads.
-    let (h, _token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
+    let (h, token_endpoint, token_url) = personal_home("common", token_reply(CONSUMERS, None));
     let f = graph_by_token((me(guest, UPN), failed()), (me(guest, UPN), failed()));
     let cap = ms_caps(h.path(), &pinned(&f, &token_url)).await;
     assert_eq!(
         cap["unavailableCode"],
         json!("identity-unverified"),
-        "{cap}"
+        "{cap} {}",
+        tenant_steps(&f, &token_endpoint)
     );
 }
 
