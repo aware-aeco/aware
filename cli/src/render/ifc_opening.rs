@@ -66,12 +66,11 @@ fn tube(
     rim_ends: Span,
 ) -> Span {
     let mut plies = Vec::with_capacity(2);
-    let mut edges = Vec::new();
     let mut add = |hit: Span, bore: Span| {
         if let Some(material) = hit.intersect(ends) {
             plies.push((material, bore.intersect(rim_ends).unwrap_or(material)));
         } else if let Some(edge) = bore.intersect(rim_ends) {
-            edges.push((edge, edge));
+            plies.push((edge, edge));
         }
     };
     if let Some(gap) = gap {
@@ -82,7 +81,7 @@ fn tube(
     } else {
         add(outer, full);
     }
-    grip.plies(if plies.is_empty() { &edges } else { &plies })
+    grip.plies(&plies)
 }
 
 // Clip an infinite line against a section rectangle. Infinite limits are
@@ -225,11 +224,23 @@ pub(super) fn opening(
                     let top = if angle { 0. } else { tf };
                     let bottom = if shape == "tee" { 0. } else { tf };
                     let mut plies = Vec::with_capacity(3);
-                    let mut edges = Vec::new();
                     for (cx, cy, b, d, normal) in [
                         (0., (h - top) / 2., w, top, y),
                         (0., (bottom - h) / 2., w, bottom, y),
-                        (side, (bottom - top) / 2., tw, h - top - bottom, x),
+                        // A crossing of the web must be possible between its
+                        // roots. Otherwise this is a bore running down the web
+                        // from a flange, even with a small transverse slope.
+                        (
+                            side,
+                            (bottom - top) / 2.,
+                            tw,
+                            h - top - bottom,
+                            if x.abs() * (h - top - bottom) >= tw * y.abs() {
+                                x
+                            } else {
+                                0.
+                            },
+                        ),
                     ] {
                         // A bolt parallel to a web must not drill down the whole
                         // web just because it entered the flange at the root.
@@ -243,11 +254,11 @@ pub(super) fn opening(
                             if let Some(hit) = prism(cx, cy, b, d, 0.) {
                                 plies.push((hit, full));
                             } else {
-                                edges.push((full, full));
+                                plies.push((full, full));
                             }
                         }
                     }
-                    grip.plies(if plies.is_empty() { &edges } else { &plies })
+                    grip.plies(&plies)
                 }
                 "rhs" => {
                     let w = field("b") / 2.;

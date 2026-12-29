@@ -5668,6 +5668,40 @@ mod tests {
     }
 
     #[test]
+    fn a_near_rim_beats_a_far_centreline_and_a_shallow_tilt_is_not_a_web_bolt() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for xs in [
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[-5., 0., 50.], [-4.4, 0., 49.2]],
+                [32.5, 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo > 0. && hi > 62.5, "{lo}..{hi}");
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 0., 50.], [100., -0.06, 44.]],
+                [100., 0., 50.],
+                normalized3([0., 0.01, 1.]).unwrap(),
+                5.,
+            );
+            assert!(lo > -10. && hi > 0., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({
