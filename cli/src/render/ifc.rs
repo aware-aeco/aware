@@ -5642,7 +5642,10 @@ mod tests {
             [0., 0.6, 0.8],
             5.,
         );
-        assert!(lo <= -10. && hi >= 3.75, "{lo}..{hi}");
+        assert!(
+            (lo + 10.).abs() < 1e-9 && (hi - 4.75).abs() < 1e-9,
+            "{lo}..{hi}"
+        );
         for xs in [
             flange,
             json!({"shape":"rhs","b":100,"d":100,"t":4}),
