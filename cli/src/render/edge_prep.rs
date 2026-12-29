@@ -30,6 +30,7 @@ mod member;
 #[cfg(test)]
 pub(crate) mod member_tests;
 mod mesh;
+mod omission;
 mod parse;
 mod plate;
 #[cfg(test)]

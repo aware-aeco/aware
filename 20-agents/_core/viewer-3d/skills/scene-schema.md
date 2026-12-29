@@ -263,12 +263,10 @@ a preparation only removes steel.
   to 0.01 mm.
 - Neighbouring bevels meet on their mitre. Collinear neighbours with different bevels get a step.
 
-**A bevel that cannot be made is left out, not an error.** When it would use up or reverse an edge,
-or reach a plate hole or a bolt's hole effect, that edge stays square and the rest of the scene is
-still made. Its row goes to `unsupported` with code `edge-preparation-not-possible` and a message
-naming the plate, the edge and the cause. Two neighbours that are impossible only together are both
-left out. A malformed record (wrong type, unknown field, depths over the thickness, duplicate id)
-is an error like any other. A `boolean-cut` is independent and may cross a bevel.
+If a bevel cannot be made, the edge stays square. See [Bevel receipts](#bevel-receipts)
+for the causes and the rows the writers return. Neighbours that are impossible only together are
+both left out. A malformed record (wrong type, unknown field, depths over the thickness, duplicate id)
+is an error. A `boolean-cut` is independent and may cross a plate bevel.
 
 | Sink | `edgePreparations` |
 |---|---|
@@ -313,14 +311,7 @@ A member may carry one weld preparation per end and part of its section. The mem
 - Sections `i` and `channel` have all three parts, `tee` has `topFlange` and `web`. A flange bevel never
   changes the web.
 
-**A bevel that cannot be made is left out, not an error**, and the end stays square. Its row goes to
-`unsupported` with the member as `parentId` and a message naming the member, the preparation and the cause:
-
-| `code` | Cause |
-|---|---|
-| `edge-preparation-not-possible` | another section shape or no `xsection`; a part the section does not have; no steel left between the two ends; a hole or cylinder `boolean-cut` at that place; a slope that does not fit a sloped end |
-| `end-not-cut` | `plane` is neither the member's end nor a face of a box `boolean-cut` there; or the box cuts together do not remove the whole part from the member's end up to `plane`; or they have removed the member's end and `plane` does not say where the part ends now; or they have removed the part where the bevel would be, for example with a cope deeper than the end cut |
-
+If a bevel cannot be made, the end stays square. See [Bevel receipts](#bevel-receipts).
 A malformed record is an error, as on a plate. A preparation with a `back` on a flange is made with a
 `web-in-the-way` warning, because the web crosses that face: it needs an access hole. A bevel that a box
 cut removes only a part of is still made, with a `bevel-partly-cut` warning.
@@ -333,6 +324,40 @@ cut removes only a part of is still made, with a `bevel-partly-cut` warning.
 | Tekla bake | see the `tekla` agent's `bake-scene` page |
 
 Send the field only to a runtime that lists the capability, as for plates.
+
+## Bevel receipts
+
+Every writer reports a preparation with `id`, `kind` (`edge-preparation`), `status` and
+`parentId` (the plate or member). Only the viewer adds `renderedKind: "bevelled-edge"` to a
+drawn preparation. A bevel left square goes to `unsupported` with a `code` and a `message`.
+In the viewer's partial mode a failed parent puts each of its preparations in `failed` with
+`depends-on-failed` and its own `path`. Use the path if an invalid record has no usable id.
+
+The scene determines the geometric causes below. Check all preparations and cuts together.
+Triangulation failures require building the faces. Native profile checks require Tekla's actual
+profile. Neither can be predicted from the authored dimensions alone.
+
+| Code | Cause | When the bevel is left out |
+|---|---|---|
+| `edge-preparation-not-possible` | Edge used up | A plate edge would disappear or reverse. |
+| `edge-preparation-not-possible` | Another edge across the plate | The bevel meets another edge across the plate. Tekla also checks whether the outline crosses itself or leaves the plate. |
+| `edge-preparation-not-possible` | Hole or bore | The removed steel touches or overlaps a plate hole, a bolt hole effect on either part or a cylinder cut on a member. Touching alone is enough. |
+| `edge-preparation-not-possible` | Missing section | The member has no `xsection`. |
+| `edge-preparation-not-possible` | Unsupported section | The shape is outside `i`, `channel` and `tee`. |
+| `edge-preparation-not-possible` | Section dimensions | The dimensions cannot form that section or a tee does not fill its envelope. |
+| `edge-preparation-not-possible` | Missing part | The section lacks the requested flange or web. |
+| `edge-preparation-not-possible` | Slope misses the surface | On a sloped end the bevel never reaches the requested surface. |
+| `edge-preparation-not-possible` | Slope breaks through | On a sloped end the bevel crosses the opposite face. |
+| `edge-preparation-not-possible` | Ends meet | No steel would remain between the ends of the flange or web. |
+| `edge-preparation-not-possible` | Plate faces | The plate faces cannot be split into triangles around the holes. |
+| `edge-preparation-not-possible` | Cut faces | A member bevel's cutting tool cannot be split into triangles. |
+| `edge-preparation-not-possible` | Member faces | The finished member's faces cannot be split into triangles. |
+| `edge-preparation-not-possible` | Tekla cutter | A square-ended cutter cannot follow an inward plate corner or a sloped end up to a flange, or its overrun cuts other plate steel. |
+| `edge-preparation-not-possible` | Tekla profile | Native thicknesses are unavailable, the profile dimensions are invalid or the bevel exceeds the actual part thickness. |
+| `end-not-cut` | End removed | A box cut removed the original end and `plane` does not identify the new end. |
+| `end-not-cut` | No matching plane | `plane` matches neither the member end nor a box cut face there. |
+| `end-not-cut` | Incomplete cut | The box cuts together leave steel between the member end and `plane` on that part. |
+| `end-not-cut` | Bevel removed | The box cuts together remove the entire part where the bevel would be. |
 
 ## Extruded elements: walls, slabs and footings (`kind:"extrusion"`)
 
@@ -499,8 +524,9 @@ A `weld` is `weldType:"fillet"` with `sizeMm`, or `weldType:"groove"` with a `gr
   | `fillet` | `legMm` | not allowed |
 
   `angleDeg` is **per prepared face, from square**, as on the plate, so a V with 30 opens 60 degrees.
-  A groove side may add `reinforcingFilletMm`. Both fillets are measured from the main part's face, so
-  the leg includes the root opening. They are for tee and corner joints, where that face carries on
+  A groove side may add `reinforcingFilletMm`. This fillet stands on the groove metal.
+  A bare fillet must span the root opening. Both are measured from the main part's face
+  and used for tee and corner joints, where that face carries on
   past the joint. Two fillets without a groove are two ordinary fillet records.
 - **Values.** Any side may add `contour` (`flush`, `convex`, `concave`) and `finish` (`grind`,
   `machine`, `chip`, `finished`, `smooth`); neither is drawn. `backing.elementId` names the backing
@@ -525,9 +551,8 @@ sloped end the weld's depths and `jointThicknessMm` are measured along the end: 
 the cosine of the lean.
 
 Other warnings: `groove-zero-volume` (a root or square groove with no opening has no volume; the rest
-of the weld is still a solid), `fillet-leg-short` (the fillet does not reach the secondary part; its leg
-starts on the main part, so it must be longer than the root opening plus the setback at the surface of
-each slope on that side, whether on the main part, the secondary part or both),
+of the weld is still a solid), `fillet-leg-short` (a bare fillet's leg is no longer than the
+open root gap on its side),
 `groove-path-too-tight` (the section does not fit between two corners of the path, so the weld is a
 line and values), `groove-section-not-solid` (the outline of the section does not enclose one clean
 face, so the weld is a line and values) and `web-in-the-way` (a weld linked to a flange preparation runs

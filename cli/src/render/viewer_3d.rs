@@ -4943,6 +4943,7 @@ fn filter_elements(
                     &path,
                     None,
                 ));
+                edge_prep_view::failed_parent(element, &path, failed);
                 removed.note("elements", element);
                 continue;
             }
@@ -4966,6 +4967,7 @@ fn filter_elements(
                 &path,
                 None,
             ));
+            edge_prep_view::failed_parent(element, &path, failed);
             removed.note("elements", element);
             continue;
         }
@@ -5150,6 +5152,9 @@ fn classify_partial(
             object.insert("childCount".into(), Value::from(children as u64));
         }
         failed.push(row);
+        if list == "elements" {
+            edge_prep_view::failed_parent(&record, &format!("elements[{authored}]"), failed);
+        }
         removed.note(list, &record);
         removals += 1;
     }

@@ -370,6 +370,17 @@
       "warnings": ["groove-misfit"]
     },
     {
+      "name": "a bare fillet ends at the far edge of the opening",
+      "scene": "joint",
+      "set": {
+        "/operations/0/groove/penetration": "partial",
+        "/operations/0/groove/other": { "shape": "fillet", "legMm": 3 },
+        "/operations/0/groove/preparationIds": null
+      },
+      "refused": null,
+      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+    },
+    {
       "name": "a fillet leg shorter than the opening and the main part's setback",
       "scene": "joint",
       "set": {
@@ -385,7 +396,7 @@
         "/operations/0/groove/preparationIds": null
       },
       "refused": null,
-      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+      "warnings": ["groove-preparation-missing"]
     },
     {
       "name": "a fillet leg longer than the opening and the main part's setback",
@@ -421,7 +432,7 @@
         "/operations/0/groove/preparationIds": null
       },
       "refused": null,
-      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+      "warnings": ["groove-preparation-missing"]
     },
     {
       "name": "a fillet on the other side that just passes the opening and the main part's setback",
@@ -446,14 +457,14 @@
       "scene": "joint",
       "set": { "/operations/0/groove/arrow/reinforcingFilletMm": 8 },
       "refused": null,
-      "warnings": ["fillet-leg-short"]
+      "warnings": []
     },
     {
       "name": "an arrow side fillet that just stops at the opening and the secondary part's setback",
       "scene": "joint",
       "set": { "/operations/0/groove/arrow/reinforcingFilletMm": 15 },
       "refused": null,
-      "warnings": ["fillet-leg-short"]
+      "warnings": []
     },
     {
       "name": "an arrow side fillet that just passes the opening and the secondary part's setback",
@@ -467,7 +478,7 @@
       "scene": "joint",
       "set": { "/operations/0/groove/other/reinforcingFilletMm": 9 },
       "refused": null,
-      "warnings": ["fillet-leg-short"]
+      "warnings": []
     },
     {
       "name": "a fillet on the other side that just passes the opening and the secondary part's setback",
@@ -486,7 +497,7 @@
         "/operations/0/groove/preparationIds": null
       },
       "refused": null,
-      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+      "warnings": ["groove-preparation-missing"]
     },
     {
       "name": "an arrow side fillet that just passes the opening and both parts' setbacks",
@@ -510,7 +521,7 @@
         "/operations/0/groove/preparationIds": null
       },
       "refused": null,
-      "warnings": ["fillet-leg-short", "groove-preparation-missing"]
+      "warnings": ["groove-preparation-missing"]
     },
     {
       "name": "a fillet on the other side that just passes the opening and both parts' setbacks",

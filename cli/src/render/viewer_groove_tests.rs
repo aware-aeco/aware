@@ -478,6 +478,30 @@ fn a_groove_on_a_fillet_and_another_weld_type_are_refused_by_both_sinks() {
 }
 
 #[test]
+fn failed_steel_reports_each_preparation_in_partial_mode() {
+    for (mut scene, field, invalid) in [
+        (joint(), "edgePreparations", "thicknessMm"),
+        (flange_joint(), "endPreparations", "from"),
+    ] {
+        let steel = &mut scene["elements"][0];
+        steel[invalid] = json!("invalid");
+        steel[field]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"SECOND"}));
+        let out = render_partial(&scene);
+        let parent = &scene["elements"][0];
+        for (index, prep) in parent[field].as_array().unwrap().iter().enumerate() {
+            let child = row(&out, "failed", prep["id"].as_str().unwrap());
+            assert_eq!(child["kind"], "edge-preparation");
+            assert_eq!(child["code"], "depends-on-failed");
+            assert_eq!(child["parentId"], parent["id"]);
+            assert_eq!(child["path"], format!("elements[0].{field}[{index}]"));
+        }
+    }
+}
+
+#[test]
 fn partial_mode_leaves_out_only_the_bevel_that_cannot_be_read() {
     for (field, value, code) in [
         ("edge", json!(9), "invalid-edge-preparation"),
