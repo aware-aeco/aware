@@ -90,13 +90,7 @@ internal static class TeklaProjectInfo
         var dynamicStrings = new JsonArray();
         foreach (var name in Names(request, "dynamicStringNames").OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
         {
-            var text = (string?)ReadValue(project, name, "dynamic-string");
-            dynamicStrings.Add(new JsonObject
-            {
-                ["name"] = name,
-                ["bytes"] = text is null ? null : JsonValue.Create(Encoding.UTF8.GetByteCount(text)),
-                ["value"] = Value(text),
-            });
+            dynamicStrings.Add(DynamicRow(project, name));
         }
         return new JsonObject { ["modelIdentity"] = identity, ["fields"] = fields, ["userProperties"] = users, ["dynamicStrings"] = dynamicStrings };
     }
@@ -131,9 +125,9 @@ internal static class TeklaProjectInfo
             {
                 if (Fields.ContainsKey(name)) return ReadValue(project, name, "field");
                 var change = changes.FirstOrDefault(value => TeklaUdaReservation.NameComparer.Equals(value.Name, name));
-                if (change?.Type == "dynamic-string") return ReadValue(project, name, "dynamic-string");
+                if (change?.Type == "dynamic-string") return DynamicExpectation(project, name);
                 if (udas.TryGetValue(name, out var uda)) return uda.Value;
-                return ReadValue(project, name, change?.Type ?? "dynamic-string");
+                return change == null ? DynamicExpectation(project, name) : ReadValue(project, name, change.Type);
             });
         }
 
@@ -281,6 +275,24 @@ internal static class TeklaProjectInfo
         return !string.IsNullOrWhiteSpace(text) ? text : throw new ArgumentException(label + " cannot be blank.");
     }
 
+    // Tekla 2026 can return true and "" for a name that has never been set.
+    // Keep this distinction local to dynamic strings. Empty fields and UDAs are values.
+    internal static JsonObject DynamicRow(object project, string name)
+    {
+        var text = (string?)ReadValue(project, name, "dynamic-string");
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["bytes"] = text is null ? null : JsonValue.Create(Encoding.UTF8.GetByteCount(text)),
+            ["value"] = Value(text),
+        };
+    }
+
+    private static readonly object MissingDynamic = new();
+
+    internal static object DynamicExpectation(object project, string name) =>
+        ReadValue(project, name, "dynamic-string") ?? MissingDynamic;
+
     internal static JsonObject Differences(JsonObject expected, Func<string, object?> read)
     {
         var differences = new JsonObject();
@@ -296,6 +308,11 @@ internal static class TeklaProjectInfo
                 || scalar.GetValueKind() is not (JsonValueKind.String or JsonValueKind.Number)))
                 throw new ArgumentException("Expected value must be a string, number or {absent:true}: " + pair.Key);
             var actual = read(pair.Key);
+            if (ReferenceEquals(actual, MissingDynamic))
+            {
+                if (expectedValue is JsonValue legacy && legacy.TryGetValue<string>(out var old) && old == "") continue;
+                actual = null;
+            }
             var matches = actual switch
             {
                 null => absent,
@@ -323,7 +340,8 @@ internal static class TeklaProjectInfo
         var row = new JsonObject { ["name"] = name, ["type"] = type, ["storedValue"] = Value(stored) };
         if (reason == null)
         {
-            if (requested.Equals(stored)) status = "written";
+            if (requested.Equals(stored) || (type == "dynamic-string" && requested is "" && stored == null))
+                status = "written";
             else if (requested is string input && stored is string observed && codePage is int page
                 && TeklaHostCodePage.MatchesBestFitFold(page, input, observed))
                 status = "folded";
@@ -391,7 +409,8 @@ internal static class TeklaProjectInfo
             case "field": return Property((object)project, name).GetValue((object)project);
             case "dynamic-string":
                 string dynamicValue = "";
-                return project.GetDynamicStringProperty(name, ref dynamicValue) ? dynamicValue : null;
+                return project.GetDynamicStringProperty(name, ref dynamicValue) && !string.IsNullOrEmpty(dynamicValue)
+                    ? dynamicValue : null;
             case "string":
                 string text = "";
                 return project.GetUserProperty(name, ref text) ? text : null;
