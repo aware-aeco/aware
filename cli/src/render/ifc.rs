@@ -5966,6 +5966,32 @@ mod tests {
     }
 
     #[test]
+    fn a_short_shank_between_walls_compares_both_bore_distances() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for xs in [
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"chs","od":100,"t":4}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[34.2, 0., -1.6], [33.6, 0., -0.8]],
+                [33., 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo < -62.5 && hi < 1., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

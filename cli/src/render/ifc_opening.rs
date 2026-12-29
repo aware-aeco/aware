@@ -47,7 +47,7 @@ impl Span {
             nearest = plies
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| distance(a.contact()).total_cmp(&distance(b.contact())))
+                .min_by(|(_, a), (_, b)| distance(a.bore).total_cmp(&distance(b.bore)))
                 .map(|(i, _)| i);
             selected = nearest.map(|i| plies[i].bore);
         }
