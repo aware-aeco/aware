@@ -18,6 +18,8 @@
 //! (no randomness), shared colour/material entities are emitted in sorted (BTreeMap) order before the
 //! elements, reals use a fixed invariant format, and the SPF stamp is fixed — no clock, no environment.
 
+#[path = "ifc_opening.rs"]
+mod opening;
 use crate::error::AwareError;
 use crate::json::type_name as json_type;
 use crate::render::edge_prep;
@@ -31,6 +33,7 @@ use crate::render::scene_extrusion::{
 };
 use crate::render::scene_roll::{SceneUp, ZeroFrameSource, member_frame, member_roll, scene_up};
 use crate::render::section_outline::{OutlineSection, declared_envelope, parse_outline};
+use opening::Target;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1533,10 +1536,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
     let mut failed: Vec<Value> = Vec::new();
     let mut unsupported: Vec<Value> = Vec::new();
     let mut product_by_id: BTreeMap<String, i64> = BTreeMap::new();
-    // Conservative maximum distance from an authored hole centre to any point
-    // on the target. Opening solids use twice this span so oblique axes still
-    // pass completely through the product.
-    let mut product_half_span_by_id: BTreeMap<String, f64> = BTreeMap::new();
+    let mut hole_targets = BTreeMap::new();
     let mut weld_warnings: Vec<Value> = Vec::new();
     let prepared_site = edge_prep_ifc::Site {
         ctx,
@@ -1705,20 +1705,18 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             ));
             elem_ids.push(elem);
             product_by_id.insert(elid.clone(), elem);
-            let (min_x, max_x, min_y, max_y) = outline.iter().fold(
-                (
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                ),
-                |(min_x, max_x, min_y, max_y), [x, y]| {
-                    (min_x.min(*x), max_x.max(*x), min_y.min(*y), max_y.max(*y))
-                },
-            );
-            product_half_span_by_id.insert(
+            let extent = outline
+                .iter()
+                .map(|[x, y]| x.hypot(*y).hypot(thickness / 2.))
+                .fold(0., f64::max);
+            hole_targets.insert(
                 elid.clone(),
-                ((max_x - min_x).powi(2) + (max_y - min_y).powi(2) + thickness.powi(2)).sqrt(),
+                Target::Plate {
+                    origin,
+                    normal,
+                    thickness,
+                    extent,
+                },
             );
             *profile_counts.entry("PLATE".into()).or_insert(0) += 1;
             if let Some(mk) = matkey {
@@ -1780,7 +1778,10 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             ));
             elem_ids.push(elem);
             product_by_id.insert(elid.clone(), elem);
-            product_half_span_by_id.insert(elid.clone(), sweep.bounding_diagonal.max(1.0));
+            hole_targets.insert(
+                elid.clone(),
+                Target::Bounds(sweep.bounding_diagonal.max(1.0)),
+            );
             *profile_counts.entry(kind.to_ascii_uppercase()).or_insert(0) += 1;
             if let Some(mk) = matkey {
                 mat_members.entry(mk).or_default().push(elem);
@@ -1803,7 +1804,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                 elem_ids.push(elem);
                 product_by_id.insert(elid.clone(), elem);
                 if let Some(diagonal) = mesh_bounding_diagonal(el) {
-                    product_half_span_by_id.insert(elid.clone(), diagonal.max(1.0));
+                    hole_targets.insert(elid.clone(), Target::Bounds(diagonal.max(1.0)));
                 }
                 meshes += 1;
                 let profile = el
@@ -1913,6 +1914,16 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             rot,
             declared_envelope(el.get("section")),
         );
+        hole_targets.insert(
+            elid.clone(),
+            Target::Member {
+                origin: [x1, y1, z1],
+                frame,
+                profile: el.get("xsection").filter(|_| warn.is_none()),
+                width: w,
+                depth: d,
+            },
+        );
         if let Some(reason) = warn {
             warnings.push((elid.clone(), reason));
         }
@@ -1971,7 +1982,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         }
         elem_ids.push(elem);
         product_by_id.insert(elid.clone(), elem);
-        product_half_span_by_id.insert(elid.clone(), (len * len + w * w + d * d).sqrt());
+
         if let Some(mk) = matkey {
             mat_members.entry(mk).or_default().push(elem);
         }
@@ -2461,6 +2472,9 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                     instance_row.insert("realizedBy".into(), Value::String(op_id.to_string()));
                     emitted.push(Value::Object(instance_row));
                     if let Some(effects) = instance.get("holeEffects").and_then(Value::as_array) {
+                        let shank=instance["shankId"].as_str().and_then(|id|element_by_id.get(id))
+                            .and_then(|el|Some([vec3(el["axis"].get("from"))?,vec3(el["axis"].get("to"))?]))
+                            .ok_or_else(||AwareError::Validation(format!("ifc write: bolt instance `{instance_id}` requires shank endpoints")))?;
                         for effect in effects {
                             let effect_id = effect.get("id").and_then(Value::as_str).unwrap_or("");
                             let target_id =
@@ -2477,19 +2491,21 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                             let Some(diameter) = pos(effect.get("diameterMm")) else {
                                 continue;
                             };
-                            let depth = product_half_span_by_id
-                                .get(target_id)
-                                .copied()
-                                .unwrap_or(diameter * 4.0)
-                                * 2.0
-                                + 2.0;
+                            let opening::Span(low, high) = opening::opening(
+                                hole_targets.get(target_id),
+                                shank,
+                                center,
+                                axis,
+                                diameter / 2.,
+                            );
+                            let depth = high - low;
                             let circle =
                                 spf.emit(&format!("IFCCIRCLE(#{pos2d},{})", r(diameter / 2.0)));
                             let profile = spf.emit(&format!(
                                 "IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,{},#{circle})",
                                 s_lit(effect_id)
                             ));
-                            let start = add3(center, scale3(axis, -depth / 2.0));
+                            let start = add3(center, scale3(axis, low));
                             let place = emit_axis_placement(
                                 &mut spf,
                                 start,
@@ -5379,14 +5395,86 @@ mod tests {
     }
 
     #[test]
-    fn connection_openings_use_a_conservative_through_product_span() {
+    fn connection_openings_cover_the_shank_and_the_actual_ply() {
         let built = build_ifc(&connection_scene());
-        let conservative_depth =
-            2.0 * (200.0_f64.powi(2) + 300.0_f64.powi(2) + 12.0_f64.powi(2)).sqrt() + 2.0;
-        assert!(
-            built.doc.contains(&format!(",{});", r(conservative_depth))),
-            "plate opening must span oblique axes, not only plate thickness"
+        // Plate 12 mm, shank -20..20. The 400 mm solid beam is a separate target.
+        assert!(built.doc.contains(",42.0);"));
+        assert!(built.doc.contains(",402.0);"));
+        let plate = Target::Plate {
+            origin: [0., 0., 101.5],
+            normal: [0., 0., 1.],
+            thickness: 3.,
+            extent: 36.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&plate),
+            [[0., 0., -80.], [0., 0., 80.]],
+            [0.; 3],
+            [0., 0., -1.],
+            11.,
         );
+        assert_eq!((lo, hi), (-104., 81.));
+        let tilted = Target::Plate {
+            origin: [0.; 3],
+            normal: [0.6, 0., 0.8],
+            thickness: 12.,
+            extent: 180.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&tilted),
+            [[0., 0., -1.], [0., 0., 1.]],
+            [0.; 3],
+            [0., 0., 1.],
+            11.,
+        );
+        assert!(
+            lo < -15.75 && hi > 15.75,
+            "the entire rim of the oblique bore clears both plate faces"
+        );
+    }
+
+    #[test]
+    fn short_and_through_bolts_cut_only_the_reached_flange_or_tube_walls() {
+        let mut scene = connection_scene();
+        for (profile, top, bottom) in [
+            (
+                json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6}),
+                127.,
+                112.8,
+            ),
+            (json!({"shape":"rhs","d":100,"b":100,"t":4}), 50., 46.),
+            (json!({"shape":"chs","od":100,"t":4}), 50., 46.),
+        ] {
+            let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&profile),
+                width: top * 2.,
+                depth: top * 2.,
+            };
+            for end in [top + 2., top - 1., bottom - 2., -top - 10.] {
+                let opening::Span(lo, hi) = opening::opening(
+                    Some(&target),
+                    [[100., 0., top + 20.], [100., 0., end]],
+                    [100., 0., 0.],
+                    [0., 0., 1.],
+                    11.,
+                );
+                assert!(hi > top && lo < bottom);
+                if end > 0. {
+                    assert!(lo > -bottom);
+                } else {
+                    assert!(lo < -top);
+                }
+            }
+            scene["elements"][0]["xsection"] = profile;
+            scene["elements"][0]["section"] = json!({"w":top*2.,"d":top*2.});
+            scene["elements"][2]["axis"] = json!({"from":[100,0,top+20.],"to":[100,0,top-1.]});
+            validate_scene(&scene).unwrap();
+            let built = build_ifc(&scene);
+            assert!(built.doc.contains(&format!(",{});", r(top + 22. - bottom))));
+        }
     }
 
     #[test]
