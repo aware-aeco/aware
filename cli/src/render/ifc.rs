@@ -5918,6 +5918,28 @@ mod tests {
     }
 
     #[test]
+    fn oblique_rim_clearance_does_not_count_as_through_penetration() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[37.5, 40., -40.], [0.6, 40., 9.2]],
+            [7.5, 40., 0.],
+            [-0.6, 0., 0.8],
+            5.,
+        );
+        assert!(lo < -50. && (11.5..12.).contains(&hi), "{lo}..{hi}");
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

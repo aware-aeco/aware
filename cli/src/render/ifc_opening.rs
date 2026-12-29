@@ -84,6 +84,41 @@ fn round_wall_contact(ends: Span, z: f64, miss: f64, radius: f64, inner: f64, ou
     false
 }
 
+// Find the first station where any point on the circular drill rim meets
+// the inner cylinder. The transverse and axial offsets must belong to the
+// same disk. Its maximum squared radial distance is concave in the axial
+// offset q. Search the clearance boundary only for oblique, off-centre holes.
+fn cavity(inner: f64, miss: f64, radius: f64, speed: f64, tilt: f64) -> f64 {
+    if miss + radius >= inner {
+        return 0.;
+    }
+    let mut high = (inner * inner - (miss + radius).powi(2)).sqrt();
+    if tilt == 0. {
+        return high / speed;
+    }
+    let mut low = 0.;
+    for _ in 0..48 {
+        let d = (low + high) / 2.;
+        let (mut a, mut b) = (0., radius);
+        for _ in 0..48 {
+            let q = (a + b) / 2.;
+            let lateral = (radius * radius - q * q).max(0.).sqrt();
+            if (tilt * d - speed * speed * q) * lateral > miss * q {
+                a = q;
+            } else {
+                b = q;
+            }
+        }
+        let max_radius = (d + tilt * a).hypot(miss + (radius * radius - a * a).max(0.).sqrt());
+        if max_radius < inner {
+            low = d;
+        } else {
+            high = d;
+        }
+    }
+    low / speed
+}
+
 // Split a tube into its two walls before clipping to the finite member.
 // A wall beyond the end cannot be the nearest ply.
 fn tube(
@@ -106,7 +141,9 @@ fn tube(
                 rim_contact(side)
             })
         {
-            plies.push((edge, edge));
+            // The clearance envelope can reach farther than the shank.
+            // Keep the nominal wall interval for deciding through penetration.
+            plies.push((hit, edge));
         }
     };
     if let Some(gap) = gap {
@@ -347,10 +384,7 @@ pub(super) fn opening(
                     let reach = |r: f64, d: f64| (r * r - d * d).max(0.).sqrt() / speed;
                     let chord = |h: f64| Span(mid - h, mid + h);
                     let shift = rim(speed) / speed;
-                    // Both a containing sphere and the projected rim bounds
-                    // prove clearance. Either proof suffices inside the cavity.
-                    let clear = (reach(inner, miss + section_radius) - shift)
-                        .max(reach((inner - section_radius).max(0.), miss));
+                    let clear = cavity(inner, miss, section_radius, speed, z.abs());
                     tube(
                         grip,
                         chord(reach(outer, miss)),
