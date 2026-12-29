@@ -230,6 +230,27 @@ pub(super) fn page_scene(scene: &Value, resolved: &Resolved) -> Option<Value> {
     Some(scene)
 }
 
+/// A rejected parent never reaches geometry resolution. Account for each authored child
+/// without reserving any ids or attempting to parse it against invalid steel.
+pub(super) fn failed_parent(steel: &Value, path: &str, failed: &mut Vec<Value>) {
+    let parent = steel.get("id").and_then(Value::as_str);
+    for field in ["edgePreparations", "endPreparations"] {
+        let Some(records) = steel.get(field).and_then(Value::as_array) else {
+            continue;
+        };
+        for (index, record) in records.iter().enumerate() {
+            failed.push(failed_row(
+                record.get("id").and_then(Value::as_str),
+                "edge-preparation",
+                "depends-on-failed",
+                &format!("the parent at {path} failed"),
+                &format!("{path}.{field}[{index}]"),
+                parent,
+            ));
+        }
+    }
+}
+
 /// Partial mode: every preparation of a plate on its own. One that cannot be read becomes a `failed`
 /// row and its edge stays square; the plate and its other bevels are drawn.
 ///

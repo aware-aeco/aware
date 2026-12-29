@@ -736,103 +736,41 @@ fn a_fillet_over_a_groove_adds_its_triangle() {
             .any(|body| has_point(body, [303.0, 0.0, 20.0]))
     );
 
-    let short = only_weld(&one_sided(
-        json!({ "shape": "square", "depthMm": 12, "reinforcingFilletMm": 3 }),
-        3.0,
-    ));
     assert!(
-        short
+        !weld
             .notes
             .iter()
-            .any(|note| note.code == "fillet-leg-short" && note.message.contains("arrow side"))
+            .any(|note| note.code == "fillet-leg-short")
     );
 }
 
 #[test]
-fn a_fillet_on_the_main_parts_slope_also_crosses_its_setback() {
-    // 10 mm at 45 degrees puts the fillet 10 mm back, so it has 3 + 10 = 13 mm to cross.
-    for (leg, short) in [(8, true), (13, true), (14, false)] {
-        let weld = only_weld(&one_sided(
-            json!({ "shape": "bevel", "preparedPart": "main", "depthMm": 10, "angleDeg": 45,
-                    "reinforcingFilletMm": leg }),
-            3.0,
-        ));
-        let message = weld
+fn only_a_bare_fillet_must_cross_an_open_gap() {
+    for (gap, leg, short) in [
+        (0.0, 4.0, false),
+        (3.0, 2.0, true),
+        (3.0, 3.0, true),
+        (3.0, 3.01, false),
+    ] {
+        let mut scene = one_sided(
+            json!({ "shape": "square", "depthMm": 12, "reinforcingFilletMm": 2 }),
+            gap,
+        );
+        let groove = &mut scene["operations"][0]["groove"];
+        groove["other"] = json!({ "shape": "fillet", "legMm": leg });
+        let weld = only_weld(&scene);
+        let mut warnings = weld
             .notes
             .iter()
-            .find(|note| note.code == "fillet-leg-short")
-            .map(|note| note.message.as_str());
-        assert_eq!(message.is_some(), short, "{leg}: {message:?}");
-        assert!(message.is_none_or(|text| text.contains("the main part's 10 mm setback")));
+            .filter(|note| note.code == "fillet-leg-short");
+        assert_eq!(
+            warnings
+                .next()
+                .map(|note| note.message.contains("other side")),
+            short.then_some(true)
+        );
+        assert!(warnings.next().is_none());
     }
-}
-
-#[test]
-fn a_fillet_is_short_until_it_reaches_the_secondary_parts_surface() {
-    // The leg starts on the main part's surface at -1.5 less its setback; the secondary part's
-    // surface starts at 1.5 plus its own. At 45 degrees the setback is the depth.
-    let bevel = |part: &str, depth: f64, leg: f64| {
-        json!({ "shape": "bevel", "preparedPart": part, "depthMm": depth, "angleDeg": 45,
-                "reinforcingFilletMm": leg })
-    };
-    let v = |leg: f64| json!({ "shape": "v", "depthMm": 10, "angleDeg": 45, "reinforcingFilletMm": leg });
-    let cases = [
-        (
-            bevel("main", 10.0, 13.0),
-            bevel("main", 10.0, 13.01),
-            "the 13 mm to the secondary part's surface: the root opening of 3 mm and the main part's 10 mm setback",
-        ),
-        (
-            bevel("secondary", 12.0, 15.0),
-            bevel("secondary", 12.0, 15.01),
-            "the 15 mm to the secondary part's surface: the root opening of 3 mm and the secondary part's 12 mm setback",
-        ),
-        // The fillet ends at x = 6.5 and the secondary steel starts at 13.5.
-        (
-            bevel("secondary", 12.0, 8.0),
-            bevel("secondary", 12.0, 16.0),
-            "the arrow side fillet leg of 8 mm does not reach past the 15 mm",
-        ),
-        (
-            v(23.0),
-            v(23.01),
-            "the 23 mm to the secondary part's surface: the root opening of 3 mm and the main part's 10 mm setback and the secondary part's 10 mm setback",
-        ),
-    ];
-    let short = |scene: &Value| {
-        only_weld(scene)
-            .notes
-            .into_iter()
-            .find(|note| note.code == "fillet-leg-short")
-            .map(|note| note.message)
-    };
-    for (stops, reaches, words) in cases {
-        for face in ["arrow", "other"] {
-            let on_face = |side: &Value| {
-                let mut scene = one_sided(side.clone(), 3.0);
-                let groove = scene["operations"][0]["groove"].as_object_mut().unwrap();
-                let side = groove.remove("arrow").unwrap();
-                groove.insert(face.to_owned(), side);
-                scene
-            };
-            let message = short(&on_face(&stops)).unwrap_or_else(|| panic!("{face} {stops}"));
-            assert!(
-                message.contains(&words.replace("arrow", face)),
-                "{message} | {words}"
-            );
-            assert_eq!(short(&on_face(&reaches)), None, "{face} {reaches}");
-        }
-    }
-
-    // The slope on the arrow side is not in the way of a fillet on the other side.
-    let mut scene = one_sided(bevel("secondary", 12.0, 0.0), 3.0);
-    let groove = &mut scene["operations"][0]["groove"];
-    groove["arrow"]
-        .as_object_mut()
-        .unwrap()
-        .remove("reinforcingFilletMm");
-    groove["other"] = json!({ "shape": "fillet", "legMm": 4 });
-    assert_eq!(short(&scene), None);
 }
 
 #[test]

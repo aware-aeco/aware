@@ -15,13 +15,11 @@ use serde_json::Value;
 
 use super::convex::Piece;
 use super::mesh::{Mesh, MeshBuilder, counter_clockwise, triangulate, twice_area};
+use super::omission::Omission;
 use super::parse::parse_end_preparation;
 use super::plate::{Hole, bolt_holes, numbers, reaches};
 use super::weld::{along, sections};
-use super::{
-    END_NOT_CUT, Face, GrooveWeld, NOT_POSSIBLE, Note, RecordError, SideCut, authored,
-    prepared_faces,
-};
+use super::{Face, GrooveWeld, Note, RecordError, SideCut, authored, prepared_faces};
 use crate::error::AwareError;
 use crate::render::geom::{
     Vec2, Vec3, add3, cross3, distance3, dot3, normalized3, scale3, segments_intersect,
@@ -258,15 +256,17 @@ pub struct MemberBody {
 }
 
 /// The slabs of a member's section, or why it has none that can be bevelled.
-fn slabs(member: &Value) -> Result<Vec<Slab>, String> {
+fn slabs(member: &Value) -> Result<Vec<Slab>, Omission> {
     let Some(section) = member.get("xsection").and_then(Value::as_object) else {
-        return Err("the member has no `xsection`, so it has no flange or web".to_owned());
+        return Err(Omission::no_section(
+            "the member has no `xsection`, so it has no flange or web",
+        ));
     };
     let shape = section.get("shape").and_then(Value::as_str).unwrap_or("");
     if !matches!(shape, "i" | "channel" | "tee") {
-        return Err(format!(
+        return Err(Omission::shape(format!(
             "a member with section shape `{shape}` has no flange or web that can be bevelled"
-        ));
+        )));
     }
     let size = |key: &str| {
         section
@@ -274,7 +274,11 @@ fn slabs(member: &Value) -> Result<Vec<Slab>, String> {
             .and_then(Value::as_f64)
             .filter(|size| size.is_finite() && *size > 0.0)
     };
-    let refused = || format!("the `xsection` sizes do not make a section of shape `{shape}`");
+    let refused = || {
+        Omission::sizes(format!(
+            "the `xsection` sizes do not make a section of shape `{shape}`"
+        ))
+    };
     let (Some(d), Some(bf), Some(tw), Some(tf)) = (size("d"), size("bf"), size("tw"), size("tf"))
     else {
         return Err(refused());
@@ -417,16 +421,16 @@ impl<'a> EndSection<'a> {
 
     /// The prepared face from its root line to the slab's face, where the slope is cut off or
     /// extended to; or why there is none.
-    fn curve(&self, face: Face, cut: &SideCut) -> Result<Vec<Vec2>, String> {
+    fn curve(&self, face: Face, cut: &SideCut) -> Result<Vec<Vec2>, Omission> {
         let (_, up, limit, other) = self.levels(face, cut);
         let slope = cut.angle.to_radians().tan();
         let rise = self.cos - up * slope * self.sin;
         if rise <= LEAST_RISE {
-            return Err(format!(
+            return Err(Omission::no_surface(format!(
                 "on this sloped end its {} face would never reach the surface of the {}",
                 face.name(),
                 self.slab.part.words()
-            ));
+            )));
         }
         let tilted = cut.along_slope(self.cos);
         let past = |point: Vec2| (point[0] - limit) * up;
@@ -453,10 +457,10 @@ impl<'a> EndSection<'a> {
         for point in &mut curve {
             let beyond = (other - point[0]) * up;
             if beyond > TOUCH {
-                return Err(format!(
+                return Err(Omission::breakthrough(format!(
                     "on this sloped end it would break through the other face of the {}",
                     self.slab.part.words()
-                ));
+                )));
             }
             if beyond > -TOUCH {
                 point[0] = other;
@@ -466,7 +470,7 @@ impl<'a> EndSection<'a> {
     }
 
     /// The whole end from the back face to the front face.
-    fn chain(&self, preparation: Option<&EndPreparation>) -> Result<Vec<Vec2>, String> {
+    fn chain(&self, preparation: Option<&EndPreparation>) -> Result<Vec<Vec2>, Omission> {
         let side = |face: Face, y: f64| match preparation.and_then(|one| one.side(face)) {
             Some(cut) => self.curve(face, cut),
             None => Ok(vec![[y, self.plane_at(y)]]),
@@ -777,7 +781,7 @@ fn bevel_is_partly_cut(
     slab: &Slab,
     plane: &Plane,
     cuts: &[BoxCut],
-) -> Result<bool, String> {
+) -> Result<bool, Omission> {
     let section = EndSection::new(slab, plane);
     let (mut left, mut partly) = (false, false);
     for (face, side) in one.sides() {
@@ -815,10 +819,10 @@ fn bevel_is_partly_cut(
     if left {
         Ok(partly)
     } else {
-        Err(format!(
+        Err(Omission::removed_bevel(format!(
             "a box cut has removed the {} where the bevel would be",
             one.part.words()
-        ))
+        )))
     }
 }
 
@@ -880,21 +884,21 @@ impl MemberBody {
             }
             taken.push((one.end, one.part));
             let refusal = if let Some(cause) = &no_slabs {
-                Some((NOT_POSSIBLE, cause.clone()))
+                Some(cause.clone())
             } else if let Some(slab) = member.slab(one.part) {
                 match member.real_end(&one, slab, operations) {
                     Ok(real) => {
                         member.real_ends.push(real);
                         None
                     }
-                    Err(cause) => Some((END_NOT_CUT, cause)),
+                    Err(cause) => Some(cause),
                 }
             } else {
                 let cause = format!("the section has no {}", one.part.words());
-                Some((NOT_POSSIBLE, cause))
+                Some(Omission::missing_part(cause))
             };
             match refusal {
-                Some((code, cause)) => member.left_out.push(member.left_out(&one, code, cause)),
+                Some(cause) => member.left_out.push(member.left_out(&one, cause)),
                 None => member.preparations.push(one),
             }
         }
@@ -973,7 +977,7 @@ impl MemberBody {
         one: &EndPreparation,
         slab: &Slab,
         operations: &[Value],
-    ) -> Result<RealEnd, String> {
+    ) -> Result<RealEnd, Omission> {
         let cuts = self.box_cuts(operations);
         let (plane, covers) = self.end_plane(one, slab, &cuts)?;
         Ok(RealEnd {
@@ -991,7 +995,7 @@ impl MemberBody {
         one: &EndPreparation,
         slab: &Slab,
         cuts: &[BoxCut],
-    ) -> Result<(Plane, Vec<MemberPart>), String> {
+    ) -> Result<(Plane, Vec<MemberPart>), Omission> {
         let stated = one
             .plane
             .map(|(origin, normal)| (self.local(origin), self.local_direction(normal)));
@@ -1047,14 +1051,14 @@ impl MemberBody {
             return Ok((*face, covered.map(|slab| slab.part).collect()));
         }
         Err(if at_own_end {
-            END_REMOVED.to_owned()
+            Omission::removed_end(END_REMOVED)
         } else if faces.is_empty() {
-            NO_SUCH_END.to_owned()
+            Omission::no_end(NO_SUCH_END)
         } else {
-            format!(
+            Omission::incomplete(format!(
                 "the box cuts do not remove the whole {} from the member's end up to its `plane`",
                 one.part.words()
-            )
+            ))
         })
     }
 
@@ -1148,7 +1152,7 @@ impl MemberBody {
         slab: &'a Slab,
         end: MemberEnd,
         preparations: &[EndPreparation],
-    ) -> Result<SlabEnd<'a>, String> {
+    ) -> Result<SlabEnd<'a>, Omission> {
         let section = EndSection::new(slab, &self.plane_of(slab, end, preparations));
         let own = preparations.iter().find(|one| one.is_at(end, slab.part));
         let chain = section.chain(own)?;
@@ -1159,7 +1163,7 @@ impl MemberBody {
         &self,
         slab: &'a Slab,
         preparations: &[EndPreparation],
-    ) -> Result<Block<'a>, String> {
+    ) -> Result<Block<'a>, Omission> {
         let [start, end] = MemberEnd::ALL.map(|end| self.slab_end(slab, end, preparations));
         Ok(Block {
             slab,
@@ -1169,14 +1173,14 @@ impl MemberBody {
 
     // ───────────────────────────── what fits ─────────────────────────────
 
-    fn left_out(&self, one: &EndPreparation, code: &'static str, cause: String) -> EndLeftOut {
+    fn left_out(&self, one: &EndPreparation, cause: Omission) -> EndLeftOut {
         EndLeftOut {
             id: one.id.clone(),
             member: self.id.clone(),
             end: one.end,
             part: one.part,
-            code,
-            cause,
+            code: cause.code(),
+            cause: cause.message,
         }
     }
 
@@ -1230,7 +1234,7 @@ impl MemberBody {
         let alone: Vec<EndLeftOut> = involved
             .iter()
             .filter(|one| !self.leaves_steel(slab, std::slice::from_ref(**one)))
-            .map(|one| self.left_out(one, NOT_POSSIBLE, cause.clone()))
+            .map(|one| self.left_out(one, Omission::no_steel(cause.clone())))
             .collect();
         if !alone.is_empty() {
             return alone;
@@ -1248,7 +1252,7 @@ impl MemberBody {
                 } else {
                     format!("{cause} together with {}", others.join(", "))
                 };
-                self.left_out(one, NOT_POSSIBLE, cause)
+                self.left_out(one, Omission::no_steel(cause))
             })
             .collect()
     }
@@ -1303,7 +1307,7 @@ impl MemberBody {
             .filter_map(|one| {
                 let slab = self.slab(one.part)?;
                 let cause = self.slab_end(slab, one.end, &self.preparations).err()?;
-                Some(self.left_out(one, NOT_POSSIBLE, cause))
+                Some(self.left_out(one, cause))
             })
             .collect();
         self.leave_out(shapeless);
@@ -1316,7 +1320,7 @@ impl MemberBody {
                     .filter_map(|one| {
                         let hole = self.hole_in_the_way(one)?;
                         let cause = format!("hole `{hole}` reaches the steel it removes");
-                        Some(self.left_out(one, NOT_POSSIBLE, cause))
+                        Some(self.left_out(one, Omission::hole(cause)))
                     })
                     .collect();
             }
@@ -1330,7 +1334,7 @@ impl MemberBody {
                     .preparations
                     .iter()
                     .filter(has_no_tool)
-                    .map(|one| self.left_out(one, NOT_POSSIBLE, cause.to_owned()))
+                    .map(|one| self.left_out(one, Omission::tool_mesh(cause)))
                     .collect();
             }
             if gone.is_empty() {
@@ -1343,7 +1347,7 @@ impl MemberBody {
             let gone = self
                 .preparations
                 .iter()
-                .map(|one| self.left_out(one, NOT_POSSIBLE, cause.to_owned()))
+                .map(|one| self.left_out(one, Omission::member_mesh(cause)))
                 .collect();
             self.leave_out(gone);
         }

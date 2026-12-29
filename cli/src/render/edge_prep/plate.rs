@@ -8,6 +8,7 @@
 use serde_json::{Map, Value};
 
 use super::mesh::{Mesh, MeshBuilder, counter_clockwise, triangulate, twice_area};
+use super::omission::Omission;
 use super::parse::parse_edge_preparation;
 use super::{EdgePreparation, Face, RecordError};
 use crate::render::geom::{
@@ -158,7 +159,7 @@ impl Section {
 struct Clash {
     edges: Vec<usize>,
     near: Vec<usize>,
-    cause: String,
+    cause: Omission,
 }
 
 /// A side of a section as it moves through the thickness: an outline edge, or the step between two
@@ -586,7 +587,7 @@ impl PlateBody {
                 return Some(Clash {
                     edges: neighbours(edge),
                     near: Vec::new(),
-                    cause: format!("edge {edge} would be used up"),
+                    cause: Omission::used_edge(format!("edge {edge} would be used up")),
                 });
             }
         }
@@ -657,7 +658,10 @@ impl PlateBody {
                 };
                 if meet_somewhere([(run0, run1), (rest0, rest1)], from, to) {
                     return Some(Clash {
-                        cause: format!("it would meet edge {} across the plate", side.edges[0]),
+                        cause: Omission::across_plate(format!(
+                            "it would meet edge {} across the plate",
+                            side.edges[0]
+                        )),
                         edges,
                         near,
                     });
@@ -719,22 +723,23 @@ impl PlateBody {
                     .filter(|other| other.edge != one.edge)
                     .map(|other| format!("`{}`", other.id))
                     .collect::<Vec<_>>();
-                let cause = if others.is_empty() {
-                    clash.cause.clone()
-                } else {
-                    format!("{} together with {}", clash.cause, others.join(", "))
-                };
+                let mut cause = clash.cause.clone();
+                if !others.is_empty() {
+                    cause
+                        .message
+                        .push_str(&format!(" together with {}", others.join(", ")));
+                }
                 self.left_out(one, cause)
             })
             .collect()
     }
 
-    fn left_out(&self, preparation: &EdgePreparation, cause: String) -> LeftOut {
+    fn left_out(&self, preparation: &EdgePreparation, cause: Omission) -> LeftOut {
         LeftOut {
             id: preparation.id.clone(),
             plate: self.id.clone(),
             edge: preparation.edge,
-            cause,
+            cause: cause.message,
         }
     }
 
@@ -774,7 +779,10 @@ impl PlateBody {
                         self.hole_in_the_way(one).map(|hole| {
                             self.left_out(
                                 one,
-                                format!("hole `{}` reaches the steel it removes", hole.id),
+                                Omission::hole(format!(
+                                    "hole `{}` reaches the steel it removes",
+                                    hole.id
+                                )),
                             )
                         })
                     })
@@ -790,7 +798,7 @@ impl PlateBody {
         if !self.preparations.is_empty() && self.mesh().is_none() {
             let cause = "the plate's faces cannot be split into triangles around its holes";
             for one in std::mem::take(&mut self.preparations) {
-                let left = self.left_out(&one, cause.to_owned());
+                let left = self.left_out(&one, Omission::plate_mesh(cause));
                 self.left_out.push(left);
             }
         }

@@ -177,27 +177,16 @@ pub(super) fn sections(weld: &GrooveWeld) -> (Vec<Vec<Vec2>>, Vec<Note>) {
         ]);
     }
     for (face, side) in weld.sides() {
-        // On its face the fillet starts where the main part's surface ends, at the top of any slope, and
-        // the secondary part's surface starts at the top of that part's slope. The leg has both to cross.
-        let (main, secondary) = (setback(side, Part::Main), setback(side, Part::Secondary));
-        let gap = weld.root_opening + main + secondary;
-        if let Some(leg) = side.leg()
-            && leg <= gap + SAME_DEPTH
+        // Reinforcement stands on the groove metal. Only a bare fillet bridges open air.
+        if let SideKind::Fillet { leg } = side.kind
+            && weld.root_opening > 0.0
+            && leg <= weld.root_opening + SAME_DEPTH
         {
-            let rounded = |value: f64| (value * 100.0).round() / 100.0;
-            let slopes: String = [("main", main), ("secondary", secondary)]
-                .into_iter()
-                .filter(|(_, setback)| *setback > 0.0)
-                .map(|(part, setback)| {
-                    format!(" and the {part} part's {} mm setback", rounded(setback))
-                })
-                .collect();
             notes.push(Note {
                 code: "fillet-leg-short",
                 message: format!(
-                    "the {} side fillet leg of {leg} mm does not reach past the {} mm to the secondary part's surface: the root opening of {} mm{slopes}",
+                    "the {} side fillet leg of {leg} mm does not reach past the {} mm root opening",
                     face.name(),
-                    rounded(gap),
                     weld.root_opening
                 ),
             });

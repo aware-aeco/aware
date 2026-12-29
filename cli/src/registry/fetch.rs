@@ -1,6 +1,8 @@
 //! Fetch the registry index from HTTPS or a `file://` URL, with TTL-based caching.
 
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::error::AwareError;
@@ -27,6 +29,78 @@ pub fn registry_source() -> String {
 
 pub fn catalog_source() -> String {
     std::env::var("AWARE_CATALOG").unwrap_or_else(|_| DEFAULT_CATALOG_URL.to_string())
+}
+
+/// Retain legacy file://C:/... and literal path characters. Only strip the
+/// extra URL slash when the remainder is an absolute Windows drive path.
+pub(crate) fn file_path(source: &str) -> Option<&str> {
+    let path = source.strip_prefix("file://")?;
+    #[cfg(windows)]
+    if let Some(drive) = path.strip_prefix('/')
+        && matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+    {
+        return Some(drive);
+    }
+    Some(path)
+}
+
+/// ureq 2.12 gives each socket half the remaining connect budget when
+/// there are multiple addresses. Alternate families so an entire block of
+/// unroutable AAAA records can't exhaust it before the first A record.
+/// Prefer IPv4 for registry hosts with black-holed IPv6 routes (#950).
+fn alternate_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let mut v4 = addresses.iter().filter(|a| a.is_ipv4());
+    let mut v6 = addresses.iter().filter(|a| a.is_ipv6());
+    let mut ordered = Vec::with_capacity(addresses.len());
+    while ordered.len() < addresses.len() {
+        ordered.extend(v4.next().copied());
+        ordered.extend(v6.next().copied());
+    }
+    ordered
+}
+
+pub(crate) fn download(source: &str, timeout: Duration) -> Result<ureq::Response, AwareError> {
+    fetch_http(source, timeout)?
+        .ok_or_else(|| AwareError::Network(format!("GET {source}: HTTP 404")))
+}
+
+/// Resolve inside ureq, including on redirects, keeping the original hostname
+/// for TLS and Host. A missing catalog is the only optional HTTP resource.
+fn fetch_http(source: &str, timeout: Duration) -> Result<Option<ureq::Response>, AwareError> {
+    let last = Arc::new(Mutex::new(String::new()));
+    let resolved = Arc::clone(&last);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .resolver(move |host: &str| {
+            let addresses = alternate_addresses(host.to_socket_addrs()?.collect());
+            let families = match addresses.as_slice() {
+                [first, second, ..] if first.is_ipv4() && second.is_ipv6() => "IPv4 and IPv6",
+                [first, ..] if first.is_ipv4() => "IPv4",
+                [_, ..] => "IPv6",
+                [] => "no addresses",
+            };
+            if let Ok(mut info) = resolved.lock() {
+                *info = format!("{host} ({families})");
+            }
+            Ok(addresses)
+        })
+        .build();
+    match agent.get(source).timeout(timeout).call() {
+        Ok(response) => Ok(Some(response)),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Err(ureq::Error::Transport(e)) => {
+            let target = last.lock().map(|s| s.clone()).unwrap_or_default();
+            let detail = match e.kind() {
+                ureq::ErrorKind::ConnectionFailed => format!("; tried {target}"),
+                ureq::ErrorKind::Io if !target.is_empty() => format!("; resolved {target}"),
+                _ => String::new(),
+            };
+            Err(AwareError::Network(format!(
+                "GET {source}: {e}{detail}; for a local registry use AWARE_REGISTRY=<https-or-file-url> (catalog: AWARE_CATALOG)"
+            )))
+        }
+        Err(e) => Err(AwareError::Network(format!("GET {source}: {e}"))),
+    }
 }
 
 /// Fetch the agent catalog. Honors `AWARE_CATALOG`. Caches at
@@ -68,22 +142,20 @@ pub fn fetch_catalog(cache_dir: &Path) -> Result<Option<Catalog>, AwareError> {
 /// `Ok(Some(body))` on 200, `Ok(None)` on a 404 / missing file (absent catalog),
 /// `Err` on any other transport failure.
 fn fetch_catalog_body(source: &str) -> Result<Option<String>, AwareError> {
-    if let Some(path) = source.strip_prefix("file://") {
+    if let Some(path) = file_path(source) {
         return match std::fs::read_to_string(path) {
             Ok(s) => Ok(Some(s)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(AwareError::Io(e)),
         };
     }
-    match ureq::get(source).timeout(Duration::from_secs(20)).call() {
-        Ok(resp) => {
-            Ok(Some(resp.into_string().map_err(|e| {
-                AwareError::Network(format!("read body: {e}"))
-            })?))
-        }
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(e) => Err(AwareError::Network(format!("GET {source}: {e}"))),
-    }
+    fetch_http(source, Duration::from_secs(20))?
+        .map(|response| {
+            response
+                .into_string()
+                .map_err(|e| AwareError::Network(format!("read body: {e}")))
+        })
+        .transpose()
 }
 
 /// Fetch the index. Honors `AWARE_REGISTRY` for the source. Caches at
@@ -179,13 +251,10 @@ pub fn fetch_fresh_official_index() -> Result<Index, AwareError> {
 }
 
 fn fetch_body(source: &str) -> Result<String, AwareError> {
-    if let Some(path) = source.strip_prefix("file://") {
+    if let Some(path) = file_path(source) {
         return std::fs::read_to_string(path).map_err(AwareError::Io);
     }
-    let resp = ureq::get(source)
-        .timeout(Duration::from_secs(20))
-        .call()
-        .map_err(|e| AwareError::Network(format!("GET {source}: {e}")))?;
+    let resp = download(source, Duration::from_secs(20))?;
     resp.into_string()
         .map_err(|e| AwareError::Network(format!("read body: {e}")))
 }
@@ -194,6 +263,49 @@ fn fetch_body(source: &str) -> Result<String, AwareError> {
 mod tests {
     use super::*;
     use crate::test_env::EnvVarGuard;
+
+    #[test]
+    fn registry_connect_alternates_and_keeps_all_candidates() {
+        let v6: SocketAddr = "[::1]:443".parse().unwrap();
+        let other_v6 = "[::2]:443".parse().unwrap();
+        let v4 = "127.0.0.1:443".parse().unwrap();
+        let other_v4 = "127.0.0.2:443".parse().unwrap();
+        assert_eq!(
+            alternate_addresses(vec![v6, other_v6, v4, other_v4]),
+            [v4, v6, other_v4, other_v6]
+        );
+        assert_eq!(alternate_addresses(vec![v6, other_v6]), [v6, other_v6]);
+        assert_eq!(alternate_addresses(vec![v4]), [v4]);
+        assert!(alternate_addresses(vec![]).is_empty());
+    }
+
+    #[test]
+    fn failed_registry_connect_names_family_and_offline_route() {
+        // Port zero is reserved and never serves a registry.
+        let error = fetch_body("http://127.0.0.1:0/index")
+            .unwrap_err()
+            .to_string();
+        for hint in ["127.0.0.1", "IPv4", "AWARE_REGISTRY=<https-or-file-url>"] {
+            assert!(error.contains(hint), "{error}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_registry_file_urls_accept_both_drive_forms() {
+        assert_eq!(
+            file_path("file:///C:/test/index.json"),
+            Some("C:/test/index.json")
+        );
+        assert_eq!(
+            file_path("file://C:/test/index.json"),
+            Some("C:/test/index.json")
+        );
+        assert_eq!(
+            file_path("file:///folder/index.json"),
+            Some("/folder/index.json")
+        );
+    }
 
     #[test]
     fn fetches_from_file_url() {

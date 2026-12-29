@@ -961,21 +961,11 @@ public sealed class TeklaGrooveWeldPlan
         }
         foreach (var (name, side) in new[] { ("arrow", _weld.Arrow), ("other", _weld.Other) })
         {
-            if (side == null) continue;
-            var leg = side.LegMm + side.ReinforcingFilletMm;
-            // On its face the fillet starts where the main part's surface ends, at the top of any slope, and
-            // the secondary part's surface starts at the top of that part's slope. The leg has both to cross.
+            // Reinforcement stands on groove metal. Only a bare fillet bridges open air.
             var gap = _weld.RootOpeningMm;
-            var crossed = $"the {PreparationJson.Text(gap)} mm root opening";
-            foreach (var part in new[] { "main", "secondary" })
-            {
-                if (!side.Prepares(part)) continue;
-                gap += side.Face!.MaxSetbackMm;
-                crossed += $" and the {part} part's {PreparationJson.Text(side.Face!.MaxSetbackMm)} mm setback";
-            }
-            if (!(leg > 0) || leg > gap + 1e-6) continue;
+            if (side?.Shape != "fillet" || gap <= 0 || side.LegMm > gap + 1e-6) continue;
             rows.Add(TeklaBevelGrooveFeature.Receipt(_weld.Id, "weld", "warning", "fillet-leg-short",
-                $"groove weld `{_weld.Id}` has a {PreparationJson.Text(leg)} mm fillet leg on the {name} side that does not reach past the {PreparationJson.Text(gap)} mm to the secondary part's surface: {crossed}"));
+                $"groove weld `{_weld.Id}` has a {PreparationJson.Text(side.LegMm)} mm fillet leg on the {name} side that does not reach past the {PreparationJson.Text(gap)} mm root opening"));
         }
         return rows;
     }

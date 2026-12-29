@@ -355,7 +355,7 @@ fn publish_refuses_a_failing_agent_and_leaves_the_index_byte_identical() {
 }
 
 #[test]
-fn publish_refuses_runtime_gated_agents_until_it_can_pin_a_commit_archive() {
+fn publish_refuses_runtime_gated_agents_without_a_commit_archive() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let agent_dir = root.join("20-agents/aeco/future");
@@ -366,6 +366,15 @@ fn publish_refuses_runtime_gated_agents_until_it_can_pin_a_commit_archive() {
         "stateful: false\nstatus: requires-runtime\nminimum-cli-version: 0.136.0\n",
     );
     std::fs::write(&manifest_path, manifest).unwrap();
+    assert_no_index_above(&agent_dir);
+    aware()
+        .env("AWARE_HOME", home_in(root))
+        .args(["agent", "publish"])
+        .arg(&agent_dir)
+        .assert()
+        .failure()
+        .code(3)
+        .stderr(predicate::str::contains("immutable full-commit archive"));
     write_index(
         root,
         &[("keeper", "0.1.0", "aware-main/20-agents/aeco/keeper")],
@@ -1071,6 +1080,91 @@ fn reindex_hashes_pinned_archives_independently_of_autocrlf() {
         .assert()
         .success()
         .stdout(predicate::str::contains("1 agents"));
+}
+
+#[test]
+fn publish_pins_each_release_to_its_own_validated_git_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "--quiet", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.invalid"]);
+    git(root, &["config", "user.name", "AWARE test"]);
+    let dir = root.join("20-agents/aeco/demo");
+    let index = root.join("registry-index.json");
+    write_index(root, &[]);
+    let mut commits = vec![];
+    for version in ["1.0.0", "2.0.0"] {
+        write_agent(&dir, "demo", version, "Demo.");
+        let path = dir.join("manifest.yaml");
+        let manifest = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!("{manifest}status: requires-runtime\nminimum-cli-version: 0.136.0\n"),
+        )
+        .unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "-m", version]);
+        commits.push(git(root, &["rev-parse", "HEAD"]));
+    }
+    let publish = |sha: &str, key: &str| {
+        aware()
+            .current_dir(root)
+            .env("AWARE_HOME", home_in(root))
+            .env("AWARE_REGISTRY_BASE_REF", "main")
+            .args([
+                "agent",
+                "publish",
+                "20-agents/aeco/demo",
+                "--commit",
+                sha,
+                "--release-key",
+                key,
+            ])
+            .assert()
+    };
+    // A missing working-tree skill must have no bearing on the archived release.
+    write_agent_with_missing_skill(&dir, "demo");
+    publish(&commits[0], "2025.0.1").success();
+    std::fs::rename(&dir, root.join("renamed")).unwrap();
+    publish(&commits[1], "2025.0.2").success();
+    let doc = index_of(root);
+    let versions = &doc["agents"]["demo"]["versions"];
+    let first = &versions["2025.0.1"];
+    assert_eq!(first["manifest-version"], "1.0.0");
+    assert_eq!(first["minimum-cli-version"], "0.136.0");
+    assert_eq!(
+        first["subdir"],
+        format!("aware-{}/20-agents/aeco/demo", commits[0])
+    );
+    assert_eq!(
+        first["tarball"],
+        format!(
+            "https://github.com/aware-aeco/aware/archive/{}.tar.gz",
+            commits[0]
+        )
+    );
+    assert_ne!(
+        first["bundle-digest"],
+        versions["2025.0.2"]["bundle-digest"]
+    );
+    let before = std::fs::read(&index).unwrap();
+    for (sha, key) in [
+        ("main", "2025.0.3"),
+        (&commits[0], "invalid"),
+        (&commits[0], "2025.0.2"),
+        (&commits[0], "2025.0.3"),
+    ] {
+        publish(sha, key).failure().code(3);
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+    }
+    git(root, &["restore", "20-agents/aeco/demo"]);
+    aware()
+        .current_dir(root)
+        .env("AWARE_HOME", home_in(root))
+        .env("AWARE_REGISTRY_BASE_REF", "main")
+        .args(["agent", "reindex"])
+        .assert()
+        .success();
 }
 
 #[test]

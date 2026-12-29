@@ -158,43 +158,18 @@ public sealed class TeklaGrooveWeldContractTests
         Assert.Equal("fillet-leg-short", Assert.Single(shortFillet.Warnings())["code"]);
     }
 
-    // The main part's bevel recedes 10 mm from a 3 mm opening, so the fillet has 13 mm to cross.
     [Theory]
-    [InlineData(8, true)]
-    [InlineData(13, true)]
-    [InlineData(14, false)]
-    public void AFilletOnTheMainPartsSlopeAlsoCrossesItsSetback(double leg, bool isShort)
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(3.01, false)]
+    public void OnlyABareFilletMustCrossTheOpening(double leg, bool isShort)
     {
         var plan = new TeklaGrooveWeldPlan(Read(Weld(
-            Side("bevel", ("preparedPart", "main"), ("depthMm", 10), ("angleDeg", 45), ("reinforcingFilletMm", leg)),
-            penetration: "partial")));
-
-        Assert.Equal(isShort, plan.Warnings().Any(row => (string)row["code"] == "fillet-leg-short"));
-    }
-
-    // Main bevel 10: 3 + 10 = 13. Secondary bevel 12: 3 + 12 = 15. V 10, both parts: 3 + 10 + 10 = 23.
-    [Theory]
-    [InlineData("bevel", "main", 10, 13, "the 13 mm to the secondary part's surface: the 3 mm root opening and the main part's 10 mm setback")]
-    [InlineData("bevel", "secondary", 12, 15, "the 15 mm to the secondary part's surface: the 3 mm root opening and the secondary part's 12 mm setback")]
-    [InlineData("v", null, 10, 23, "the 23 mm to the secondary part's surface: the 3 mm root opening")]
-    public void AFilletIsShortUntilItReachesTheSecondaryPartsSurface(
-        string shape, string? preparedPart, double depth, double reach, string distances)
-    {
-        foreach (var onArrow in new[] { true, false })
-        {
-            List<Dictionary<string, object>> Short(double leg)
-            {
-                var fields = new List<(string, object)> { ("depthMm", depth), ("angleDeg", 45), ("reinforcingFilletMm", leg) };
-                if (preparedPart != null) fields.Add(("preparedPart", preparedPart));
-                var side = Side(shape, fields.ToArray());
-                var weld = Read(Weld(onArrow ? side : null, onArrow ? null : side, penetration: "partial"));
-                return new TeklaGrooveWeldPlan(weld).Warnings()
-                    .Where(row => (string)row["code"] == "fillet-leg-short").ToList();
-            }
-
-            Assert.Contains(distances, (string)Assert.Single(Short(reach))["message"]);
-            Assert.Empty(Short(reach + 0.01));
-        }
+            Side("square", ("depthMm", 12), ("reinforcingFilletMm", 2)),
+            Side("fillet", ("legMm", leg)), penetration: "partial")));
+        var warnings = plan.Warnings().Where(row => (string)row["code"] == "fillet-leg-short").ToList();
+        if (isShort) Assert.Contains("other side", (string)Assert.Single(warnings)["message"]);
+        else Assert.Empty(warnings);
     }
 
     [Fact]

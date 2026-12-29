@@ -754,13 +754,10 @@ fn cache_is_fresh(cache_file: &Path) -> bool {
 /// caller commits `dest` to the shared cache only after a successful extraction, so a
 /// download that raced past the cached index can't poison the snapshot's cache file.
 fn download_tarball(tarball: &str, dest: &Path) -> Result<(), AwareError> {
-    if let Some(path) = tarball.strip_prefix("file://") {
+    if let Some(path) = crate::registry::fetch::file_path(tarball) {
         std::fs::copy(path, dest)?;
     } else {
-        let resp = ureq::get(tarball)
-            .timeout(std::time::Duration::from_secs(60))
-            .call()
-            .map_err(|e| AwareError::Network(format!("GET {tarball}: {e}")))?;
+        let resp = crate::registry::fetch::download(tarball, std::time::Duration::from_secs(60))?;
         let mut reader = resp.into_reader();
         let mut file = std::fs::File::create(dest)?;
         std::io::copy(&mut reader, &mut file)?;

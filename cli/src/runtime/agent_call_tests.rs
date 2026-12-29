@@ -64,7 +64,24 @@ impl Fixture {
                             Ok(n) => data.extend_from_slice(&chunk[..n]),
                         }
                     }
-                    let head = String::from_utf8_lossy(&data).into_owned();
+                    // A refresh POST can arrive in separate header and body packets.
+                    // Closing with unread bytes can reset the connection on Windows.
+                    let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&data[..end + 4]).into_owned();
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            let (key, value) = line.split_once(':')?;
+                            key.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    let remaining = length.saturating_sub(data.len() - end - 4);
+                    if stream.read_exact(&mut vec![0; remaining]).is_err() {
+                        return;
+                    }
                     record.lock().unwrap().push(head.clone());
                     let reply = handler(&head);
                     std::thread::sleep(reply.delay);
@@ -100,6 +117,22 @@ impl Fixture {
             })
             .count()
     }
+}
+
+#[test]
+fn refresh_fixture_waits_for_the_whole_form_before_replying() {
+    let fixture = Fixture::start(Arc::new(|_| Reply::json(200, &json!({}))));
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    // An incomplete POST must never reach the handler, even at EOF.
+    client
+        .write_all(b"POST /token HTTP/1.1\r\nContent-Length: 8\r\n\r\npart")
+        .unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    assert!(fixture.requests().is_empty());
 }
 
 fn userinfo(sub: &str) -> Json {
