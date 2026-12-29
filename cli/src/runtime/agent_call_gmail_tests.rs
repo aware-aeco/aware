@@ -1692,9 +1692,9 @@ fn the_2_4_0_manifest_needs_cli_0_179_0() {
             .is_none()
     );
     // A release bump stops here to decide whether google-workspace's minimum moves with it.
-    // 0.193.0 adds IFC and desktop-host project information. The Gmail
+    // 0.194.0 adds bevel geometry and commit-pinned publishing. The Gmail
     // commands still work with the google-workspace manifest's 0.179.0 minimum.
-    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.193.0");
+    assert_eq!(crate::validate::CURRENT_CLI_VERSION, "0.194.0");
 }
 
 #[path = "agent_call_gmail_reads_tests.rs"]
