@@ -5879,6 +5879,45 @@ mod tests {
     }
 
     #[test]
+    fn oblique_short_grip_picks_the_first_web_and_preserves_a_clear_tube_cavity() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":300,"bf":150,"tf":10,"tw":12});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 150.,
+            depth: 300.,
+            length: 3000.,
+        };
+        let opening::Span(_, hi) = opening::opening(
+            Some(&target),
+            [[-8., 4.68, -8.], [-4., 4.84, -4.]],
+            [0., 5., 0.],
+            normalized3([1., 0.04, 1.]).unwrap(),
+            3.,
+        );
+        assert!(hi > 140. && hi < 150., "{hi}");
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[130., 40., 40.], [94., 40., -8.]],
+            [100., 40., 0.],
+            [0.6, 0., 0.8],
+            5.,
+        );
+        assert!(lo <= -10. && lo > -12. && hi > 50., "{lo}..{hi}");
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

@@ -327,11 +327,9 @@ pub(super) fn opening(
                             0.
                         };
                         if let Some(web) = material(side, cy, tw, web_height) {
-                            let reaches_flange =
-                                plies.iter().any(|(hit, _)| grip.intersect(*hit).is_some());
-                            let isolated = grip.intersect(web.0).is_some() && !reaches_flange;
-                            if plies.is_empty() || isolated || x.abs() * web_height >= tw * y.abs()
-                            {
+                            let gap = |hit: Span| (grip.0 - hit.1).max(hit.0 - grip.1).max(0.);
+                            let web_nearer = plies.iter().all(|(hit, _)| gap(web.0) < gap(*hit));
+                            if web_nearer || x.abs() * web_height >= tw * y.abs() {
                                 plies.push(web);
                             }
                         }
@@ -349,7 +347,10 @@ pub(super) fn opening(
                     let reach = |r: f64, d: f64| (r * r - d * d).max(0.).sqrt() / speed;
                     let chord = |h: f64| Span(mid - h, mid + h);
                     let shift = rim(speed) / speed;
-                    let clear = reach(inner, miss + section_radius) - shift;
+                    // Both a containing sphere and the projected rim bounds
+                    // prove clearance. Either proof suffices inside the cavity.
+                    let clear = (reach(inner, miss + section_radius) - shift)
+                        .max(reach((inner - section_radius).max(0.), miss));
                     tube(
                         grip,
                         chord(reach(outer, miss)),
