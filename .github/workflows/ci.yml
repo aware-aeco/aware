@@ -274,9 +274,7 @@ jobs:
   # on macOS the keychain binding is pure Rust.
   gates-macos:
     name: clippy (macos)
-    # Use the Intel pool for native macOS linting. ARM runner shortages
-    # cancelled this check before checkout on consecutive attempts (#973).
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
