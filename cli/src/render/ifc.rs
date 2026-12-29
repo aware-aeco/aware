@@ -5468,13 +5468,56 @@ mod tests {
                     assert!(lo < -top);
                 }
             }
+            let inside = if profile["shape"] == "chs" {
+                (bottom * bottom - 11.0_f64.powi(2)).sqrt()
+            } else {
+                bottom
+            };
             scene["elements"][0]["xsection"] = profile;
             scene["elements"][0]["section"] = json!({"w":top*2.,"d":top*2.});
             scene["elements"][2]["axis"] = json!({"from":[100,0,top+20.],"to":[100,0,top-1.]});
             validate_scene(&scene).unwrap();
             let built = build_ifc(&scene);
-            assert!(built.doc.contains(&format!(",{});", r(top + 22. - bottom))));
+            assert!(built.doc.contains(&format!(",{});", r(top + 22. - inside))));
         }
+    }
+
+    #[test]
+    fn oblique_short_bores_clear_the_rim_at_the_nearest_wall() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let rhs = json!({"shape":"rhs","d":100,"b":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&rhs),
+            width: 100.,
+            depth: 100.,
+        };
+        // The bolt enters the side, although its vertical component is larger.
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 50., 0.], [100., 49.4, -0.8]],
+            [100., 50., 0.],
+            [0., 0.6, 0.8],
+            5.,
+        );
+        assert!(lo < -13.33 && lo > -20. && hi > 6.66 && hi < 10.);
+        let flange = json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&flange),
+            width: 254.,
+            depth: 254.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 0., 127.], [99.4, 0., 126.2]],
+            [100., 0., 127.],
+            [0.6, 0., 0.8],
+            11.,
+        );
+        assert!(lo < -(14.2 + 11. * 0.6) / 0.8 && hi > 11. * 0.6 / 0.8 && lo > -30.);
     }
 
     #[test]

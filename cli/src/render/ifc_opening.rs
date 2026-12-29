@@ -18,24 +18,53 @@ impl Span {
     }
     // Complete a short shank through the nearest ply. Only a shank that actually
     // enters both walls should drill both. Keep end clearance inside the gap.
-    fn pair(self, a: Self, b: Self) -> Self {
-        let (left, right) = if a.0 < b.0 { (a, b) } else { (b, a) };
-        if self.0 < left.1 && self.1 > right.0 {
-            self.extend(left).extend(right).pad(1.)
-        } else if self.0 - left.1 <= right.0 - self.1 {
-            let span = self.extend(left);
+    fn hollow(self, outer: Self, gap: Option<Self>, clearance: Option<Self>) -> Self {
+        let Some(gap) = gap else {
+            // The centre line passes through solid material, e.g. a tube corner.
+            return self.extend(outer).pad(1.);
+        };
+        if self.0 < gap.0 && self.1 > gap.1 {
+            return self.extend(outer).pad(1.);
+        }
+        // Select the ply using the shank itself. The cutter needs more reach than
+        // the centreline at oblique faces or on a curved inside surface.
+        let mid = (gap.0 + gap.1) * 0.5;
+        let safe = clearance.unwrap_or(Self(mid, mid));
+        if self.0 - gap.0 <= gap.1 - self.1 {
+            let span = self.extend(Self(outer.0, safe.0));
             Self(
                 span.0 - 1.,
-                span.1 + 1.0_f64.min((right.0 - span.1).max(0.) / 2.),
+                span.1 + 1.0_f64.min((safe.1 - span.1).max(0.) / 2.),
             )
         } else {
-            let span = self.extend(right);
+            let span = self.extend(Self(safe.1, outer.1));
             Self(
-                span.0 - 1.0_f64.min((span.0 - left.1).max(0.) / 2.),
+                span.0 - 1.0_f64.min((span.0 - safe.0).max(0.) / 2.),
                 span.1 + 1.,
             )
         }
     }
+}
+
+// Clip an infinite line against a section rectangle. Infinite limits are
+// allowed on one coordinate (a face parallel to the bolt).
+fn rectangle(offset: [f64; 2], slope: [f64; 2], half: [f64; 2]) -> Option<Span> {
+    let mut span = Span(f64::NEG_INFINITY, f64::INFINITY);
+    for ((d, s), h) in offset.into_iter().zip(slope).zip(half) {
+        if h <= 0. {
+            return None;
+        }
+        if s.abs() < 1e-10 {
+            if d.abs() > h {
+                return None;
+            }
+        } else {
+            let part = Span::new((d - h) / s, (d + h) / s);
+            span.0 = span.0.max(part.0);
+            span.1 = span.1.min(part.1);
+        }
+    }
+    (span.0 < span.1).then_some(span)
 }
 
 pub(super) enum Target<'a> {
@@ -114,38 +143,67 @@ pub(super) fn opening(
                 return grip.pad(1.);
             }
             let distance = dot3(offset, normal);
+            let rim = |s: f64| radius * (1. - s * s).max(0.).sqrt();
             let slab =
                 |lo: f64, hi: f64| Span::new((distance + lo) / slope, (distance + hi) / slope);
+            let extra = rim(slope) / slope.abs();
             let field = |key: &str| pos(xs.get(key)).unwrap_or_default();
-            let walls = |size: f64, t: f64| {
-                let h = size / 2.;
-                grip.pair(slab(-h, -h + t), slab(h - t, h))
-            };
+            let u = dot3(offset, frame.rolled_x);
+            let v = dot3(offset, frame.rolled_y);
             match xs["shape"].as_str().unwrap_or("") {
-                "i" | "channel" if vertical => walls(field("d"), field("tf")),
+                "i" | "channel" if vertical => {
+                    let h = field("d") / 2.;
+                    let g = h - field("tf");
+                    let gap = slab(-g, g);
+                    grip.hollow(
+                        slab(-h, h).pad(extra),
+                        Some(gap),
+                        (g > rim(slope)).then(|| gap.pad(-extra)),
+                    )
+                }
                 "i" => grip
-                    .extend(slab(-field("tw") / 2., field("tw") / 2.))
+                    .extend(slab(-field("tw") / 2., field("tw") / 2.).pad(extra))
                     .pad(1.),
                 "channel" => grip
-                    .extend(slab(-field("bf") / 2., -field("bf") / 2. + field("tw")))
+                    .extend(slab(-field("bf") / 2., -field("bf") / 2. + field("tw")).pad(extra))
                     .pad(1.),
-                "rhs" => walls(field(if vertical { "d" } else { "b" }), field("t")),
+                "rhs" => {
+                    let w = field("b") / 2.;
+                    let h = field("d") / 2.;
+                    let t = field("t");
+                    let chord = |inset: f64, margin: f64| {
+                        rectangle(
+                            [u, v],
+                            [x, y],
+                            [w - inset + margin * rim(x), h - inset + margin * rim(y)],
+                        )
+                    };
+                    let Some(outer) = chord(0., 1.) else {
+                        return grip.pad(1.);
+                    };
+                    grip.hollow(outer, chord(t, 0.), chord(t, -1.))
+                }
                 "chs" => {
-                    // Intersect the shank line with the concentric section circles.
+                    // Rims change both the closest approach to the centre and the
+                    // axial station of the chord when the bolt is oblique.
                     let speed = x.hypot(y);
-                    let u = dot3(offset, frame.rolled_x);
-                    let v = dot3(offset, frame.rolled_y);
                     let mid = (u * x + v * y) / speed.powi(2);
                     let miss = (u * y - v * x).abs() / speed;
                     let outer = field("od") / 2.;
                     let inner = outer - field("t");
-                    let reach = |r: f64| (r * r - miss * miss).max(0.).sqrt() / speed;
-                    let (lo, hi) = (reach(inner), reach(outer));
-                    grip.pair(Span(mid - hi, mid - lo), Span(mid + lo, mid + hi))
+                    let reach = |r: f64, d: f64| (r * r - d * d).max(0.).sqrt() / speed;
+                    let chord = |h: f64| Span(mid - h, mid + h);
+                    let shift = rim(speed) / speed;
+                    let clear = reach(inner, miss + radius) - shift;
+                    grip.hollow(
+                        chord(reach(outer, (miss - radius).max(0.)) + shift),
+                        (miss < inner).then(|| chord(reach(inner, miss))),
+                        (clear > 0.).then(|| chord(clear)),
+                    )
                 }
                 "" | "rect" => {
                     let h = (if vertical { *depth } else { *width }) / 2.;
-                    grip.extend(slab(-h, h)).pad(1.)
+                    grip.extend(slab(-h, h).pad(extra)).pad(1.)
                 }
                 _ => grip.pad(1.),
             }
