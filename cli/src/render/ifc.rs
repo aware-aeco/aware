@@ -5563,6 +5563,67 @@ mod tests {
     }
 
     #[test]
+    fn cutter_clearance_never_nicks_an_unreached_opposite_ply() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for (xs, end, limit) in [
+            (
+                json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6}),
+                -112.3,
+                -112.8,
+            ),
+            (
+                json!({"shape":"chs","od":100,"t":4}),
+                -45.,
+                -(46.0_f64.powi(2) - 11.0_f64.powi(2)).sqrt(),
+            ),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 254.,
+                depth: 254.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 0., 150.], [100., 0., end]],
+                [100., 0., 0.],
+                [0., 0., 1.],
+                11.,
+            );
+            assert!(lo >= limit - 1e-9 && lo < 0. && hi > 150., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn a_tube_wall_beyond_the_member_end_is_not_the_nearest_ply() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for xs in [
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"chs","od":100,"t":4}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            // At z=46 the axis is outside the member (x=-24.5). The bottom wall is at x>44.
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[2.5, 0., 10.], [1., 0., 12.]],
+                [10., 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo < -62.5 && hi < 20., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

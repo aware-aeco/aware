@@ -16,34 +16,62 @@ impl Span {
     fn pad(self, mm: f64) -> Self {
         Self(self.0 - mm, self.1 + mm)
     }
-    // Complete a short shank through the nearest ply. Only a shank that actually
-    // enters both walls should drill both. Keep end clearance inside the gap.
-    fn hollow(self, outer: Self, gap: Option<Self>, clearance: Option<Self>) -> Self {
-        let Some(gap) = gap else {
-            // The centre line passes through solid material, e.g. a tube corner.
-            return self.extend(outer).pad(1.);
-        };
-        if self.0 < gap.0 && self.1 > gap.1 {
-            return self.extend(outer).pad(1.);
-        }
-        // Select the ply using the shank itself. The cutter needs more reach than
-        // the centreline at oblique faces or on a curved inside surface.
-        let mid = (gap.0 + gap.1) * 0.5;
-        let safe = clearance.unwrap_or(Self(mid, mid));
-        if self.0 - gap.0 <= gap.1 - self.1 {
-            let span = self.extend(Self(outer.0, safe.0));
-            Self(
-                span.0 - 1.,
-                span.1 + 1.0_f64.min((safe.1 - span.1).max(0.) / 2.),
-            )
-        } else {
-            let span = self.extend(Self(safe.1, outer.1));
-            Self(
-                span.0 - 1.0_f64.min((span.0 - safe.0).max(0.) / 2.),
-                span.1 + 1.,
-            )
-        }
+    fn intersect(self, other: Self) -> Option<Self> {
+        let hit = Self(self.0.max(other.0), self.1.min(other.1));
+        (hit.0 < hit.1).then_some(hit)
     }
+
+    // Each pair gives the material on the centre line and the extent needed
+    // to clear the whole bore. Select plies with the first, cut with the second.
+    fn plies(self, plies: &[(Self, Self)]) -> Self {
+        let distance = |p: Self| (self.0 - p.1).max(p.0 - self.1);
+        let nearest = plies
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| distance(a.0).total_cmp(&distance(b.0)))
+            .map(|(i, _)| i);
+        let mut cut = self;
+        let mut limits = Self(f64::NEG_INFINITY, f64::INFINITY);
+        for (i, &(hit, full)) in plies.iter().enumerate() {
+            if distance(hit) < 0. || Some(i) == nearest {
+                cut = cut.extend(full);
+            } else if hit.1 <= self.0 {
+                limits.0 = limits.0.max(full.1);
+            } else {
+                limits.1 = limits.1.min(full.0);
+            }
+        }
+        let padded = cut.pad(1.);
+        padded.intersect(limits).unwrap_or(padded)
+    }
+}
+
+// Split a tube into its two walls before clipping to the finite member.
+// A wall beyond the end cannot be the nearest ply.
+fn tube(
+    grip: Span,
+    outer: Span,
+    full: Span,
+    gap: Option<Span>,
+    clearance: Option<Span>,
+    ends: Span,
+    rim_ends: Span,
+) -> Span {
+    let mut plies = Vec::with_capacity(2);
+    let mut add = |hit: Span, bore: Span| {
+        if let Some(material) = hit.intersect(ends) {
+            plies.push((material, bore.intersect(rim_ends).unwrap_or(material)));
+        }
+    };
+    if let Some(gap) = gap {
+        let mid = (gap.0 + gap.1) * 0.5;
+        let safe = clearance.unwrap_or(Span(mid, mid));
+        add(Span(outer.0, gap.0), Span(full.0, safe.0));
+        add(Span(gap.1, outer.1), Span(safe.1, full.1));
+    } else {
+        add(outer, full);
+    }
+    grip.plies(&plies)
 }
 
 // Clip an infinite line against a section rectangle. Infinite limits are
@@ -159,6 +187,17 @@ pub(super) fn opening(
                     ],
                 )
             };
+            let ends = |extra: f64| {
+                if z.abs() < 1e-10 {
+                    if axial - extra <= 0. && axial + length + extra >= 0. {
+                        Span(f64::NEG_INFINITY, f64::INFINITY)
+                    } else {
+                        Span(1., 0.)
+                    }
+                } else {
+                    Span::new((axial - extra) / z, (axial + length + extra) / z)
+                }
+            };
             let shape = xs["shape"].as_str().unwrap_or("");
             match shape {
                 "i" | "channel" | "tee" | "angle" => {
@@ -174,9 +213,7 @@ pub(super) fn opening(
                     };
                     let top = if angle { 0. } else { tf };
                     let bottom = if shape == "tee" { 0. } else { tf };
-                    let mut nearest = None;
-                    let mut best = f64::INFINITY;
-                    let mut span = grip;
+                    let mut plies = Vec::with_capacity(3);
                     for (cx, cy, b, d, normal) in [
                         (0., (h - top) / 2., w, top, y),
                         (0., (bottom - h) / 2., w, bottom, y),
@@ -191,16 +228,9 @@ pub(super) fn opening(
                             continue;
                         };
                         let full = prism(cx, cy, b, d, 1.).unwrap_or(hit);
-                        let gap = (grip.0 - hit.1).max(hit.0 - grip.1);
-                        if gap < 0. {
-                            span = span.extend(full);
-                        }
-                        if gap < best {
-                            best = gap;
-                            nearest = Some(full);
-                        }
+                        plies.push((hit, full));
                     }
-                    span.extend(nearest.unwrap_or(grip)).pad(1.)
+                    grip.plies(&plies)
                 }
                 "rhs" => {
                     let w = field("b") / 2.;
@@ -216,7 +246,15 @@ pub(super) fn opening(
                     let Some(outer) = chord(0., 1.) else {
                         return grip.pad(1.);
                     };
-                    grip.hollow(outer, chord(t, 0.), chord(t, -1.))
+                    tube(
+                        grip,
+                        chord(0., 0.).unwrap_or(outer),
+                        outer,
+                        chord(t, 0.),
+                        chord(t, -1.),
+                        ends(0.),
+                        ends(rim(z)),
+                    )
                 }
                 "chs" => {
                     // Rims change both the closest approach to the centre and the
@@ -230,10 +268,14 @@ pub(super) fn opening(
                     let chord = |h: f64| Span(mid - h, mid + h);
                     let shift = rim(speed) / speed;
                     let clear = reach(inner, miss + radius) - shift;
-                    grip.hollow(
+                    tube(
+                        grip,
+                        chord(reach(outer, miss)),
                         chord(reach(outer, (miss - radius).max(0.)) + shift),
                         (miss < inner).then(|| chord(reach(inner, miss))),
                         (clear > 0.).then(|| chord(clear)),
+                        ends(0.),
+                        ends(rim(z)),
                     )
                 }
                 "" | "rect" => grip
