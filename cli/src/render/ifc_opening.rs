@@ -440,6 +440,14 @@ pub(super) fn opening(
                                 .take(ring.len())
                             {
                                 let side = |p: &[f64; 2]| (p[0] + u) * y - (p[1] + v) * x;
+                                // Crossing a vertex can change the number of plies
+                                // between the centre and the rim (e.g. a narrow notch).
+                                // Retain the section envelope for that ambiguous case.
+                                if side(a).abs() <= section_radius * x.hypot(y) {
+                                    return grip
+                                        .extend(prism(0., 0., *width, *depth, 1.).unwrap_or(grip))
+                                        .pad(1.);
+                                }
                                 if (side(a) > 0.) == (side(b) > 0.) {
                                     continue;
                                 }

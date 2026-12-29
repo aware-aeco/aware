@@ -6057,7 +6057,44 @@ mod tests {
                 5.,
             );
             assert_eq!((lo, hi), (5., 17.));
+            // The outstanding leg is at a different elevation in each orientation.
+            let (z, expected) = if mode == "llbb" {
+                (-70., (-76., -64.))
+            } else {
+                (-45., (-51., -39.))
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 50., z - 1.], [100., 50., z + 1.]],
+                [100., 50., 0.],
+                [0., 0., 1.],
+                5.,
+            );
+            assert_eq!((lo, hi), expected);
         }
+    }
+
+    #[test]
+    fn a_narrow_notch_cannot_hide_material_from_the_rim() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"outline","outer":[[-100,-100],[100,-100],[100,100],[2,100],[2,50],[-2,50],[-2,100],[-100,100]]});
+        assert!(parse_outline(xs.as_object().unwrap(), Some((200., 200.))).is_ok());
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 200.,
+            depth: 200.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 0., -20.], [100., 0., 20.]],
+            [100., 0., 0.],
+            [0., 0., 1.],
+            5.,
+        );
+        assert_eq!((lo, hi), (-101., 101.));
     }
 
     #[test]
