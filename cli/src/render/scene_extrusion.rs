@@ -538,6 +538,54 @@ fn parse_class(element: &Map<String, Value>) -> Result<Option<ExtrusionClass>, S
     }
 }
 
+pub(crate) type Quantities = Vec<(&'static str, QuantityMeasure, f64)>;
+
+pub(crate) fn parse_quantities(
+    input: Option<&Value>,
+    accepted: &[(&str, &'static str, QuantityMeasure)],
+    subject: &str,
+) -> Result<Quantities, String> {
+    let mut quantities = Vec::new();
+    match input {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(given)) => {
+            if accepted.is_empty() && !given.is_empty() {
+                return Err(
+                    "quantities need a class: a generic shape has no IFC4 base quantity set"
+                        .to_string(),
+                );
+            }
+            if let Some(unknown) = given
+                .keys()
+                .find(|key| !accepted.iter().any(|(name, _, _)| name == key))
+            {
+                let names: Vec<&str> = accepted.iter().map(|(name, _, _)| *name).collect();
+                return Err(format!(
+                    "quantities.{unknown} does not apply to {}; its keys are {}",
+                    subject,
+                    names.join(", ")
+                ));
+            }
+            for (key, ifc_name, measure) in accepted {
+                let Some(value) = given.get(*key) else {
+                    continue;
+                };
+                let number = finite(Some(value))
+                    .ok_or_else(|| format!("quantities.{key} must be a finite number"))?;
+                if number < 0.0 {
+                    return Err(format!(
+                        "quantities.{key} must not be negative (got {})",
+                        short(number)
+                    ));
+                }
+                quantities.push((*ifc_name, *measure, number));
+            }
+        }
+        Some(_) => return Err("quantities must be an object".to_string()),
+    }
+    Ok(quantities)
+}
+
 fn class_word(class: Option<ExtrusionClass>) -> &'static str {
     class.map_or("a generic shape (no class)", |class| match class {
         ExtrusionClass::Wall => "a wall",
@@ -636,45 +684,11 @@ pub fn parse_extrusion(element: &Map<String, Value>) -> Result<Extrusion, String
         Some(value) => Some(parse_material(value)?),
     };
 
-    let mut quantities = Vec::new();
-    match element.get("quantities") {
-        None | Some(Value::Null) => {}
-        Some(Value::Object(given)) => {
-            let accepted = quantity_keys(class);
-            if class.is_none() && !given.is_empty() {
-                return Err(
-                    "quantities need a class: a generic shape has no IFC4 base quantity set"
-                        .to_string(),
-                );
-            }
-            if let Some(unknown) = given
-                .keys()
-                .find(|key| !accepted.iter().any(|(name, _, _)| name == key))
-            {
-                let names: Vec<&str> = accepted.iter().map(|(name, _, _)| *name).collect();
-                return Err(format!(
-                    "quantities.{unknown} does not apply to {}; its keys are {}",
-                    class_word(class),
-                    names.join(", ")
-                ));
-            }
-            for (key, ifc_name, measure) in accepted {
-                let Some(value) = given.get(*key) else {
-                    continue;
-                };
-                let number = finite(Some(value))
-                    .ok_or_else(|| format!("quantities.{key} must be a finite number"))?;
-                if number < 0.0 {
-                    return Err(format!(
-                        "quantities.{key} must not be negative (got {})",
-                        short(number)
-                    ));
-                }
-                quantities.push((*ifc_name, *measure, number));
-            }
-        }
-        Some(_) => return Err("quantities must be an object".to_string()),
-    }
+    let quantities = parse_quantities(
+        element.get("quantities"),
+        quantity_keys(class),
+        class_word(class),
+    )?;
 
     Ok(Extrusion {
         frame,
