@@ -1922,6 +1922,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                 profile: el.get("xsection").filter(|_| warn.is_none()),
                 width: w,
                 depth: d,
+                length: len,
             },
         );
         if let Some(reason) = warn {
@@ -5452,6 +5453,7 @@ mod tests {
                 profile: Some(&profile),
                 width: top * 2.,
                 depth: top * 2.,
+                length: 3000.,
             };
             for end in [top + 2., top - 1., bottom - 2., -top - 10.] {
                 let opening::Span(lo, hi) = opening::opening(
@@ -5492,6 +5494,7 @@ mod tests {
             profile: Some(&rhs),
             width: 100.,
             depth: 100.,
+            length: 3000.,
         };
         // The bolt enters the side, although its vertical component is larger.
         let opening::Span(lo, hi) = opening::opening(
@@ -5509,6 +5512,7 @@ mod tests {
             profile: Some(&flange),
             width: 254.,
             depth: 254.,
+            length: 3000.,
         };
         let opening::Span(lo, hi) = opening::opening(
             Some(&target),
@@ -5518,6 +5522,44 @@ mod tests {
             11.,
         );
         assert!(lo < -(14.2 + 11. * 0.6) / 0.8 && hi > 11. * 0.6 / 0.8 && lo > -30.);
+    }
+
+    #[test]
+    fn oblique_flange_entry_does_not_extend_to_the_web_and_axial_bores_cover_solid_stock() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 254.,
+            depth: 254.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 90., 127.], [100., 89.2, 126.4]],
+            [100., 90., 127.],
+            [0., 0.8, 0.6],
+            11.,
+        );
+        assert!(lo < -38.3 && lo > -40. && hi > 14.66, "{lo}..{hi}");
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: None,
+            width: 40.,
+            depth: 40.,
+            length: 80.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[0.; 3], [12., 0., 0.]],
+            [0.; 3],
+            [1., 0., 0.],
+            4.,
+        );
+        assert_eq!((lo, hi), (-1., 81.));
     }
 
     #[test]
@@ -7254,7 +7296,8 @@ mod tests {
         );
         assert_eq!(
             sha_hex(&build_ifc(&connection_scene()).doc),
-            "f9f761ea861c0cd794a651be766a2135cf4d5acd07c2d6bdce3f2c121e47d310",
+            // #972 intentionally replaces the two diagonal-sized bolt cutters.
+            "87bed790dac1e1db9eb556bd8271649b2b8a6a1c18d4285c281445aaec5daba7",
             "connection scene output changed"
         );
     }

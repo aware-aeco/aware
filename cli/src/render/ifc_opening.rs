@@ -48,7 +48,7 @@ impl Span {
 
 // Clip an infinite line against a section rectangle. Infinite limits are
 // allowed on one coordinate (a face parallel to the bolt).
-fn rectangle(offset: [f64; 2], slope: [f64; 2], half: [f64; 2]) -> Option<Span> {
+fn clip<const N: usize>(offset: [f64; N], slope: [f64; N], half: [f64; N]) -> Option<Span> {
     let mut span = Span(f64::NEG_INFINITY, f64::INFINITY);
     for ((d, s), h) in offset.into_iter().zip(slope).zip(half) {
         if h <= 0. {
@@ -80,6 +80,7 @@ pub(super) enum Target<'a> {
         profile: Option<&'a Value>,
         width: f64,
         depth: f64,
+        length: f64,
     },
     // Standalone fastener and mesh participants have no ply definition.
     Bounds(f64),
@@ -128,51 +129,85 @@ pub(super) fn opening(
             profile,
             width,
             depth,
+            length,
         }) => {
             let xs = (*profile).unwrap_or(&Value::Null);
             let offset = delta(*origin, center);
             let x = dot3(axis, frame.rolled_x);
             let y = dot3(axis, frame.rolled_y);
-            let vertical = y.abs() >= x.abs();
-            let (normal, slope) = if vertical {
-                (frame.rolled_y, y)
-            } else {
-                (frame.rolled_x, x)
-            };
-            if slope.abs() < 1e-8 {
-                return grip.pad(1.);
+            let z = dot3(axis, frame.axis);
+            let axial = dot3(offset, frame.axis);
+            if x.hypot(y) < 1e-8 {
+                return grip
+                    .extend(Span::new(axial / z, (axial + length) / z))
+                    .pad(1.);
             }
-            let distance = dot3(offset, normal);
             let rim = |s: f64| radius * (1. - s * s).max(0.).sqrt();
-            let slab =
-                |lo: f64, hi: f64| Span::new((distance + lo) / slope, (distance + hi) / slope);
-            let extra = rim(slope) / slope.abs();
             let field = |key: &str| pos(xs.get(key)).unwrap_or_default();
             let u = dot3(offset, frame.rolled_x);
             let v = dot3(offset, frame.rolled_y);
-            match xs["shape"].as_str().unwrap_or("") {
-                "i" | "channel" if vertical => {
-                    let h = field("d") / 2.;
-                    let g = h - field("tf");
-                    let gap = slab(-g, g);
-                    grip.hollow(
-                        slab(-h, h).pad(extra),
-                        Some(gap),
-                        (g > rim(slope)).then(|| gap.pad(-extra)),
-                    )
+            // Clip each flange and web separately in rolled coordinates. An
+            // oblique bolt can enter a flange even when mostly horizontal.
+            let prism = |cx: f64, cy: f64, w: f64, h: f64, expand: f64| {
+                clip(
+                    [u + cx, v + cy, axial + length / 2.],
+                    [x, y, z],
+                    [
+                        w / 2. + expand * rim(x),
+                        h / 2. + expand * rim(y),
+                        length / 2. + expand * rim(z),
+                    ],
+                )
+            };
+            let shape = xs["shape"].as_str().unwrap_or("");
+            match shape {
+                "i" | "channel" | "tee" | "angle" => {
+                    let angle = shape == "angle";
+                    let w = field(if angle { "b" } else { "bf" });
+                    let h = field("d");
+                    let tf = field(if angle { "t" } else { "tf" });
+                    let tw = field(if angle { "t" } else { "tw" });
+                    let side = if angle || shape == "channel" {
+                        (tw - w) / 2.
+                    } else {
+                        0.
+                    };
+                    let top = if angle { 0. } else { tf };
+                    let bottom = if shape == "tee" { 0. } else { tf };
+                    let mut nearest = None;
+                    let mut best = f64::INFINITY;
+                    let mut span = grip;
+                    for (cx, cy, b, d, normal) in [
+                        (0., (h - top) / 2., w, top, y),
+                        (0., (bottom - h) / 2., w, bottom, y),
+                        (side, (bottom - top) / 2., tw, h - top - bottom, x),
+                    ] {
+                        // A bolt parallel to a web must not drill down the whole
+                        // web just because it entered the flange at the root.
+                        if normal.abs() < 1e-8 {
+                            continue;
+                        }
+                        let Some(hit) = prism(cx, cy, b, d, 0.) else {
+                            continue;
+                        };
+                        let full = prism(cx, cy, b, d, 1.).unwrap_or(hit);
+                        let gap = (grip.0 - hit.1).max(hit.0 - grip.1);
+                        if gap < 0. {
+                            span = span.extend(full);
+                        }
+                        if gap < best {
+                            best = gap;
+                            nearest = Some(full);
+                        }
+                    }
+                    span.extend(nearest.unwrap_or(grip)).pad(1.)
                 }
-                "i" => grip
-                    .extend(slab(-field("tw") / 2., field("tw") / 2.).pad(extra))
-                    .pad(1.),
-                "channel" => grip
-                    .extend(slab(-field("bf") / 2., -field("bf") / 2. + field("tw")).pad(extra))
-                    .pad(1.),
                 "rhs" => {
                     let w = field("b") / 2.;
                     let h = field("d") / 2.;
                     let t = field("t");
                     let chord = |inset: f64, margin: f64| {
-                        rectangle(
+                        clip(
                             [u, v],
                             [x, y],
                             [w - inset + margin * rim(x), h - inset + margin * rim(y)],
@@ -201,10 +236,18 @@ pub(super) fn opening(
                         (clear > 0.).then(|| chord(clear)),
                     )
                 }
-                "" | "rect" => {
-                    let h = (if vertical { *depth } else { *width }) / 2.;
-                    grip.extend(slab(-h, h).pad(extra)).pad(1.)
-                }
+                "" | "rect" => grip
+                    .extend(
+                        prism(
+                            0.,
+                            0.,
+                            pos(xs.get("w")).unwrap_or(*width),
+                            pos(xs.get("d")).unwrap_or(*depth),
+                            1.,
+                        )
+                        .unwrap_or(grip),
+                    )
+                    .pad(1.),
                 _ => grip.pad(1.),
             }
         }
