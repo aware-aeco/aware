@@ -123,8 +123,16 @@ pub enum AgentCommand {
         /// Path to an agent folder containing manifest.yaml.
         path: std::path::PathBuf,
     },
-    /// Open a PR to the GitHub registry. (v0.2+)
-    Publish { path: std::path::PathBuf },
+    /// Validate an agent and stage its local registry entry for review.
+    Publish {
+        path: std::path::PathBuf,
+        /// Full commit SHA already merged into the base branch.
+        #[arg(long)]
+        commit: Option<String>,
+        /// Registry SemVer key when it differs from the pinned manifest version.
+        #[arg(long, requires = "commit")]
+        release_key: Option<String>,
+    },
 
     /// Browse ALL available agents from the registry catalog (not just installed).
     Catalog,
@@ -395,7 +403,11 @@ pub async fn dispatch(cmd: AgentCommand, ctx: &Context) -> Result<(), AwareError
         AgentCommand::Op { op_id } => op_cmd(ctx, &op_id),
         AgentCommand::Update { agent, all, force } => update(ctx, agent.as_deref(), all, force),
         AgentCommand::Validate { path } => validate_cmd(ctx, &path),
-        AgentCommand::Publish { path } => publish(ctx, &path),
+        AgentCommand::Publish {
+            path,
+            commit,
+            release_key,
+        } => publish(&path, commit.as_deref(), release_key.as_deref()),
         AgentCommand::Catalog => catalog_cmd(ctx),
         AgentCommand::Search { query, capability } => search_cmd(ctx, &query, capability),
         AgentCommand::Has { agent, capability } => has_cmd(ctx, &agent, &capability),
@@ -2182,20 +2194,14 @@ fn validate_json(path: &std::path::Path) -> Result<(), AwareError> {
 }
 
 /// Standard tarball for ordinary substrate-hosted agents. Runtime-gated agents
-/// must instead use an immutable full-commit archive and are rejected below
-/// until this command can derive and stage that shape safely.
+/// must instead use an immutable full-commit archive.
 const SUBSTRATE_TARBALL: &str =
     "https://github.com/aware-aeco/aware/archive/refs/heads/main.tar.gz";
 
-/// `aware agent publish <path>` — validate an agent, stage its entry in the
-/// registry index, and print the steps to open a PR to the GitHub registry.
-///
-/// Scope: agents inside an aware-substrate checkout (the registry's tarball
-/// IS the repo's `main` archive, so an entry is just a `subdir` into it).
-/// Publish does NOT commit or push — opening a PR is a shared-state action
-/// that stays under the contributor's control; this stages the index change
-/// for review.
-fn publish(_ctx: &Context, path: &std::path::Path) -> Result<(), AwareError> {
+fn validate_publish_source(
+    path: &std::path::Path,
+    pinned: bool,
+) -> Result<crate::manifest::Agent, AwareError> {
     let manifest_path = path.join("manifest.yaml");
     let agent = crate::manifest::loader::load_agent(&manifest_path)?;
 
@@ -2213,56 +2219,111 @@ fn publish(_ctx: &Context, path: &std::path::Path) -> Result<(), AwareError> {
         ));
     }
 
-    let id = agent.agent.clone();
-    let version = agent.version.clone();
-
-    let runtime_gated = agent.status == crate::manifest::agent::AgentStatus::RequiresRuntime
-        || agent
-            .commands
-            .values()
-            .any(|command| command.status == crate::manifest::agent::AgentStatus::RequiresRuntime);
-    if runtime_gated {
-        return Err(AwareError::Validation(format!(
-            "agent {id}@{version} is runtime-gated and must be published from an immutable \
-             full-commit archive; `aware agent publish` currently emits the mutable main-branch \
-             archive, so create the commit-pinned registry entry explicitly"
-        )));
+    if !pinned {
+        use crate::manifest::agent::AgentStatus::RequiresRuntime;
+        if agent.status == RequiresRuntime
+            || agent
+                .commands
+                .values()
+                .any(|command| command.status == RequiresRuntime)
+        {
+            return Err(AwareError::Validation(format!(
+                "agent {}@{} is runtime-gated and must be published from an immutable full-commit archive; use `aware agent publish <path> --commit <sha>`",
+                agent.agent, agent.version
+            )));
+        }
     }
+    Ok(agent)
+}
 
-    let abs = path.canonicalize()?;
+/// Validate and hash the same archived subtree as reindex, even if the
+/// working tree has moved on since this release.
+fn publish(
+    path: &std::path::Path,
+    commit: Option<&str>,
+    release_key: Option<&str>,
+) -> Result<(), AwareError> {
+    // The path in the requested commit may no longer exist in this checkout.
+    let abs = if commit.is_some() {
+        std::path::absolute(path)?
+    } else {
+        path.canonicalize()?
+    };
     let Some((index_path, rel)) = find_registry_root(&abs) else {
-        println!();
-        println!("This registry hosts agents inside the aware-aeco/aware repo —");
-        println!("every entry's tarball is the repo's `main` archive. To publish");
-        println!("{id}@{version}, run `aware agent publish` from inside an aware");
-        println!("checkout (one containing registry-index.json), or host your own");
-        println!("tarball + index for an external agent.");
+        if commit.is_some() {
+            return Err(AwareError::Validation(
+                "pinned publish requires a checkout containing registry-index.json".into(),
+            ));
+        }
+        validate_publish_source(path, false)?;
+        println!(
+            "To publish, run `aware agent publish` from inside an aware checkout containing registry-index.json."
+        );
         return Ok(());
     };
-
-    let subdir = format!("aware-main/{}", rel.replace('\\', "/"));
-    let raw = std::fs::read_to_string(&index_path)?;
-    // A subdir conflict is an error, so nothing is written and the index is left exactly
-    // as it was — the same shape as a failing agent being refused above.
     let repo_root = index_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
-    let bundle_digest = crate::install::integrity::checkout_tree_digest(repo_root, &abs)?;
-    let updated = merge_publish_entry_with_digest(
-        &raw,
-        &id,
-        &version,
-        SUBSTRATE_TARBALL,
-        &subdir,
-        &bundle_digest,
-    )?;
+    let relative = rel.replace('\\', "/");
+    let (agent, tarball, subdir, digest) = if let Some(sha) = commit {
+        if relative.is_empty()
+            || relative
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(AwareError::Validation(
+                "publish requires an agent directory inside the registry checkout".into(),
+            ));
+        }
+        let tarball = format!("https://github.com/aware-aeco/aware/archive/{sha}.tar.gz");
+        let prefix =
+            crate::registry::index::github_commit_archive_root(&tarball).ok_or_else(|| {
+                AwareError::Validation(
+                    "--commit requires exactly 40 lowercase hex characters".into(),
+                )
+            })?;
+        let temp = tempfile::tempdir()?;
+        let root = extract_pinned_release(repo_root, sha, &relative, temp.path())?;
+        (
+            validate_publish_source(&root, true)?,
+            tarball,
+            format!("{prefix}{relative}"),
+            crate::install::integrity::tree_digest(&root)?,
+        )
+    } else {
+        let agent = validate_publish_source(&abs, false)?;
+        (
+            agent,
+            SUBSTRATE_TARBALL.to_owned(),
+            format!("aware-main/{relative}"),
+            crate::install::integrity::checkout_tree_digest(repo_root, &abs)?,
+        )
+    };
+    let id = &agent.agent;
+    let version = release_key.unwrap_or(&agent.version);
+    if crate::validate::parse_semver(version).is_none() {
+        return Err(AwareError::Validation(format!(
+            "invalid release key {version:?}; expected strict SemVer such as 1.2.3"
+        )));
+    }
+    let entry = crate::registry::VersionEntry {
+        tarball,
+        subdir,
+        manifest_agent: Some(id.clone()),
+        manifest_version: Some(agent.version.clone()),
+        bundle_digest: Some(digest),
+        minimum_cli_version: agent.minimum_cli_version,
+    };
+    let raw = std::fs::read_to_string(&index_path)?;
+    let updated = merge_publish_release(&raw, id, version, &entry)?;
     std::fs::write(&index_path, &updated)?;
 
     println!("✓ staged {id}@{version} in {}", index_path.display());
-    println!("  subdir: {subdir}");
+    println!("  subdir: {}", entry.subdir);
     println!();
     println!("Review the change, then open a PR to the GitHub registry:");
-    println!("  git add registry-index.json");
+    println!("  aware agent reindex");
+    println!("  git add registry-index.json registry-catalog.json");
     println!("  git commit -m \"registry: publish {id}@{version}\"");
     println!("  gh pr create --fill        # or push your fork and open the PR on GitHub");
     Ok(())
@@ -2315,17 +2376,28 @@ fn merge_publish_entry(
     tarball: &str,
     subdir: &str,
 ) -> Result<String, AwareError> {
-    merge_publish_entry_with_digest(index_json, id, version, tarball, subdir, "")
+    merge_publish_release(
+        index_json,
+        id,
+        version,
+        &crate::registry::VersionEntry {
+            tarball: tarball.into(),
+            subdir: subdir.into(),
+            manifest_agent: Some(id.into()),
+            manifest_version: Some(version.into()),
+            bundle_digest: None,
+            minimum_cli_version: None,
+        },
+    )
 }
 
-fn merge_publish_entry_with_digest(
+fn merge_publish_release(
     index_json: &str,
     id: &str,
     version: &str,
-    tarball: &str,
-    subdir: &str,
-    bundle_digest: &str,
+    release: &crate::registry::VersionEntry,
 ) -> Result<String, AwareError> {
+    let subdir = release.subdir.as_str();
     let mut doc: serde_json::Value = serde_json::from_str(index_json)?;
     let agents = doc
         .get_mut("agents")
@@ -2346,8 +2418,20 @@ fn merge_publish_entry_with_digest(
             AwareError::Validation(format!("registry entry {id} missing a `versions` object"))
         })?;
 
-    // Re-publishing the SAME key is an overwrite of that entry, not a conflict — it is how
-    // a subdir or tarball correction lands — so only OTHER keys are considered.
+    // Existing pins are immutable. Keep legacy mutable-to-mutable corrections.
+    if let Some(previous) = versions.get(version)
+        && (crate::registry::github_commit_archive_source(&release.tarball, subdir).is_some()
+            || crate::registry::github_commit_archive_source(
+                previous["tarball"].as_str().unwrap_or_default(),
+                previous["subdir"].as_str().unwrap_or_default(),
+            )
+            .is_some())
+        && previous != &serde_json::to_value(release)?
+    {
+        return Err(AwareError::Validation(format!(
+            "{id}@{version} already exists; choose a new --release-key to preserve the published entry"
+        )));
+    }
     // Both sides of the comparison must be portably written or the keys are meaningless.
     // `publish` derives its own subdir with `/`, so this fires on an entry ALREADY in the
     // index — malformed input that would resolve differently per platform.
@@ -2365,13 +2449,21 @@ fn merge_publish_entry_with_digest(
     // Case-folded for the same reason the guard folds: the index is one file served to
     // every platform, and a case-insensitive checkout resolves `foo` and `Foo` to one
     // folder (Codex review, PR #457 round 9).
-    let target = crate::registry::portable_subdir_key(subdir);
+    // Keep an unpinned publish from silently switching an agent's pinned
+    // releases back to a moving archive when the author forgets --commit.
+    let source_key = |tarball: &str, path: &str| {
+        if release.tarball == SUBSTRATE_TARBALL {
+            crate::registry::portable_subdir_key(path)
+        } else {
+            crate::registry::catalog_source_key(tarball, path)
+        }
+    };
+    let target = source_key(&release.tarball, subdir);
     let conflict = versions.iter().find(|(ver, ve)| {
         ver.as_str() != version
-            && ve
-                .get("subdir")
-                .and_then(|s| s.as_str())
-                .is_some_and(|s| crate::registry::portable_subdir_key(s) == target)
+            && ve.get("subdir").and_then(|s| s.as_str()).is_some_and(|s| {
+                source_key(ve["tarball"].as_str().unwrap_or_default(), s) == target
+            })
     });
     if let Some((other, other_entry)) = conflict {
         // Quote the OCCUPYING entry's subdir as written, not the folded key — the author
@@ -2398,33 +2490,12 @@ fn merge_publish_entry_with_digest(
         };
         return Err(AwareError::Validation(format!(
             "{id}@{other} already publishes subdir '{occupied}', so staging {id}@{version} \
-             there would leave two versions sharing one folder — that folder holds a single \
-             manifest, so `aware agent reindex` cannot describe both and will refuse.{why} \
-             Give {version} its own subdir, or remove the {other} entry from \
-             registry-index.json first if that release is genuinely retired (check nothing \
-             still pins it — bundles name exact versions)."
+             there would reuse its folder without a distinct immutable pin.{why} \
+             Give {version} its own subdir by using --commit with a different merged commit."
         )));
     }
 
-    versions.insert(
-        version.to_string(),
-        if bundle_digest.is_empty() {
-            serde_json::json!({
-                "tarball": tarball,
-                "subdir": subdir,
-                "manifest-agent": id,
-                "manifest-version": version
-            })
-        } else {
-            serde_json::json!({
-                "tarball": tarball,
-                "subdir": subdir,
-                "manifest-agent": id,
-                "manifest-version": version,
-                "bundle-digest": bundle_digest
-            })
-        },
-    );
+    versions.insert(version.to_string(), serde_json::to_value(release)?);
     doc["updated-at"] = serde_json::Value::String(crate::builder::now_iso());
     let completed: crate::registry::Index = serde_json::from_value(doc.clone())?;
     for (existing_key, existing_entry) in &completed.agents {
@@ -4367,6 +4438,25 @@ fn read_pinned_release(
     commit: &str,
     relative: &str,
 ) -> Result<(Vec<u8>, String), AwareError> {
+    let temp = tempfile::tempdir()?;
+    let root = extract_pinned_release(repo_root, commit, relative, temp.path())?;
+    let digest = crate::install::integrity::tree_digest(&root)?;
+    let manifest_path = root.join("manifest.yaml");
+    let manifest = std::fs::read(&manifest_path).map_err(|error| {
+        AwareError::Validation(format!(
+            "read pinned manifest {}: {error}",
+            manifest_path.display()
+        ))
+    })?;
+    Ok((manifest, digest))
+}
+
+fn extract_pinned_release(
+    repo_root: &std::path::Path,
+    commit: &str,
+    relative: &str,
+    destination: &std::path::Path,
+) -> Result<std::path::PathBuf, AwareError> {
     let base_ref = pinned_release_base_ref(repo_root)?;
     let ancestry = std::process::Command::new("git")
         .current_dir(repo_root)
@@ -4411,24 +4501,14 @@ fn read_pinned_release(
             detail.trim()
         )));
     }
-    let temp = tempfile::tempdir()?;
     tar::Archive::new(std::io::Cursor::new(output.stdout))
-        .unpack(temp.path())
+        .unpack(destination)
         .map_err(|error| {
             AwareError::Validation(format!(
                 "extract pinned Git tree {commit}:{relative}: {error}"
             ))
         })?;
-    let root = temp.path().join(relative);
-    let digest = crate::install::integrity::tree_digest(&root)?;
-    let manifest_path = root.join("manifest.yaml");
-    let manifest = std::fs::read(&manifest_path).map_err(|error| {
-        AwareError::Validation(format!(
-            "read pinned manifest {}: {error}",
-            manifest_path.display()
-        ))
-    })?;
-    Ok((manifest, digest))
+    Ok(destination.join(relative))
 }
 
 /// Resolve the branch that a registry change will ultimately land on. Checking
