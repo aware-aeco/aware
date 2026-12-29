@@ -323,7 +323,9 @@ internal static class TeklaProjectInfo
         var row = new JsonObject { ["name"] = name, ["type"] = type, ["storedValue"] = Value(stored) };
         if (reason == null)
         {
-            if (requested.Equals(stored)) status = "written";
+            // Tekla clears a string UDA by unsetting it on an empty write.
+            if (requested.Equals(stored) || (type == "string" && requested is "" && stored == null))
+                status = "written";
             else if (requested is string input && stored is string observed && codePage is int page
                 && TeklaHostCodePage.MatchesBestFitFold(page, input, observed))
                 status = "folded";

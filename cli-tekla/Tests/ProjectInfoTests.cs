@@ -10,6 +10,19 @@ namespace AwareTekla.Tests;
 
 public class ProjectInfoTests
 {
+    [Theory]
+    [InlineData("", null, "written", "applied")]
+    [InlineData("", "modify failed", "rejected", "rejected")]
+    [InlineData(" ", null, "rejected", "rejected")]
+    public void ClearingAStringUdaCanReadBackAbsent(string input, string? error, string status, string outcome)
+    {
+        var row = TeklaProjectInfo.ValueReceipt("FL_PROBE_TXT", "string", input, null, error, 1252);
+        Assert.True(row["storedValue"]!["absent"]!.GetValue<bool>());
+        Assert.Equal(status, row["status"]!.GetValue<string>());
+        Assert.Equal(outcome, TeklaProjectInfo.WriteOutcome(new JsonArray(row)));
+        if (error != null) Assert.Equal(error, row["reason"]!.GetValue<string>());
+    }
+
     [Fact]
     public void ExpectationsReportEveryConflictAndDistinguishAbsentFromEmptyOrZero()
     {
