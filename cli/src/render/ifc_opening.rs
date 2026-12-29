@@ -318,9 +318,7 @@ pub(super) fn opening(
                     if tube {
                         plies.extend(material((tw - w) / 2., cy, tw, web_height));
                         plies.extend(material((w - tw) / 2., cy, tw, web_height));
-                    } else if !plies.iter().any(|(hit, _)| grip.intersect(*hit).is_some())
-                        || x.abs() * web_height >= tw * y.abs()
-                    {
+                    } else {
                         // Do not chase a flange bore down the web at the root.
                         // A web-only intersection still clears the finite stock.
                         let side = if angle || shape == "channel" {
@@ -328,7 +326,15 @@ pub(super) fn opening(
                         } else {
                             0.
                         };
-                        plies.extend(material(side, cy, tw, web_height));
+                        if let Some(web) = material(side, cy, tw, web_height) {
+                            let reaches_flange =
+                                plies.iter().any(|(hit, _)| grip.intersect(*hit).is_some());
+                            let isolated = grip.intersect(web.0).is_some() && !reaches_flange;
+                            if plies.is_empty() || isolated || x.abs() * web_height >= tw * y.abs()
+                            {
+                                plies.push(web);
+                            }
+                        }
                     }
                     grip.plies(&plies)
                 }
