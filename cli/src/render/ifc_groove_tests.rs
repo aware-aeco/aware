@@ -130,7 +130,8 @@ fn an_older_scene_is_written_byte_for_byte_as_0_193_0_wrote_it() {
 /// The same for a scene with bolts, a cut, a grid, a rolled member, a hole and a fillet weld, together
 /// with the receipt.
 #[test]
-fn an_older_connection_is_written_and_reported_as_by_0_193_0() {
+fn older_connection_keeps_its_baseline_except_for_corrected_bolt_spans() {
+    // #972 changes only four cutter origins, their depths and the IFC byte count.
     let args = json!({ "scene": wide_baseline_scene() });
     assert_eq!(build(&args["scene"]).doc, wide_baseline("ifc"));
     // Both receipts are read from text, so that a number is rounded alike in both.

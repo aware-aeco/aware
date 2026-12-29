@@ -18,6 +18,8 @@
 //! (no randomness), shared colour/material entities are emitted in sorted (BTreeMap) order before the
 //! elements, reals use a fixed invariant format, and the SPF stamp is fixed — no clock, no environment.
 
+#[path = "ifc_opening.rs"]
+mod opening;
 use crate::error::AwareError;
 use crate::json::type_name as json_type;
 use crate::render::edge_prep;
@@ -26,11 +28,12 @@ use crate::render::geom::{
     point_segment_distance, polygon_edges, polygon_is_simple_nonzero, scale3,
 };
 use crate::render::scene_extrusion::{
-    Extrusion, ExtrusionClass, QuantityMeasure, check_name, common_property_set_name, element_name,
-    parse_extrusion, quantity_set_name,
+    Extrusion, ExtrusionClass, Quantities, QuantityMeasure, check_name, common_property_set_name,
+    element_name, parse_extrusion, parse_quantities, quantity_set_name,
 };
 use crate::render::scene_roll::{SceneUp, ZeroFrameSource, member_frame, member_roll, scene_up};
 use crate::render::section_outline::{OutlineSection, declared_envelope, parse_outline};
+use opening::Target;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -980,8 +983,64 @@ fn emit_label_property_set(
     ));
 }
 
-/// Shared entities an extrusion needs only when one is present, created on first use so a scene
-/// without extrusions keeps every `#n` and byte it had.
+fn member_weights(el: &Value, id: &str) -> Result<Quantities, AwareError> {
+    parse_quantities(
+        el.get("quantities"),
+        &[
+            ("grossWeightKg", "GrossWeight", QuantityMeasure::WeightKg),
+            ("netWeightKg", "NetWeight", QuantityMeasure::WeightKg),
+        ],
+        "a member",
+    )
+    .map_err(|why| AwareError::Validation(format!("ifc write: member `{id}`: {why}")))
+}
+
+fn emit_quantities(
+    spf: &mut Spf,
+    shared: &mut ExtrusionShared,
+    elem: i64,
+    elid: &str,
+    set_name: &str,
+    quantities: &Quantities,
+) {
+    let mut refs = Vec::with_capacity(quantities.len());
+    for (ifc_name, measure, value) in quantities {
+        let line = match measure {
+            QuantityMeasure::LengthMm => {
+                format!("IFCQUANTITYLENGTH({},$,$,{},$)", s_lit(ifc_name), r(*value))
+            }
+            QuantityMeasure::AreaM2 => {
+                format!("IFCQUANTITYAREA({},$,$,{},$)", s_lit(ifc_name), r(*value))
+            }
+            QuantityMeasure::VolumeM3 => {
+                format!("IFCQUANTITYVOLUME({},$,$,{},$)", s_lit(ifc_name), r(*value))
+            }
+            QuantityMeasure::WeightKg => {
+                let kg = *shared
+                    .kilogram
+                    .get_or_insert_with(|| spf.emit("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)"));
+                format!(
+                    "IFCQUANTITYWEIGHT({},$,#{kg},{},$)",
+                    s_lit(ifc_name),
+                    r(*value)
+                )
+            }
+        };
+        refs.push(format!("#{}", spf.emit(&line)));
+    }
+    let qto = spf.emit(&format!(
+        "IFCELEMENTQUANTITY({},$,{},$,$,({}))",
+        s_lit(&record_guid("element-quantities", elid)),
+        s_lit(set_name),
+        refs.join(",")
+    ));
+    spf.emit(&format!(
+        "IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{elem}),#{qto})",
+        s_lit(&record_guid("element-quantities-relation", elid))
+    ));
+}
+
+/// Shared entities for extrusions and member quantities, created on first use.
 #[derive(Default)]
 struct ExtrusionShared {
     /// `IfcGeometricRepresentationSubContext('Axis', …)` for wall and footing axes.
@@ -1130,41 +1189,14 @@ fn emit_extrusion(
     if let Some(class) = ext.class
         && !ext.quantities.is_empty()
     {
-        let mut refs = Vec::with_capacity(ext.quantities.len());
-        for (ifc_name, measure, value) in &ext.quantities {
-            let line = match measure {
-                QuantityMeasure::LengthMm => {
-                    format!("IFCQUANTITYLENGTH({},$,$,{},$)", s_lit(ifc_name), r(*value))
-                }
-                QuantityMeasure::AreaM2 => {
-                    format!("IFCQUANTITYAREA({},$,$,{},$)", s_lit(ifc_name), r(*value))
-                }
-                QuantityMeasure::VolumeM3 => {
-                    format!("IFCQUANTITYVOLUME({},$,$,{},$)", s_lit(ifc_name), r(*value))
-                }
-                QuantityMeasure::WeightKg => {
-                    let kg = *shared
-                        .kilogram
-                        .get_or_insert_with(|| spf.emit("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)"));
-                    format!(
-                        "IFCQUANTITYWEIGHT({},$,#{kg},{},$)",
-                        s_lit(ifc_name),
-                        r(*value)
-                    )
-                }
-            };
-            refs.push(format!("#{}", spf.emit(&line)));
-        }
-        let qto = spf.emit(&format!(
-            "IFCELEMENTQUANTITY({},$,{},$,$,({}))",
-            s_lit(&record_guid("element-quantities", elid)),
-            s_lit(quantity_set_name(class)),
-            refs.join(",")
-        ));
-        spf.emit(&format!(
-            "IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{elem}),#{qto})",
-            s_lit(&record_guid("element-quantities-relation", elid))
-        ));
+        emit_quantities(
+            spf,
+            shared,
+            elem,
+            elid,
+            quantity_set_name(class),
+            &ext.quantities,
+        );
     }
     if let Some((set_name, properties)) = &property_set {
         emit_label_property_set(spf, elem, elid, set_name, properties);
@@ -1504,10 +1536,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
     let mut failed: Vec<Value> = Vec::new();
     let mut unsupported: Vec<Value> = Vec::new();
     let mut product_by_id: BTreeMap<String, i64> = BTreeMap::new();
-    // Conservative maximum distance from an authored hole centre to any point
-    // on the target. Opening solids use twice this span so oblique axes still
-    // pass completely through the product.
-    let mut product_half_span_by_id: BTreeMap<String, f64> = BTreeMap::new();
+    let mut hole_targets = BTreeMap::new();
     let mut weld_warnings: Vec<Value> = Vec::new();
     let prepared_site = edge_prep_ifc::Site {
         ctx,
@@ -1676,20 +1705,18 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             ));
             elem_ids.push(elem);
             product_by_id.insert(elid.clone(), elem);
-            let (min_x, max_x, min_y, max_y) = outline.iter().fold(
-                (
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                ),
-                |(min_x, max_x, min_y, max_y), [x, y]| {
-                    (min_x.min(*x), max_x.max(*x), min_y.min(*y), max_y.max(*y))
-                },
-            );
-            product_half_span_by_id.insert(
+            let extent = outline
+                .iter()
+                .map(|[x, y]| x.hypot(*y).hypot(thickness / 2.))
+                .fold(0., f64::max);
+            hole_targets.insert(
                 elid.clone(),
-                ((max_x - min_x).powi(2) + (max_y - min_y).powi(2) + thickness.powi(2)).sqrt(),
+                Target::Plate {
+                    origin,
+                    normal,
+                    thickness,
+                    extent,
+                },
             );
             *profile_counts.entry("PLATE".into()).or_insert(0) += 1;
             if let Some(mk) = matkey {
@@ -1751,7 +1778,10 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             ));
             elem_ids.push(elem);
             product_by_id.insert(elid.clone(), elem);
-            product_half_span_by_id.insert(elid.clone(), sweep.bounding_diagonal.max(1.0));
+            hole_targets.insert(
+                elid.clone(),
+                Target::Bounds(sweep.bounding_diagonal.max(1.0)),
+            );
             *profile_counts.entry(kind.to_ascii_uppercase()).or_insert(0) += 1;
             if let Some(mk) = matkey {
                 mat_members.entry(mk).or_default().push(elem);
@@ -1774,7 +1804,7 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                 elem_ids.push(elem);
                 product_by_id.insert(elid.clone(), elem);
                 if let Some(diagonal) = mesh_bounding_diagonal(el) {
-                    product_half_span_by_id.insert(elid.clone(), diagonal.max(1.0));
+                    hole_targets.insert(elid.clone(), Target::Bounds(diagonal.max(1.0)));
                 }
                 meshes += 1;
                 let profile = el
@@ -1884,6 +1914,17 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
             rot,
             declared_envelope(el.get("section")),
         );
+        hole_targets.insert(
+            elid.clone(),
+            Target::Member {
+                origin: [x1, y1, z1],
+                frame,
+                profile: el.get("xsection").filter(|_| warn.is_none()),
+                width: w,
+                depth: d,
+                length: len,
+            },
+        );
         if let Some(reason) = warn {
             warnings.push((elid.clone(), reason));
         }
@@ -1942,12 +1983,31 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         }
         elem_ids.push(elem);
         product_by_id.insert(elid.clone(), elem);
-        product_half_span_by_id.insert(elid.clone(), (len * len + w * w + d * d).sqrt());
+
         if let Some(mk) = matkey {
             mat_members.entry(mk).or_default().push(elem);
         }
         let mut row = receipt_row(&elid, kind, "emitted");
         row.insert("ifcGuid".into(), Value::String(g));
+        if kind == "member" {
+            let weights = member_weights(el, &elid)?;
+            if !weights.is_empty() {
+                let set_name = match ifc_type {
+                    "IFCCOLUMN" => "Qto_ColumnBaseQuantities",
+                    "IFCMEMBER" => "Qto_MemberBaseQuantities",
+                    _ => "Qto_BeamBaseQuantities",
+                };
+                emit_quantities(
+                    &mut spf,
+                    &mut extrusion_shared,
+                    elem,
+                    &elid,
+                    set_name,
+                    &weights,
+                );
+                row.insert("quantitySet".into(), Value::String(set_name.into()));
+            }
+        }
         row.insert(
             "entityType".into(),
             Value::String(
@@ -2413,6 +2473,9 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                     instance_row.insert("realizedBy".into(), Value::String(op_id.to_string()));
                     emitted.push(Value::Object(instance_row));
                     if let Some(effects) = instance.get("holeEffects").and_then(Value::as_array) {
+                        let shank=instance["shankId"].as_str().and_then(|id|element_by_id.get(id))
+                            .and_then(|el|Some([vec3(el["axis"].get("from"))?,vec3(el["axis"].get("to"))?]))
+                            .ok_or_else(||AwareError::Validation(format!("ifc write: bolt instance `{instance_id}` requires shank endpoints")))?;
                         for effect in effects {
                             let effect_id = effect.get("id").and_then(Value::as_str).unwrap_or("");
                             let target_id =
@@ -2429,19 +2492,21 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
                             let Some(diameter) = pos(effect.get("diameterMm")) else {
                                 continue;
                             };
-                            let depth = product_half_span_by_id
-                                .get(target_id)
-                                .copied()
-                                .unwrap_or(diameter * 4.0)
-                                * 2.0
-                                + 2.0;
+                            let opening::Span(low, high) = opening::opening(
+                                hole_targets.get(target_id),
+                                shank,
+                                center,
+                                axis,
+                                diameter / 2.,
+                            );
+                            let depth = high - low;
                             let circle =
                                 spf.emit(&format!("IFCCIRCLE(#{pos2d},{})", r(diameter / 2.0)));
                             let profile = spf.emit(&format!(
                                 "IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,{},#{circle})",
                                 s_lit(effect_id)
                             ));
-                            let start = add3(center, scale3(axis, -depth / 2.0));
+                            let start = add3(center, scale3(axis, low));
                             let place = emit_axis_placement(
                                 &mut spf,
                                 start,
@@ -3425,6 +3490,9 @@ fn validate_scene(scene: &Value) -> Result<(), AwareError> {
                     }
                     member_roll(el.get("rot"), &format!("{path}.rot"), "ifc write")?;
                     validate_member_labels(el, id)?;
+                    if el["kind"] == "member" {
+                        member_weights(el, id)?;
+                    }
                     let preparations = el.get("endPreparations").and_then(Value::as_array);
                     for (index, preparation) in preparations.into_iter().flatten().enumerate() {
                         let preparation_path = format!("{path}.endPreparations[{index}]");
@@ -5328,14 +5396,705 @@ mod tests {
     }
 
     #[test]
-    fn connection_openings_use_a_conservative_through_product_span() {
+    fn connection_openings_cover_the_shank_and_the_actual_ply() {
         let built = build_ifc(&connection_scene());
-        let conservative_depth =
-            2.0 * (200.0_f64.powi(2) + 300.0_f64.powi(2) + 12.0_f64.powi(2)).sqrt() + 2.0;
-        assert!(
-            built.doc.contains(&format!(",{});", r(conservative_depth))),
-            "plate opening must span oblique axes, not only plate thickness"
+        // Plate 12 mm, shank -20..20. The 400 mm solid beam is a separate target.
+        assert!(built.doc.contains(",42.0);"));
+        assert!(built.doc.contains(",402.0);"));
+        let plate = Target::Plate {
+            origin: [0., 0., 101.5],
+            normal: [0., 0., 1.],
+            thickness: 3.,
+            extent: 36.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&plate),
+            [[0., 0., -80.], [0., 0., 80.]],
+            [0.; 3],
+            [0., 0., -1.],
+            11.,
         );
+        assert_eq!((lo, hi), (-104., 81.));
+        let tilted = Target::Plate {
+            origin: [0.; 3],
+            normal: [0.6, 0., 0.8],
+            thickness: 12.,
+            extent: 180.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&tilted),
+            [[0., 0., -1.], [0., 0., 1.]],
+            [0.; 3],
+            [0., 0., 1.],
+            11.,
+        );
+        assert!(
+            lo < -15.75 && hi > 15.75,
+            "the entire rim of the oblique bore clears both plate faces"
+        );
+    }
+
+    #[test]
+    fn short_and_through_bolts_cut_only_the_reached_flange_or_tube_walls() {
+        let mut scene = connection_scene();
+        for (profile, top, bottom) in [
+            (
+                json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6}),
+                127.,
+                112.8,
+            ),
+            (json!({"shape":"rhs","d":100,"b":100,"t":4}), 50., 46.),
+            (json!({"shape":"chs","od":100,"t":4}), 50., 46.),
+        ] {
+            let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&profile),
+                width: top * 2.,
+                depth: top * 2.,
+                length: 3000.,
+            };
+            for end in [top + 2., top - 1., bottom - 2., -top - 10.] {
+                let opening::Span(lo, hi) = opening::opening(
+                    Some(&target),
+                    [[100., 0., top + 20.], [100., 0., end]],
+                    [100., 0., 0.],
+                    [0., 0., 1.],
+                    11.,
+                );
+                assert!(hi > top && lo < bottom);
+                if end > 0. {
+                    assert!(lo > -bottom);
+                } else {
+                    assert!(lo < -top);
+                }
+            }
+            let inside = if profile["shape"] == "chs" {
+                (bottom * bottom - 11.0_f64.powi(2)).sqrt()
+            } else {
+                bottom
+            };
+            scene["elements"][0]["xsection"] = profile;
+            scene["elements"][0]["section"] = json!({"w":top*2.,"d":top*2.});
+            scene["elements"][2]["axis"] = json!({"from":[100,0,top+20.],"to":[100,0,top-1.]});
+            validate_scene(&scene).unwrap();
+            let built = build_ifc(&scene);
+            assert!(built.doc.contains(&format!(",{});", r(top + 22. - inside))));
+        }
+    }
+
+    #[test]
+    fn oblique_short_bores_clear_the_rim_at_the_nearest_wall() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let rhs = json!({"shape":"rhs","d":100,"b":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&rhs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        // The bolt enters the side, although its vertical component is larger.
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 50., 0.], [100., 49.4, -0.8]],
+            [100., 50., 0.],
+            [0., 0.6, 0.8],
+            5.,
+        );
+        assert!(lo < -13.33 && lo > -20. && hi > 6.66 && hi < 10.);
+        let flange = json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&flange),
+            width: 254.,
+            depth: 254.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 0., 127.], [99.4, 0., 126.2]],
+            [100., 0., 127.],
+            [0.6, 0., 0.8],
+            11.,
+        );
+        assert!(lo < -(14.2 + 11. * 0.6) / 0.8 && hi > 11. * 0.6 / 0.8 && lo > -30.);
+    }
+
+    #[test]
+    fn oblique_flange_entry_does_not_extend_to_the_web_and_axial_bores_cover_solid_stock() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 254.,
+            depth: 254.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 90., 127.], [100., 89.2, 126.4]],
+            [100., 90., 127.],
+            [0., 0.8, 0.6],
+            11.,
+        );
+        assert!(lo < -38.3 && lo > -40. && hi > 14.66, "{lo}..{hi}");
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: None,
+            width: 40.,
+            depth: 40.,
+            length: 80.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[0.; 3], [12., 0., 0.]],
+            [0.; 3],
+            [1., 0., 0.],
+            4.,
+        );
+        assert_eq!((lo, hi), (-1., 81.));
+    }
+
+    #[test]
+    fn cutter_clearance_never_nicks_an_unreached_opposite_ply() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for (xs, end, limit) in [
+            (
+                json!({"shape":"i","d":254,"bf":254,"tf":14.2,"tw":8.6}),
+                -112.3,
+                -112.8,
+            ),
+            (
+                json!({"shape":"chs","od":100,"t":4}),
+                -45.,
+                -(46.0_f64.powi(2) - 11.0_f64.powi(2)).sqrt(),
+            ),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 254.,
+                depth: 254.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 0., 150.], [100., 0., end]],
+                [100., 0., 0.],
+                [0., 0., 1.],
+                11.,
+            );
+            assert!(lo >= limit - 1e-9 && lo < 0. && hi > 150., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn a_tube_wall_beyond_the_member_end_is_not_the_nearest_ply() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for xs in [
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"chs","od":100,"t":4}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            // At z=46 the axis is outside the member (x=-24.5). The bottom wall is at x>44.
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[2.5, 0., 10.], [1., 0., 12.]],
+                [10., 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo < -62.5 && hi < 20., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn a_flange_root_and_bores_overhanging_a_member_end_still_clear_the_ply() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let flange = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&flange),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 2., 50.], [100., 1.4, 49.2]],
+            [100., 2., 50.],
+            [0., 0.6, 0.8],
+            5.,
+        );
+        assert!(
+            (lo + 10.).abs() < 1e-9 && (hi - 4.75).abs() < 1e-9,
+            "{lo}..{hi}"
+        );
+        for xs in [
+            flange,
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"chs","od":100,"t":4}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[-2., 0., 60.], [-2., 0., 49.]],
+                [-2., 0., 0.],
+                [0., 0., 1.],
+                5.,
+            );
+            assert!(lo <= 45. && lo > 0. && hi > 50., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn a_near_rim_beats_a_far_centreline_and_a_shallow_tilt_is_not_a_web_bolt() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for xs in [
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[-5., 0., 50.], [-4.4, 0., 49.2]],
+                [32.5, 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo > 0. && hi > 62.5, "{lo}..{hi}");
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 0., 50.], [100., -0.06, 44.]],
+                [100., 0., 50.],
+                normalized3([0., 0.01, 1.]).unwrap(),
+                5.,
+            );
+            assert!(lo > -10. && hi > 0., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn a_round_wall_needs_one_bore_point_inside_both_the_wall_and_the_end() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[0.9, 40., 0.8], [0.3, 40., 1.6]],
+            [1.5, 40., 0.],
+            [-0.6, 0., 0.8],
+            5.,
+        );
+        assert!(lo < -37.5 && hi < 8., "{lo}..{hi}");
+    }
+
+    #[test]
+    fn in_plane_flange_holes_and_continuous_round_chords_clear_the_stock() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 50., 48.], [100., 49., 48.]],
+            [100., 0., 48.],
+            [0., 1., 0.],
+            1.,
+        );
+        assert_eq!((lo, hi), (-51., 51.));
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[3., 47., -12.], [2.4, 47., -11.2]],
+            [-6., 47., 0.],
+            [-0.6, 0., 0.8],
+            2.,
+        );
+        assert!(lo < -20. && hi >= -10., "{lo}..{hi}");
+    }
+
+    #[test]
+    fn a_flange_corner_must_be_inside_the_round_bore_to_count() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        // Four mm beyond the end leaves only three mm for transverse reach.
+        // Descending misses the corner by four mm, ascending touches it.
+        for sign in [-1., 1.] {
+            let opening::Span(_, hi) = opening::opening(
+                Some(&target),
+                [
+                    [-4., -53.8, 45. + 1.6 * sign],
+                    [-4., -53.2, 45. + 2.4 * sign],
+                ],
+                [-4., -55., 45.],
+                [0., 0.6, 0.8 * sign],
+                5.,
+            );
+            if sign < 0. {
+                assert!(hi > 96.6, "{hi}");
+            } else {
+                assert!(hi > 7. && hi < 20., "{hi}");
+            }
+        }
+    }
+
+    #[test]
+    fn oblique_end_bores_use_actual_rhs_contact_and_clear_a_web_without_flanges() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"rhs","b":100,"d":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[2.8, 36.76, 7.68], [2.2, 37.24, 8.32]],
+            [10., 31., 0.],
+            [-0.6, 0.48, 0.64],
+            5.,
+        );
+        assert!(lo < -78. && hi < 16., "{lo}..{hi}");
+        let xs = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 80.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[40., 0., 0.], [40.8, 0., 0.6]],
+            [40., 0., 0.],
+            [0.8, 0., 0.6],
+            2.,
+        );
+        assert!(lo < -50. && hi > 50., "{lo}..{hi}");
+    }
+
+    #[test]
+    fn web_bolt_without_flange_contact_and_overhanging_circle_keep_the_air_gap() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":300,"bf":150,"tf":10,"tw":12});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 150.,
+            depth: 300.,
+            length: 3000.,
+        };
+        let axis = normalized3([0., 0.04, 1.]).unwrap();
+        let center = [100., 5., 0.];
+        let opening::Span(_, hi) = opening::opening(
+            Some(&target),
+            [center, add3(center, axis)],
+            center,
+            axis,
+            3.,
+        );
+        assert!(hi > 99. && hi < 110., "{hi}");
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[-4., 40., 40.], [-4., 40., -12.]],
+            [-4., 40., 0.],
+            [0., 0., 1.],
+            5.,
+        );
+        assert!(lo > -16. && hi > 40., "{lo}..{hi}");
+    }
+
+    #[test]
+    fn oblique_short_grip_picks_the_first_web_and_preserves_a_clear_tube_cavity() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"i","d":300,"bf":150,"tf":10,"tw":12});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 150.,
+            depth: 300.,
+            length: 3000.,
+        };
+        let opening::Span(_, hi) = opening::opening(
+            Some(&target),
+            [[-8., 4.68, -8.], [-4., 4.84, -4.]],
+            [0., 5., 0.],
+            normalized3([1., 0.04, 1.]).unwrap(),
+            3.,
+        );
+        assert!(hi > 140. && hi < 150., "{hi}");
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[130., 40., 40.], [94., 40., -8.]],
+            [100., 40., 0.],
+            [0.6, 0., 0.8],
+            5.,
+        );
+        assert!(lo <= -10. && lo > -12. && hi > 50., "{lo}..{hi}");
+    }
+
+    #[test]
+    fn oblique_rim_clearance_does_not_count_as_through_penetration() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"chs","od":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[37.5, 40., -40.], [0.6, 40., 9.2]],
+            [7.5, 40., 0.],
+            [-0.6, 0., 0.8],
+            5.,
+        );
+        assert!(lo < -50. && (11.5..12.).contains(&hi), "{lo}..{hi}");
+    }
+
+    #[test]
+    fn a_rim_only_hit_is_not_a_second_through_wall() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for (xs, end) in [
+            (json!({"shape":"rhs","b":100,"d":100,"t":4}), [0., 0., 44.]),
+            (json!({"shape":"chs","od":100,"t":4}), [-2.4, 0., 47.2]),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[78., 0., -60.], end],
+                [33., 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo < -75. && hi < 54., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn a_short_shank_between_walls_compares_both_bore_distances() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for xs in [
+            json!({"shape":"rhs","b":100,"d":100,"t":4}),
+            json!({"shape":"chs","od":100,"t":4}),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: 100.,
+                depth: 100.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[34.2, 0., -1.6], [33.6, 0., -0.8]],
+                [33., 0., 0.],
+                [-0.6, 0., 0.8],
+                5.,
+            );
+            assert!(lo < -62.5 && hi < 1., "{lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn short_shanks_clear_round_stock_custom_rings_and_the_near_angle_only() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        for (profile, expected) in [
+            (
+                json!({"shape":"solid-circle","diameter":200}),
+                (-101., 101.),
+            ),
+            (
+                json!({"shape":"outline","outer":[[-100,-100],[100,-100],[100,100],[-100,100]]}),
+                (-101., 101.),
+            ),
+        ] {
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&profile),
+                width: 200.,
+                depth: 200.,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 0., -20.], [100., 0., 20.]],
+                [100., 0., 0.],
+                [0., 0., 1.],
+                5.,
+            );
+            assert_eq!((lo, hi), expected);
+        }
+        let hollow = json!({"shape":"outline","outer":[[-100,-100],[100,-100],[100,100],[-100,100]],"holes":[[[-50,-50],[50,-50],[50,50],[-50,50]]]});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&hollow),
+            width: 200.,
+            depth: 200.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 0., 70.], [100., 0., 90.]],
+            [100., 0., 0.],
+            [0., 0., 1.],
+            5.,
+        );
+        assert_eq!((lo, hi), (49., 101.));
+        for (mode, w, d) in [("llbb", 212., 150.), ("slbb", 312., 100.)] {
+            let xs =
+                json!({"shape":"double-angle","b":100,"d":150,"gap":12,"t":10,"orientation":mode});
+            let target = Target::Member {
+                origin: [0.; 3],
+                frame,
+                profile: Some(&xs),
+                width: w,
+                depth: d,
+                length: 3000.,
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 9., 0.], [100., 13., 0.]],
+                [100., 0., 0.],
+                [0., 1., 0.],
+                5.,
+            );
+            assert_eq!((lo, hi), (5., 17.));
+            // The outstanding leg is at a different elevation in each orientation.
+            let (z, expected) = if mode == "llbb" {
+                (-70., (-76., -64.))
+            } else {
+                (-45., (-51., -39.))
+            };
+            let opening::Span(lo, hi) = opening::opening(
+                Some(&target),
+                [[100., 50., z - 1.], [100., 50., z + 1.]],
+                [100., 50., 0.],
+                [0., 0., 1.],
+                5.,
+            );
+            assert_eq!((lo, hi), expected);
+        }
+    }
+
+    #[test]
+    fn a_narrow_notch_cannot_hide_material_from_the_rim() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"outline","outer":[[-100,-100],[100,-100],[100,100],[2,100],[2,50],[-2,50],[-2,100],[-100,100]]});
+        assert!(parse_outline(xs.as_object().unwrap(), Some((200., 200.))).is_ok());
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 200.,
+            depth: 200.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[100., 0., -20.], [100., 0., 20.]],
+            [100., 0., 0.],
+            [0., 0., 1.],
+            5.,
+        );
+        assert_eq!((lo, hi), (-101., 101.));
     }
 
     #[test]
@@ -7072,7 +7831,8 @@ mod tests {
         );
         assert_eq!(
             sha_hex(&build_ifc(&connection_scene()).doc),
-            "f9f761ea861c0cd794a651be766a2135cf4d5acd07c2d6bdce3f2c121e47d310",
+            // #972 intentionally replaces the two diagonal-sized bolt cutters.
+            "87bed790dac1e1db9eb556bd8271649b2b8a6a1c18d4285c281445aaec5daba7",
             "connection scene output changed"
         );
     }
@@ -7310,6 +8070,58 @@ mod tests {
         assert_eq!(b1.get("propertySet"), Some(&json!("FloLess_Member")));
         let c1 = receipt_for(&built, "C1");
         assert!(!c1.contains_key("description") && !c1.contains_key("propertySet"));
+    }
+
+    #[test]
+    fn member_quantities_follow_the_emitted_class_and_keep_the_supplied_weights() {
+        for (role, set) in [
+            ("beam", "Qto_BeamBaseQuantities"),
+            ("column", "Qto_ColumnBaseQuantities"),
+            ("brace", "Qto_MemberBaseQuantities"),
+        ] {
+            let mut scene = member_scene();
+            scene["elements"][1]["kind"] = json!("member");
+            scene["elements"][1]["role"] = json!(role);
+            let old = build_ifc(&scene);
+            assert!(!receipt_for(&old, "B1").contains_key("quantitySet"));
+            scene["elements"][1]["quantities"] = json!({});
+            assert_eq!(build_ifc(&scene).doc, old.doc);
+            scene["elements"][1]["quantities"] = json!({"grossWeightKg":294.83,"netWeightKg":0});
+            validate_scene(&scene).unwrap();
+            let built = build_ifc(&scene);
+            let kg = entity_ref(line_with(
+                &built.doc,
+                &["IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)"],
+            ));
+            for (name, value) in [("GrossWeight", "294.83"), ("NetWeight", "0.0")] {
+                assert!(
+                    built
+                        .doc
+                        .contains(&format!("IFCQUANTITYWEIGHT('{name}',$,{kg},{value},$)"))
+                );
+            }
+            assert!(built.doc.contains(&format!("'{set}'")));
+            assert_eq!(receipt_for(&built, "B1")["quantitySet"], set);
+        }
+    }
+
+    #[test]
+    fn rejects_bad_member_quantities_before_writing() {
+        let mut scene = member_scene();
+        scene["elements"][1]["kind"] = json!("member");
+        for bad in [
+            json!({"lengthMm":2}),
+            json!({"grossWeightKg":-1}),
+            json!({"netWeightKg":"1"}),
+            json!([]),
+        ] {
+            scene["elements"][1]["quantities"] = bad.clone();
+            let err = validate_scene(&scene).unwrap_err().to_string();
+            assert!(err.contains("B1") && err.contains("quantities"), "{err}");
+            if bad.get("lengthMm").is_some() {
+                assert!(err.contains("grossWeightKg") && err.contains("netWeightKg"));
+            }
+        }
     }
 
     #[test]

@@ -23,6 +23,44 @@ public class ProjectInfoTests
         if (error != null) Assert.Equal(error, row["reason"]!.GetValue<string>());
     }
 
+    public sealed class Project(bool found, string text)
+    {
+        public bool GetDynamicStringProperty(string name, ref string value)
+        {
+            value = text;
+            return found;
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(false, "ignored")]
+    public void UnsetDynamicStringsHaveNoByteCountAndAcceptBothExpectations(bool found, string text)
+    {
+        var project = new Project(found, text);
+        Assert.Equal("""{"name":"D","bytes":null,"value":{"absent":true}}""",
+            TeklaProjectInfo.DynamicRow(project, "D").ToJsonString());
+        var expected = JsonNode.Parse("""{"D":{"absent":true},"old":"","other":"x"}""")!.AsObject();
+        Assert.Equal("""{"other":{"absent":true}}""", TeklaProjectInfo.Differences(expected,
+            name => TeklaProjectInfo.DynamicExpectation(project, name)).ToJsonString());
+        Assert.Single(TeklaProjectInfo.Differences(new JsonObject { ["uda"] = "" }, _ => null));
+    }
+
+    [Fact]
+    public void DynamicTextPreservesSpacesAndUtf8BytesAndClearsReadBackAsAbsent()
+    {
+        var project = new Project(true, " é ");
+        var row = TeklaProjectInfo.DynamicRow(project, "D");
+        Assert.Equal(4, row["bytes"]!.GetValue<int>());
+        Assert.Equal(" é ", row["value"]!.GetValue<string>());
+        Assert.Single(TeklaProjectInfo.Differences(new JsonObject { ["D"] = "" },
+            name => TeklaProjectInfo.DynamicExpectation(project, name)));
+        var receipt = TeklaProjectInfo.ValueReceipt("D", "dynamic-string", "", null, null, null);
+        Assert.Equal("written", receipt["status"]!.GetValue<string>());
+        Assert.True(receipt["storedValue"]!["absent"]!.GetValue<bool>());
+        Assert.Equal("rejected", TeklaProjectInfo.ValueReceipt("D", "dynamic-string", "X", null, null, null)["status"]!.GetValue<string>());
+    }
+
     [Fact]
     public void ExpectationsReportEveryConflictAndDistinguishAbsentFromEmptyOrZero()
     {
