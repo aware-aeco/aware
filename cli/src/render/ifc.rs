@@ -26,8 +26,8 @@ use crate::render::geom::{
     point_segment_distance, polygon_edges, polygon_is_simple_nonzero, scale3,
 };
 use crate::render::scene_extrusion::{
-    Extrusion, ExtrusionClass, QuantityMeasure, check_name, common_property_set_name, element_name,
-    parse_extrusion, quantity_set_name,
+    Extrusion, ExtrusionClass, Quantities, QuantityMeasure, check_name, common_property_set_name,
+    element_name, parse_extrusion, parse_quantities, quantity_set_name,
 };
 use crate::render::scene_roll::{SceneUp, ZeroFrameSource, member_frame, member_roll, scene_up};
 use crate::render::section_outline::{OutlineSection, declared_envelope, parse_outline};
@@ -980,8 +980,64 @@ fn emit_label_property_set(
     ));
 }
 
-/// Shared entities an extrusion needs only when one is present, created on first use so a scene
-/// without extrusions keeps every `#n` and byte it had.
+fn member_weights(el: &Value, id: &str) -> Result<Quantities, AwareError> {
+    parse_quantities(
+        el.get("quantities"),
+        &[
+            ("grossWeightKg", "GrossWeight", QuantityMeasure::WeightKg),
+            ("netWeightKg", "NetWeight", QuantityMeasure::WeightKg),
+        ],
+        "a member",
+    )
+    .map_err(|why| AwareError::Validation(format!("ifc write: member `{id}`: {why}")))
+}
+
+fn emit_quantities(
+    spf: &mut Spf,
+    shared: &mut ExtrusionShared,
+    elem: i64,
+    elid: &str,
+    set_name: &str,
+    quantities: &Quantities,
+) {
+    let mut refs = Vec::with_capacity(quantities.len());
+    for (ifc_name, measure, value) in quantities {
+        let line = match measure {
+            QuantityMeasure::LengthMm => {
+                format!("IFCQUANTITYLENGTH({},$,$,{},$)", s_lit(ifc_name), r(*value))
+            }
+            QuantityMeasure::AreaM2 => {
+                format!("IFCQUANTITYAREA({},$,$,{},$)", s_lit(ifc_name), r(*value))
+            }
+            QuantityMeasure::VolumeM3 => {
+                format!("IFCQUANTITYVOLUME({},$,$,{},$)", s_lit(ifc_name), r(*value))
+            }
+            QuantityMeasure::WeightKg => {
+                let kg = *shared
+                    .kilogram
+                    .get_or_insert_with(|| spf.emit("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)"));
+                format!(
+                    "IFCQUANTITYWEIGHT({},$,#{kg},{},$)",
+                    s_lit(ifc_name),
+                    r(*value)
+                )
+            }
+        };
+        refs.push(format!("#{}", spf.emit(&line)));
+    }
+    let qto = spf.emit(&format!(
+        "IFCELEMENTQUANTITY({},$,{},$,$,({}))",
+        s_lit(&record_guid("element-quantities", elid)),
+        s_lit(set_name),
+        refs.join(",")
+    ));
+    spf.emit(&format!(
+        "IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{elem}),#{qto})",
+        s_lit(&record_guid("element-quantities-relation", elid))
+    ));
+}
+
+/// Shared entities for extrusions and member quantities, created on first use.
 #[derive(Default)]
 struct ExtrusionShared {
     /// `IfcGeometricRepresentationSubContext('Axis', …)` for wall and footing axes.
@@ -1130,41 +1186,14 @@ fn emit_extrusion(
     if let Some(class) = ext.class
         && !ext.quantities.is_empty()
     {
-        let mut refs = Vec::with_capacity(ext.quantities.len());
-        for (ifc_name, measure, value) in &ext.quantities {
-            let line = match measure {
-                QuantityMeasure::LengthMm => {
-                    format!("IFCQUANTITYLENGTH({},$,$,{},$)", s_lit(ifc_name), r(*value))
-                }
-                QuantityMeasure::AreaM2 => {
-                    format!("IFCQUANTITYAREA({},$,$,{},$)", s_lit(ifc_name), r(*value))
-                }
-                QuantityMeasure::VolumeM3 => {
-                    format!("IFCQUANTITYVOLUME({},$,$,{},$)", s_lit(ifc_name), r(*value))
-                }
-                QuantityMeasure::WeightKg => {
-                    let kg = *shared
-                        .kilogram
-                        .get_or_insert_with(|| spf.emit("IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)"));
-                    format!(
-                        "IFCQUANTITYWEIGHT({},$,#{kg},{},$)",
-                        s_lit(ifc_name),
-                        r(*value)
-                    )
-                }
-            };
-            refs.push(format!("#{}", spf.emit(&line)));
-        }
-        let qto = spf.emit(&format!(
-            "IFCELEMENTQUANTITY({},$,{},$,$,({}))",
-            s_lit(&record_guid("element-quantities", elid)),
-            s_lit(quantity_set_name(class)),
-            refs.join(",")
-        ));
-        spf.emit(&format!(
-            "IFCRELDEFINESBYPROPERTIES({},$,$,$,(#{elem}),#{qto})",
-            s_lit(&record_guid("element-quantities-relation", elid))
-        ));
+        emit_quantities(
+            spf,
+            shared,
+            elem,
+            elid,
+            quantity_set_name(class),
+            &ext.quantities,
+        );
     }
     if let Some((set_name, properties)) = &property_set {
         emit_label_property_set(spf, elem, elid, set_name, properties);
@@ -1948,6 +1977,25 @@ fn try_build_ifc(scene: &Value) -> Result<BuildResult, AwareError> {
         }
         let mut row = receipt_row(&elid, kind, "emitted");
         row.insert("ifcGuid".into(), Value::String(g));
+        if kind == "member" {
+            let weights = member_weights(el, &elid)?;
+            if !weights.is_empty() {
+                let set_name = match ifc_type {
+                    "IFCCOLUMN" => "Qto_ColumnBaseQuantities",
+                    "IFCMEMBER" => "Qto_MemberBaseQuantities",
+                    _ => "Qto_BeamBaseQuantities",
+                };
+                emit_quantities(
+                    &mut spf,
+                    &mut extrusion_shared,
+                    elem,
+                    &elid,
+                    set_name,
+                    &weights,
+                );
+                row.insert("quantitySet".into(), Value::String(set_name.into()));
+            }
+        }
         row.insert(
             "entityType".into(),
             Value::String(
@@ -3425,6 +3473,9 @@ fn validate_scene(scene: &Value) -> Result<(), AwareError> {
                     }
                     member_roll(el.get("rot"), &format!("{path}.rot"), "ifc write")?;
                     validate_member_labels(el, id)?;
+                    if el["kind"] == "member" {
+                        member_weights(el, id)?;
+                    }
                     let preparations = el.get("endPreparations").and_then(Value::as_array);
                     for (index, preparation) in preparations.into_iter().flatten().enumerate() {
                         let preparation_path = format!("{path}.endPreparations[{index}]");
@@ -7310,6 +7361,58 @@ mod tests {
         assert_eq!(b1.get("propertySet"), Some(&json!("FloLess_Member")));
         let c1 = receipt_for(&built, "C1");
         assert!(!c1.contains_key("description") && !c1.contains_key("propertySet"));
+    }
+
+    #[test]
+    fn member_quantities_follow_the_emitted_class_and_keep_the_supplied_weights() {
+        for (role, set) in [
+            ("beam", "Qto_BeamBaseQuantities"),
+            ("column", "Qto_ColumnBaseQuantities"),
+            ("brace", "Qto_MemberBaseQuantities"),
+        ] {
+            let mut scene = member_scene();
+            scene["elements"][1]["kind"] = json!("member");
+            scene["elements"][1]["role"] = json!(role);
+            let old = build_ifc(&scene);
+            assert!(!receipt_for(&old, "B1").contains_key("quantitySet"));
+            scene["elements"][1]["quantities"] = json!({});
+            assert_eq!(build_ifc(&scene).doc, old.doc);
+            scene["elements"][1]["quantities"] = json!({"grossWeightKg":294.83,"netWeightKg":0});
+            validate_scene(&scene).unwrap();
+            let built = build_ifc(&scene);
+            let kg = entity_ref(line_with(
+                &built.doc,
+                &["IFCSIUNIT(*,.MASSUNIT.,.KILO.,.GRAM.)"],
+            ));
+            for (name, value) in [("GrossWeight", "294.83"), ("NetWeight", "0.0")] {
+                assert!(
+                    built
+                        .doc
+                        .contains(&format!("IFCQUANTITYWEIGHT('{name}',$,{kg},{value},$)"))
+                );
+            }
+            assert!(built.doc.contains(&format!("'{set}'")));
+            assert_eq!(receipt_for(&built, "B1")["quantitySet"], set);
+        }
+    }
+
+    #[test]
+    fn rejects_bad_member_quantities_before_writing() {
+        let mut scene = member_scene();
+        scene["elements"][1]["kind"] = json!("member");
+        for bad in [
+            json!({"lengthMm":2}),
+            json!({"grossWeightKg":-1}),
+            json!({"netWeightKg":"1"}),
+            json!([]),
+        ] {
+            scene["elements"][1]["quantities"] = bad.clone();
+            let err = validate_scene(&scene).unwrap_err().to_string();
+            assert!(err.contains("B1") && err.contains("quantities"), "{err}");
+            if bad.get("lengthMm").is_some() {
+                assert!(err.contains("grossWeightKg") && err.contains("netWeightKg"));
+            }
+        }
     }
 
     #[test]

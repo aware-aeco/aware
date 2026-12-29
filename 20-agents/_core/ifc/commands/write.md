@@ -58,6 +58,10 @@ relative `path` and status `written`, `converted` (with the unit conversion), or
 also include set and property indexes when present. A failed value is omitted from the IFC.
 Check the writer's `ifc.write.project-info/1` capability when using an independently installed runtime.
 
+# Member weights
+
+A `member` can supply `quantities.grossWeightKg` and/or `quantities.netWeightKg` as finite, non-negative numbers. The writer copies the supplied weights in kilograms into GrossWeight and NetWeight. It never estimates them from geometry. The receipt names the emitted `quantitySet` (Qto_BeamBaseQuantities, Qto_ColumnBaseQuantities or Qto_MemberBaseQuantities). Omit quantities if unknown.
+
 # Bevelled plate edges, bevelled member ends and groove welds
 
 The scene records, `edgePreparations` on a plate, `endPreparations` on a member and
