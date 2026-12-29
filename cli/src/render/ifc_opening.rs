@@ -54,6 +54,36 @@ impl Span {
     }
 }
 
+// A CHS rim that overhangs the end must reach the annulus and the finite
+// member at the SAME point on the bore disk. Work in a member cross-section:
+// t is perpendicular to the projected bolt, r is along it. At each t the
+// wall covers a radial interval and the closest axial station is clamped
+// to the member ends. Bound the full interval before refining near tangency.
+fn round_wall_contact(ends: Span, z: f64, miss: f64, radius: f64, inner: f64, outer: f64) -> bool {
+    let radial = |r: f64, t: f64| (r * r - t * t).max(0.).sqrt();
+    let gap = |r: Span| (ends.0 - r.1).max(r.0 - ends.1).max(0.);
+    let mut pending = vec![Span((miss - radius).max(0.), (miss + radius).min(outer))];
+    while let Some(Span(a, b)) = pending.pop() {
+        if a > b {
+            continue;
+        }
+        let lower = gap(Span::new(z * radial(inner, b), z * radial(outer, a)));
+        let dt = miss.clamp(a, b) - miss;
+        if dt.hypot(lower) >= radius {
+            continue;
+        }
+        let t = (a + b) / 2.;
+        let dr = gap(Span::new(z * radial(inner, t), z * radial(outer, t)));
+        if (t - miss).hypot(dr) < radius {
+            return true;
+        }
+        if b - a > 1e-7 && a < t && t < b {
+            pending.extend([Span(a, t), Span(t, b)]);
+        }
+    }
+    false
+}
+
 // Split a tube into its two walls before clipping to the finite member.
 // A wall beyond the end cannot be the nearest ply.
 fn tube(
@@ -62,24 +92,26 @@ fn tube(
     full: Span,
     gap: Option<Span>,
     clearance: Option<Span>,
-    ends: Span,
-    rim_ends: Span,
+    (ends, rim_ends): (Span, Span),
+    rim_contact: impl Fn(f64) -> bool,
 ) -> Span {
     let mut plies = Vec::with_capacity(2);
-    let mut add = |hit: Span, bore: Span| {
+    let mut add = |hit: Span, bore: Span, side: f64| {
         if let Some(material) = hit.intersect(ends) {
             plies.push((material, bore.intersect(rim_ends).unwrap_or(material)));
-        } else if let Some(edge) = bore.intersect(rim_ends) {
+        } else if let Some(edge) = bore.intersect(rim_ends)
+            && rim_contact(side)
+        {
             plies.push((edge, edge));
         }
     };
     if let Some(gap) = gap {
         let mid = (gap.0 + gap.1) * 0.5;
         let safe = clearance.unwrap_or(Span(mid, mid));
-        add(Span(outer.0, gap.0), Span(full.0, safe.0));
-        add(Span(gap.1, outer.1), Span(safe.1, full.1));
+        add(Span(outer.0, gap.0), Span(full.0, safe.0), -1.);
+        add(Span(gap.1, outer.1), Span(safe.1, full.1), 1.);
     } else {
-        add(outer, full);
+        add(outer, full, 1.);
     }
     grip.plies(&plies)
 }
@@ -280,8 +312,8 @@ pub(super) fn opening(
                         outer,
                         chord(t, 0.),
                         chord(t, -1.),
-                        ends(0.),
-                        ends(rim(z)),
+                        (ends(0.), ends(rim(z))),
+                        |_| true,
                     )
                 }
                 "chs" => {
@@ -302,8 +334,18 @@ pub(super) fn opening(
                         chord(reach(outer, (miss - radius).max(0.)) + shift),
                         (miss < inner).then(|| chord(reach(inner, miss))),
                         (clear > 0.).then(|| chord(clear)),
-                        ends(0.),
-                        ends(rim(z)),
+                        (ends(0.), ends(rim(z))),
+                        |side| {
+                            let start = speed * (axial - z * mid);
+                            round_wall_contact(
+                                Span(start, start + speed * length),
+                                side * z,
+                                miss,
+                                radius,
+                                inner,
+                                outer,
+                            )
+                        },
                     )
                 }
                 "" | "rect" => grip
