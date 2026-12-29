@@ -5799,6 +5799,45 @@ mod tests {
     }
 
     #[test]
+    fn oblique_end_bores_use_actual_rhs_contact_and_clear_a_web_without_flanges() {
+        let frame = member_frame([0.; 3], [3000., 0., 0.], 0., SceneUp::Z).unwrap();
+        let xs = json!({"shape":"rhs","b":100,"d":100,"t":4});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 3000.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[2.8, 36.76, 7.68], [2.2, 37.24, 8.32]],
+            [10., 31., 0.],
+            [-0.6, 0.48, 0.64],
+            5.,
+        );
+        assert!(lo < -78. && hi < 16., "{lo}..{hi}");
+        let xs = json!({"shape":"i","d":100,"bf":100,"tf":5,"tw":6});
+        let target = Target::Member {
+            origin: [0.; 3],
+            frame,
+            profile: Some(&xs),
+            width: 100.,
+            depth: 100.,
+            length: 80.,
+        };
+        let opening::Span(lo, hi) = opening::opening(
+            Some(&target),
+            [[40., 0., 0.], [40.8, 0., 0.6]],
+            [40., 0., 0.],
+            [0.8, 0., 0.6],
+            2.,
+        );
+        assert!(lo < -50. && hi > 50., "{lo}..{hi}");
+    }
+
+    #[test]
     fn connection_openings_cover_fastener_and_mesh_participants() {
         let mut fastener = connection_scene();
         fastener["elements"].as_array_mut().unwrap().push(json!({

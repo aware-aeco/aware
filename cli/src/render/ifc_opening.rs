@@ -270,77 +270,52 @@ pub(super) fn opening(
             };
             let shape = xs["shape"].as_str().unwrap_or("");
             match shape {
-                "i" | "channel" | "tee" | "angle" => {
+                "i" | "channel" | "tee" | "angle" | "rhs" => {
                     let angle = shape == "angle";
-                    let w = field(if angle { "b" } else { "bf" });
+                    let tube = shape == "rhs";
+                    let uniform = angle || tube;
+                    let w = field(if uniform { "b" } else { "bf" });
                     let h = field("d");
-                    let tf = field(if angle { "t" } else { "tf" });
-                    let tw = field(if angle { "t" } else { "tw" });
-                    let side = if angle || shape == "channel" {
-                        (tw - w) / 2.
-                    } else {
-                        0.
-                    };
+                    let tf = field(if uniform { "t" } else { "tf" });
+                    let tw = field(if uniform { "t" } else { "tw" });
                     let top = if angle { 0. } else { tf };
                     let bottom = if shape == "tee" { 0. } else { tf };
-                    let mut plies = Vec::with_capacity(3);
-                    // A crossing of the web must be possible between its
-                    // roots. Otherwise this is a bore running down the web
-                    // from a flange, even with a small transverse slope.
-                    let crosses_web =
-                        x.abs() * (h - top - bottom) >= tw * y.abs() && x.abs() > 1e-8;
-                    for (cx, cy, b, d) in [
-                        (0., (h - top) / 2., w, top),
-                        (0., (bottom - h) / 2., w, bottom),
-                        (
-                            side,
-                            (bottom - top) / 2.,
-                            tw,
-                            if crosses_web { h - top - bottom } else { 0. },
-                        ),
-                    ] {
+                    let mut plies = Vec::with_capacity(4);
+                    let material = |cx: f64, cy: f64, b: f64, d: f64| {
                         if d <= 0. {
-                            continue;
+                            return None;
                         }
-                        if let Some(full) = prism(cx, cy, b, d, 1.) {
-                            if let Some(hit) = prism(cx, cy, b, d, 0.) {
-                                plies.push((hit, full));
-                            } else if bore_touches_box(
-                                [u + cx, v + cy, axial + length / 2.],
-                                [x, y, z],
-                                [b / 2., d / 2., length / 2.],
-                                radius,
-                                full,
-                            ) {
-                                plies.push((full, full));
-                            }
+                        let full = prism(cx, cy, b, d, 1.)?;
+                        if let Some(hit) = prism(cx, cy, b, d, 0.) {
+                            return Some((hit, full));
                         }
+                        bore_touches_box(
+                            [u + cx, v + cy, axial + length / 2.],
+                            [x, y, z],
+                            [b / 2., d / 2., length / 2.],
+                            radius,
+                            full,
+                        )
+                        .then_some((full, full))
+                    };
+                    plies.extend(material(0., (h - top) / 2., w, top));
+                    plies.extend(material(0., (bottom - h) / 2., w, bottom));
+                    let web_height = h - top - bottom;
+                    let cy = (bottom - top) / 2.;
+                    if tube {
+                        plies.extend(material((tw - w) / 2., cy, tw, web_height));
+                        plies.extend(material((w - tw) / 2., cy, tw, web_height));
+                    } else if plies.is_empty() || x.abs() * web_height >= tw * y.abs() {
+                        // Do not chase a flange bore down the web at the root.
+                        // A web-only intersection still clears the finite stock.
+                        let side = if angle || shape == "channel" {
+                            (tw - w) / 2.
+                        } else {
+                            0.
+                        };
+                        plies.extend(material(side, cy, tw, web_height));
                     }
                     grip.plies(&plies)
-                }
-                "rhs" => {
-                    let w = field("b") / 2.;
-                    let h = field("d") / 2.;
-                    let t = field("t");
-                    let chord = |inset: f64, margin: f64| {
-                        clip(
-                            [u, v],
-                            [x, y],
-                            [w - inset + margin * rim(x), h - inset + margin * rim(y)],
-                        )
-                    };
-                    let Some(outer) = chord(0., 1.) else {
-                        return grip.pad(1.);
-                    };
-                    tube(
-                        grip,
-                        chord(0., 0.).unwrap_or(outer),
-                        outer,
-                        chord(t, 0.),
-                        chord(t, -1.),
-                        (ends(0.), ends(rim(z))),
-                        |_| true,
-                    )
                 }
                 "chs" => {
                     // Rims change both the closest approach to the centre and the
