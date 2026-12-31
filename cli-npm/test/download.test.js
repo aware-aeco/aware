@@ -1,17 +1,20 @@
 // The npm installer's download step, run the way npm runs it: in its own Node process,
 // which has to END once the file is there. A socket left open keeps that process (and the
 // whole `npm install`) idle until the server hangs up — 27 s on every upgrade (#976).
+const { EventEmitter } = require('node:events');
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const MODULE = path.join(__dirname, '..', 'scripts', 'download.js');
 const PAYLOAD = Buffer.alloc(300_000, 'aware');
-const LIMIT_MS = 5_000;
+// Generous for a busy runner: the servers here never hang up, so a process that hangs, hangs for good.
+const LIMIT_MS = 20_000;
 
 const RUNNER = `
   const { download } = require(process.argv[1]);
@@ -62,7 +65,7 @@ describe('download', { concurrency: true }, () => {
     const r = await run(`${base}/start`, dest);
     assert.match(r.out, /DONE/);
     assert.deepEqual(fs.readFileSync(dest), PAYLOAD);
-    assert.ok(r.ended, 'the process was still running 5 s after the start');
+    assert.ok(r.ended, 'the process did not end by itself');
     assert.equal(r.code, 0);
   });
 
@@ -73,7 +76,7 @@ describe('download', { concurrency: true }, () => {
       res.write('more to come');
     });
     const r = await run(`${base}/start`, dest);
-    assert.ok(r.ended, 'the process was still running 5 s after the start');
+    assert.ok(r.ended, 'the process did not end by itself');
     assert.equal(r.code, 0);
     assert.deepEqual(fs.readFileSync(dest), PAYLOAD);
   });
@@ -85,7 +88,7 @@ describe('download', { concurrency: true }, () => {
     });
     const r = await run(`${base}/start`, dest);
     assert.match(r.out, /FAILED HTTP 404/);
-    assert.ok(r.ended, 'the process was still running 5 s after the start');
+    assert.ok(r.ended, 'the process did not end by itself');
   });
 
   for (const [name, handler] of [
@@ -98,11 +101,39 @@ describe('download', { concurrency: true }, () => {
     test(`a server that ${name} fails with a clear message`, async (t) => {
       const { base, dest } = await withServer(t, handler);
       const r = await run(`${base}/start`, dest, 500);
-      assert.ok(r.ended, 'the process was still running 5 s after the start');
+      assert.ok(r.ended, 'the process did not end by itself');
       assert.equal(r.code, 1);
       assert.match(r.out, /FAILED no data from 127\.0\.0\.1:\d+ for 0\.5 s/);
+      assert.ok(!fs.existsSync(dest), 'part of the file was left behind');
     });
   }
+
+  test('a slow download that keeps sending is not cut off', async (t) => {
+    const { base, dest } = await withServer(t, (req, res) => {
+      res.writeHead(200, { 'Content-Length': PAYLOAD.length });
+      let sent = 0;
+      const timer = setInterval(() => {
+        const part = PAYLOAD.subarray(sent, sent + PAYLOAD.length / 10);
+        sent += part.length;
+        if (sent < PAYLOAD.length) return res.write(part);
+        clearInterval(timer);
+        res.end(part);
+      }, 300);
+    });
+    const r = await run(`${base}/start`, dest, 2_000); // 3 s in all, never 2 s without data
+    assert.match(r.out, /DONE/);
+    assert.deepEqual(fs.readFileSync(dest), PAYLOAD);
+  });
+
+  test('an answer that switches protocol is a failure, not a silent success', async (t) => {
+    const { base, dest } = await withServer(t, (req) => {
+      req.socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n');
+    });
+    const r = await run(`${base}/start`, dest);
+    assert.match(r.out, /FAILED HTTP 101/);
+    assert.ok(r.ended, 'the process did not end by itself');
+    assert.equal(r.code, 1);
+  });
 
   test('a connection cut in the middle of the file is a failure, not a short file', async (t) => {
     const { base, dest } = await withServer(t, (req, res) => {
@@ -110,22 +141,29 @@ describe('download', { concurrency: true }, () => {
       res.write(PAYLOAD.subarray(0, 1000), () => res.destroy());
     });
     const r = await run(`${base}/start`, dest);
-    assert.ok(r.ended, 'the process was still running 5 s after the start');
+    assert.ok(r.ended, 'the process did not end by itself');
     assert.equal(r.code, 1);
     assert.match(r.out, /FAILED /);
+    assert.ok(!fs.existsSync(dest), 'part of the file was left behind');
   });
 
   test('progress is printed in bytes of the total, up to the whole file', async (t) => {
     const { base, dest } = await withServer(t, (req, res) => sendPayload(res));
     const r = await run(`${base}/start`, dest);
     const lines = [...r.out.matchAll(/^\[aware-npm\] downloaded (\d+) of (\d+) bytes$/gm)];
-    assert.ok(lines.length >= 1 && lines.length <= 11, `got ${lines.length} progress lines`);
+    assert.ok(lines.length >= 2 && lines.length <= 10, `got ${lines.length} progress lines`);
     assert.ok(lines.every((m) => Number(m[2]) === PAYLOAD.length));
+    assert.ok(Number(lines[0][1]) < PAYLOAD.length, 'nothing was printed before the end');
     assert.equal(Number(lines.at(-1)[1]), PAYLOAD.length);
   });
 
-  test('a redirect from https to http is refused', () => {
-    const { redirectTarget } = require(MODULE);
+  test('a redirect from https to http is refused', async (t) => {
+    const { download, redirectTarget } = require(MODULE);
+    t.mock.method(https, 'get', (url, options, onResponse) => {
+      setImmediate(onResponse, { statusCode: 302, headers: { location: 'http://example.com/f' }, destroy() {} });
+      return new EventEmitter();
+    });
+    await assert.rejects(download('https://example.com/s', path.join(os.tmpdir(), 'never-written')), /not https/);
     assert.throws(() => redirectTarget('http://example.com/f', 'https://example.com/s'), /not https/);
     assert.equal(redirectTarget('/f', 'https://example.com/s'), 'https://example.com/f');
   });

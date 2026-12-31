@@ -37,7 +37,7 @@ function progress(total) {
  *
  * Every answer that is not the file is destroyed, never just ignored: an unread answer
  * keeps its socket open, and Node cannot exit until the server hangs up. That was 27 s of
- * idle time in every install (#976).
+ * idle time in every install (#976). A download that fails leaves no part of the file behind.
  */
 function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } = {}) {
   return new Promise((resolve, reject) => {
@@ -46,6 +46,7 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
     const client = protocol === 'http:' ? http : https;
     // The timeout goes in the options, not req.setTimeout(), so it covers connecting too.
     const options = { headers: { 'User-Agent': 'aware-npm-installer' }, timeout: idleTimeoutMs };
+    let idleError = null;
     const req = client.get(srcUrl, options, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.destroy();
@@ -62,12 +63,25 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
       }
       const total = Number(res.headers['content-length']) || 0;
       // pipeline, not pipe: a connection cut half-way must fail, not leave a short file.
-      pipeline(res, progress(total), fs.createWriteStream(dest), (err) => (err ? reject(err) : resolve()));
+      const file = fs.createWriteStream(dest);
+      pipeline(res, progress(total), file, (err) => {
+        if (!err) return resolve();
+        const fail = () => {
+          try { fs.rmSync(dest, { force: true }); } catch { /* the download error matters more */ }
+          reject(idleError || err); // idleError, not the "aborted" it causes
+        };
+        // Windows cannot remove a file that is still open.
+        if (file.closed) fail(); else file.once('close', fail);
+      });
     });
     req.on('timeout', () => {
-      const err = new Error(`no data from ${host} for ${idleTimeoutMs / 1000} s`);
-      reject(err); // first, so the message is this one and not the "aborted" that follows
-      req.destroy(err);
+      idleError = new Error(`no data from ${host} for ${idleTimeoutMs / 1000} s`);
+      req.destroy(idleError);
+    });
+    // Without this Node drops the connection and reports nothing, and the install would end as a success.
+    req.on('upgrade', (res, socket) => {
+      socket.destroy();
+      reject(new Error(`HTTP ${res.statusCode}: ${srcUrl}`));
     });
     req.on('error', reject);
   });
