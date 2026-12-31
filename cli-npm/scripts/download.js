@@ -48,6 +48,7 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
     const options = { headers: { 'User-Agent': 'aware-npm-installer' }, timeout: idleTimeoutMs };
     let idleError = null;
     let saving = false;
+    let requestError = null;
     const req = client.get(srcUrl, options, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.destroy();
@@ -67,10 +68,12 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
       // pipeline, not pipe: a connection cut half-way must fail, not leave a short file.
       const file = fs.createWriteStream(dest);
       pipeline(res, progress(total), file, (err) => {
-        if (!err) return resolve();
+        // A complete file whose request still failed: the server sent more than it announced, so it is cut short.
+        const failure = idleError || requestError || err; // idleError, not the "aborted" it causes
+        if (!failure) return resolve();
         const fail = () => {
           try { fs.rmSync(dest, { force: true }); } catch { /* the download error matters more */ }
-          reject(idleError || err); // idleError, not the "aborted" it causes
+          reject(failure);
         };
         // Windows cannot remove a file that is still open.
         if (file.closed) fail(); else file.once('close', fail);
@@ -87,7 +90,7 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
     });
     // While the file is being saved the pipeline reports the failure, once the part file is gone:
     // the installer exits as soon as it hears of one.
-    req.on('error', (err) => { if (!saving) reject(err); });
+    req.on('error', (err) => { if (saving) requestError = err; else reject(err); });
   });
 }
 

@@ -10,6 +10,7 @@ const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { download } = require('../scripts/download.js');
 
 const MODULE = path.join(__dirname, '..', 'scripts', 'download.js');
 const PAYLOAD = Buffer.alloc(300_000, 'aware');
@@ -50,6 +51,18 @@ async function withServer(t, handler) {
   return { base: `http://127.0.0.1:${server.address().port}`, dest: path.join(dir, 'payload.bin') };
 }
 
+/** Fails unless download() itself closes the connection of an answer it refuses, in a process that goes on. */
+async function assertRefusedAndClosed(t, answer, message) {
+  let closed;
+  const { base, dest } = await withServer(t, (req, res) => {
+    closed = new Promise((resolve) => req.socket.once('close', () => resolve(true)));
+    answer(req, res);
+  });
+  await assert.rejects(download(`${base}/start`, dest), message);
+  const limit = new Promise((resolve) => setTimeout(resolve, LIMIT_MS, false).unref());
+  assert.ok(await Promise.race([closed, limit]), 'the connection was left open');
+}
+
 const sendPayload = (res) => {
   res.writeHead(200, { 'Content-Length': PAYLOAD.length });
   res.end(PAYLOAD);
@@ -77,16 +90,19 @@ describe('download', { concurrency: true }, () => {
       res.write('more to come');
     });
     const r = await run(`${base}/start`, dest);
+    assert.match(r.out, /DONE/);
     assert.ok(r.ended, 'the process did not end by itself');
     assert.equal(r.code, 0);
     assert.deepEqual(fs.readFileSync(dest), PAYLOAD);
   });
 
   test('a refused download names the status and ends', async (t) => {
-    const { base, dest } = await withServer(t, (req, res) => {
+    const answer = (req, res) => {
       res.writeHead(404);
       res.write('not here');
-    });
+    };
+    await assertRefusedAndClosed(t, answer, /HTTP 404/);
+    const { base, dest } = await withServer(t, answer);
     const r = await run(`${base}/start`, dest);
     assert.match(r.out, /FAILED HTTP 404/);
     assert.ok(r.ended, 'the process did not end by itself');
@@ -129,9 +145,11 @@ describe('download', { concurrency: true }, () => {
   });
 
   test('an answer that switches protocol is a failure, not a silent success', async (t) => {
-    const { base, dest } = await withServer(t, (req) => {
+    const answer = (req) => {
       req.socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n');
-    });
+    };
+    await assertRefusedAndClosed(t, answer, /HTTP 101/);
+    const { base, dest } = await withServer(t, answer);
     const r = await run(`${base}/start`, dest);
     assert.match(r.out, /FAILED HTTP 101/);
     assert.ok(r.ended, 'the process did not end by itself');
@@ -150,9 +168,22 @@ describe('download', { concurrency: true }, () => {
     assert.ok(!fs.existsSync(dest), 'part of the file was left behind');
   });
 
+  test('a file longer than the server announced is a failure, not a short file', async (t) => {
+    const { base, dest } = await withServer(t, (req) => {
+      // One write, so the bytes past the announced end arrive together with it.
+      req.socket.write(Buffer.concat([Buffer.from('HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n'), PAYLOAD.subarray(0, 2000)]));
+    });
+    const r = await run(`${base}/start`, dest);
+    assert.ok(r.ended, 'the process did not end by itself');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /FAILED /);
+    assert.ok(!fs.existsSync(dest), 'part of the file was left behind');
+  });
+
   test('progress is printed in bytes of the total, up to the whole file', async (t) => {
     const { base, dest } = await withServer(t, (req, res) => sendPayload(res));
     const r = await run(`${base}/start`, dest);
+    assert.match(r.out, /DONE/);
     const lines = [...r.out.matchAll(/^\[aware-npm\] downloaded (\d+) of (\d+) bytes$/gm)];
     assert.ok(lines.length >= 2 && lines.length <= 10, `got ${lines.length} progress lines`);
     assert.ok(lines.every((m) => Number(m[2]) === PAYLOAD.length));
@@ -163,7 +194,7 @@ describe('download', { concurrency: true }, () => {
   });
 
   test('a redirect from https to http is refused', async (t) => {
-    const { download, redirectTarget } = require(MODULE);
+    const { redirectTarget } = require(MODULE);
     t.mock.method(https, 'get', (url, options, onResponse) => {
       setImmediate(onResponse, { statusCode: 302, headers: { location: 'http://example.com/f' }, destroy() {} });
       return new EventEmitter();
