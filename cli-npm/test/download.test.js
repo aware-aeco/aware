@@ -20,7 +20,8 @@ const RUNNER = `
   const { download } = require(process.argv[1]);
   const [, , url, dest, idleTimeoutMs] = process.argv;
   download(url, dest, { idleTimeoutMs: Number(idleTimeoutMs) })
-    .then(() => console.log('DONE'), (err) => { console.log('FAILED ' + err.message); process.exitCode = 1; });
+    // Exits at once on a failure, as postinstall.js does: nothing may be left to clean up by then.
+    .then(() => console.log('DONE'), (err) => { require('fs').writeSync(1, 'FAILED ' + err.message); process.exit(1); });
 `;
 
 /** Runs download() in a child; `ended` is false when it had to be killed. */
@@ -123,6 +124,8 @@ describe('download', { concurrency: true }, () => {
     const r = await run(`${base}/start`, dest, 2_000); // 3 s in all, never 2 s without data
     assert.match(r.out, /DONE/);
     assert.deepEqual(fs.readFileSync(dest), PAYLOAD);
+    assert.ok(r.ended, 'the process did not end by itself');
+    assert.equal(r.code, 0);
   });
 
   test('an answer that switches protocol is a failure, not a silent success', async (t) => {
@@ -155,6 +158,8 @@ describe('download', { concurrency: true }, () => {
     assert.ok(lines.every((m) => Number(m[2]) === PAYLOAD.length));
     assert.ok(Number(lines[0][1]) < PAYLOAD.length, 'nothing was printed before the end');
     assert.equal(Number(lines.at(-1)[1]), PAYLOAD.length);
+    assert.ok(r.ended, 'the process did not end by itself');
+    assert.equal(r.code, 0);
   });
 
   test('a redirect from https to http is refused', async (t) => {

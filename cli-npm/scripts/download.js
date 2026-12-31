@@ -47,6 +47,7 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
     // The timeout goes in the options, not req.setTimeout(), so it covers connecting too.
     const options = { headers: { 'User-Agent': 'aware-npm-installer' }, timeout: idleTimeoutMs };
     let idleError = null;
+    let saving = false;
     const req = client.get(srcUrl, options, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.destroy();
@@ -61,6 +62,7 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
         res.destroy();
         return reject(new Error(`HTTP ${res.statusCode}: ${srcUrl}`));
       }
+      saving = true;
       const total = Number(res.headers['content-length']) || 0;
       // pipeline, not pipe: a connection cut half-way must fail, not leave a short file.
       const file = fs.createWriteStream(dest);
@@ -83,7 +85,9 @@ function download(srcUrl, dest, { idleTimeoutMs = IDLE_TIMEOUT_MS, depth = 0 } =
       socket.destroy();
       reject(new Error(`HTTP ${res.statusCode}: ${srcUrl}`));
     });
-    req.on('error', reject);
+    // While the file is being saved the pipeline reports the failure, once the part file is gone:
+    // the installer exits as soon as it hears of one.
+    req.on('error', (err) => { if (!saving) reject(err); });
   });
 }
 
