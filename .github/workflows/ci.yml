@@ -342,6 +342,23 @@ jobs:
         working-directory: cli-connection-reader
         run: npm run verify:model-provider-production-reachability
 
+  # The npm package's installer (`cli-npm`). Nothing ran it before #976, where every install sat
+  # idle for 27 s because the download step left a socket open. Node built-ins only: no npm ci.
+  npm-installer:
+    name: npm installer tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+
+      - name: node --test
+        working-directory: cli-npm
+        run: node --test
+
   # The repo's Python tests. Same hole as `cli-connection-reader` above, as
   # `steel-detailer-lookup`, and as the six .NET suites below — a real regression
   # suite that NO workflow ran. `20-agents/aeco/visualization/blender/tests/`
