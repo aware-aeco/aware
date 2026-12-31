@@ -1,0 +1,132 @@
+// The npm installer's download step, run the way npm runs it: in its own Node process,
+// which has to END once the file is there. A socket left open keeps that process (and the
+// whole `npm install`) idle until the server hangs up — 27 s on every upgrade (#976).
+const { describe, test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const MODULE = path.join(__dirname, '..', 'scripts', 'download.js');
+const PAYLOAD = Buffer.alloc(300_000, 'aware');
+const LIMIT_MS = 5_000;
+
+const RUNNER = `
+  const { download } = require(process.argv[1]);
+  const [, , url, dest, idleTimeoutMs] = process.argv;
+  download(url, dest, { idleTimeoutMs: Number(idleTimeoutMs) })
+    .then(() => console.log('DONE'), (err) => { console.log('FAILED ' + err.message); process.exitCode = 1; });
+`;
+
+/** Runs download() in a child; `ended` is false when it had to be killed. */
+function run(url, dest, idleTimeoutMs = 60_000) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['-e', RUNNER, MODULE, url, dest, String(idleTimeoutMs)]);
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    let ended = true;
+    const timer = setTimeout(() => { ended = false; child.kill('SIGKILL'); }, LIMIT_MS);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ ended, code, out }); });
+  });
+}
+
+async function withServer(t, handler) {
+  const server = http.createServer(handler);
+  server.keepAliveTimeout = 0; // never hang up first: the installer must not depend on it
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aware-download-'));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return { base: `http://127.0.0.1:${server.address().port}`, dest: path.join(dir, 'payload.bin') };
+}
+
+const sendPayload = (res) => {
+  res.writeHead(200, { 'Content-Length': PAYLOAD.length });
+  res.end(PAYLOAD);
+};
+
+// Side by side: each case has its own server and its own process.
+describe('download', { concurrency: true }, () => {
+  test('the installer ends after a redirect whose connection stays open', async (t) => {
+    const { base, dest } = await withServer(t, (req, res) => {
+      if (req.url === '/file') return sendPayload(res);
+      res.writeHead(302, { Location: `${base}/file`, 'Content-Length': 9 });
+      res.end('see other');
+    });
+    const r = await run(`${base}/start`, dest);
+    assert.match(r.out, /DONE/);
+    assert.deepEqual(fs.readFileSync(dest), PAYLOAD);
+    assert.ok(r.ended, 'the process was still running 5 s after the start');
+    assert.equal(r.code, 0);
+  });
+
+  test('the installer ends after a redirect whose body never finishes', async (t) => {
+    const { base, dest } = await withServer(t, (req, res) => {
+      if (req.url === '/file') return sendPayload(res);
+      res.writeHead(302, { Location: `${base}/file` });
+      res.write('more to come');
+    });
+    const r = await run(`${base}/start`, dest);
+    assert.ok(r.ended, 'the process was still running 5 s after the start');
+    assert.equal(r.code, 0);
+    assert.deepEqual(fs.readFileSync(dest), PAYLOAD);
+  });
+
+  test('a refused download names the status and ends', async (t) => {
+    const { base, dest } = await withServer(t, (req, res) => {
+      res.writeHead(404);
+      res.write('not here');
+    });
+    const r = await run(`${base}/start`, dest);
+    assert.match(r.out, /FAILED HTTP 404/);
+    assert.ok(r.ended, 'the process was still running 5 s after the start');
+  });
+
+  for (const [name, handler] of [
+    ['never answers', () => {}],
+    ['stops in the middle of the file', (req, res) => {
+      res.writeHead(200, { 'Content-Length': PAYLOAD.length });
+      res.write(PAYLOAD.subarray(0, 1000));
+    }],
+  ]) {
+    test(`a server that ${name} fails with a clear message`, async (t) => {
+      const { base, dest } = await withServer(t, handler);
+      const r = await run(`${base}/start`, dest, 500);
+      assert.ok(r.ended, 'the process was still running 5 s after the start');
+      assert.equal(r.code, 1);
+      assert.match(r.out, /FAILED no data from 127\.0\.0\.1:\d+ for 0\.5 s/);
+    });
+  }
+
+  test('a connection cut in the middle of the file is a failure, not a short file', async (t) => {
+    const { base, dest } = await withServer(t, (req, res) => {
+      res.writeHead(200, { 'Content-Length': PAYLOAD.length });
+      res.write(PAYLOAD.subarray(0, 1000), () => res.destroy());
+    });
+    const r = await run(`${base}/start`, dest);
+    assert.ok(r.ended, 'the process was still running 5 s after the start');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /FAILED /);
+  });
+
+  test('progress is printed in bytes of the total, up to the whole file', async (t) => {
+    const { base, dest } = await withServer(t, (req, res) => sendPayload(res));
+    const r = await run(`${base}/start`, dest);
+    const lines = [...r.out.matchAll(/^\[aware-npm\] downloaded (\d+) of (\d+) bytes$/gm)];
+    assert.ok(lines.length >= 1 && lines.length <= 11, `got ${lines.length} progress lines`);
+    assert.ok(lines.every((m) => Number(m[2]) === PAYLOAD.length));
+    assert.equal(Number(lines.at(-1)[1]), PAYLOAD.length);
+  });
+
+  test('a redirect from https to http is refused', () => {
+    const { redirectTarget } = require(MODULE);
+    assert.throws(() => redirectTarget('http://example.com/f', 'https://example.com/s'), /not https/);
+    assert.equal(redirectTarget('/f', 'https://example.com/s'), 'https://example.com/f');
+  });
+});

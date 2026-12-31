@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
 const { execFileSync } = require('child_process');
+const { download } = require('./download');
 const { requiredFiles, TRANSPORTS } = require('./payload');
 
 const PKG_VERSION = require('../package.json').version;
@@ -38,24 +38,6 @@ console.log(`[aware-npm] installing ${PKG_VERSION} for ${target.rid}`);
 console.log(`  source: ${url}`);
 
 fs.mkdirSync(binariesDir, { recursive: true });
-
-function download(srcUrl, dest, depth = 0) {
-  return new Promise((resolve, reject) => {
-    if (depth > 5) return reject(new Error('too many redirects'));
-    https.get(srcUrl, { headers: { 'User-Agent': 'aware-npm-installer' } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return resolve(download(res.headers.location, dest, depth + 1));
-      }
-      if (res.statusCode !== 200) {
-        return reject(new Error(`HTTP ${res.statusCode}: ${srcUrl}`));
-      }
-      const file = fs.createWriteStream(dest);
-      res.pipe(file);
-      file.on('finish', () => file.close(() => resolve()));
-      file.on('error', reject);
-    }).on('error', reject);
-  });
-}
 
 (async () => {
   try {
